@@ -8,7 +8,7 @@ const toneStyles: Record<Tone, string> = {
   warning: "bg-warning/10 text-warning border-warning/20",
   muted: "bg-muted text-muted-foreground border-border",
   destructive: "bg-destructive/10 text-destructive border-destructive/20",
-  info: "bg-primary/10 text-primary border-primary/20",
+  info: "bg-info/10 text-info border-info/20",
 };
 
 /**
@@ -38,7 +38,10 @@ const statusTones: Record<string, Tone> = {
 
   // warning — waiting on a person
   "in review": "warning",
+  // A claim taken out of use while Legal looks again (GRD-003).
+  "under review": "warning",
   "in approval": "warning",
+  "pending approval": "warning",
   requested: "warning",
   rework: "warning",
   "changes requested": "warning",

@@ -35,7 +35,7 @@
  *    last), top failure
  *    categories ranked by finding count, open remediation items, and assets at
  *    rights risk — every figure derived from the live graph, nothing stored.
- *    "Re-scan library against current rulebook" (Brand Manager / Platform Admin)
+ *    "Re-scan library against current rulebook" (Brand Manager; the Platform Admin reads, XC-020)
  *    runs the same `aiService.reviewContent` rule engine the content studio
  *    uses over every Approved/Published content version and writes the results
  *    to the shared `aiReviews` collection — FR-BG-26/27 as a demonstrable
@@ -43,10 +43,12 @@
  *    already shipped.
  */
 
+import { PublishedArchitectureCard } from "@/components/architecture/PublishedArchitectureCard";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   BookOpen,
+  ChevronRight,
   FileWarning,
   Gavel,
   Languages,
@@ -64,14 +66,11 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { KpiTile } from "@/components/marcomm/KpiTile";
 import { LocaleChip, LocaleText } from "@/components/marcomm/LocaleText";
 import { ValidationVerdict } from "@/components/marcomm/ValidationVerdict";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import { ClauseSheet, PolicySheet, TermSheet } from "@/components/rulebook/RuleSheets";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -105,8 +104,9 @@ import type {
   Policy,
   SeedDB,
 } from "@/data/types";
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { fmtDate, fmtPct } from "@/lib/format";
+import { reviewPoliciesFor as brandPolicySet } from "@/lib/policySet";
 import {
   DEFAULT_LOCALE,
   localeDir,
@@ -133,14 +133,16 @@ import { useRole, type AppRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 import { aiService, type AIReviewResult, type ReviewInput } from "@/services/ai";
-import { useCollection } from "@/store/DataStore";
+import { brandLabel } from "@/data/enterprise/accessUsers";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 
 /* ------------------------------------------------------------------ */
 /* Constants                                                           */
 /* ------------------------------------------------------------------ */
 
 /** Roles allowed to run a library-wide re-scan (FR-BG-26). */
-const RESCAN_ROLES: readonly AppRole[] = ["Brand Manager", "Platform Admin"];
+const RESCAN_ROLES: readonly AppRole[] = ["Brand Manager"];
 
 /** Content states the re-scan covers — material that has already cleared review. */
 const SCANNED_STATUSES: readonly ContentStatus[] = ["Approved", "Published"];
@@ -169,7 +171,7 @@ type ChipTone = "muted" | "info" | "warning" | "success" | "destructive";
 
 const chipTone: Record<ChipTone, string> = {
   muted: "border-border bg-muted text-muted-foreground",
-  info: "border-primary/20 bg-primary/10 text-primary",
+  info: "border-info/20 bg-info/10 text-info",
   warning: "border-warning/20 bg-warning/10 text-warning",
   success: "border-success/20 bg-success/10 text-success",
   destructive: "border-destructive/20 bg-destructive/10 text-destructive",
@@ -216,14 +218,12 @@ const CLAUSE_KIND_TONE: Record<LegalClauseKind, ChipTone> = {
 /* ------------------------------------------------------------------ */
 
 /**
- * The policy set a review runs against for one brand — the brand's own
- * guardrails plus every block-enforced policy, deduped. Same rule the content
+ * The policy set a review runs against for one brand (CONT-003, src/lib/policySet.ts):
+ * the brand's own guardrails plus every block-enforced policy written for it. Same rule the content
  * studio applies, so a re-scan and a single-item check agree.
  */
 function reviewPoliciesFor(db: SeedDB, brand: Brand): Policy[] {
-  const ids = new Set<string>(brand.guardrailPolicyIds ?? []);
-  for (const p of db.policies) if (p.enforcement === "block") ids.add(p.id);
-  return db.policies.filter((p) => ids.has(p.id));
+  return brandPolicySet(brand, db.policies);
 }
 
 /**
@@ -361,26 +361,61 @@ function RuleRow({ label, value }: { label: string; value?: string }) {
   );
 }
 
-function BrandSystemCard({ system }: { system: BrandSystem }) {
+/** A guardrail chip that opens its policy. The chip keeps its look; the button adds the focus ring. */
+function PolicyChipButton({
+  policy,
+  suffix,
+  tone,
+  onOpen,
+}: {
+  policy: Policy;
+  suffix: string;
+  tone?: ChipTone;
+  onOpen: (policyId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="rounded-full transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={() => onOpen(policy.id)}
+    >
+      <Chip tone={tone}>
+        {policy.name}
+        <span className="opacity-70">· {suffix}</span>
+      </Chip>
+    </button>
+  );
+}
+
+function BrandSystemCard({
+  system,
+  onOpenPolicy,
+}: {
+  system: BrandSystem;
+  onOpenPolicy: (policyId: string) => void;
+}) {
   const { brand, parent, own, inherited, overridden, children } = system;
   const palette = brand.colorPalette ?? [];
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">{brand.name}</CardTitle>
-          {parent && <Chip tone="info">Inherits from {parent.name}</Chip>}
-          {children.length > 0 && (
-            <Chip>
-              {children.length === 1
-                ? `${children[0].name} inherits from this brand`
-                : `${children.length} sub-brands inherit from this brand`}
-            </Chip>
-          )}
-        </div>
-        {brand.tone && <CardDescription className="mt-1.5">{brand.tone}</CardDescription>}
-      </CardHeader>
+      <CardHeading
+        title={brand.name}
+        icon={<Palette />}
+        beside={
+          <>
+            {parent && <Chip tone="info">Inherits from {parent.name}</Chip>}
+            {children.length > 0 && (
+              <Chip>
+                {children.length === 1
+                  ? `${children[0].name} inherits from this brand`
+                  : `${children.length} sub-brands inherit from this brand`}
+              </Chip>
+            )}
+          </>
+        }
+        description={brand.tone}
+      />
 
       <CardContent className="space-y-4">
         {/* Colour ------------------------------------------------------ */}
@@ -424,16 +459,16 @@ function BrandSystemCard({ system }: { system: BrandSystem }) {
           ) : (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {own.map((p) => (
-                <Chip key={p.id} tone={p.enforcement === "block" ? "destructive" : "warning"}>
-                  {p.name}
-                  <span className="opacity-70">· {p.policyKind}</span>
-                </Chip>
+                <PolicyChipButton
+                  key={p.id}
+                  policy={p}
+                  suffix={p.policyKind}
+                  tone={p.enforcement === "block" ? "destructive" : "warning"}
+                  onOpen={onOpenPolicy}
+                />
               ))}
               {inherited.map((p) => (
-                <Chip key={p.id}>
-                  {p.name}
-                  <span className="opacity-70">· inherited</span>
-                </Chip>
+                <PolicyChipButton key={p.id} policy={p} suffix="inherited" onOpen={onOpenPolicy} />
               ))}
             </div>
           )}
@@ -472,6 +507,10 @@ function BrandSystemCard({ system }: { system: BrandSystem }) {
 
 function BrandSystemTab({ db }: { db: SeedDB }) {
   const systems = useMemo(() => buildBrandSystems(db), [db]);
+  const [openPolicyId, setOpenPolicyId] = useState<string | null>(null);
+  const openPolicy = db.policies.find((p) => p.id === openPolicyId);
+  /* Every policy a brand in view carries, its own or its parent's, counted once. */
+  const policyCount = new Set(systems.flatMap((s) => [...s.own, ...s.inherited].map((p) => p.id))).size;
 
   if (systems.length === 0) {
     return (
@@ -484,10 +523,27 @@ function BrandSystemTab({ db }: { db: SeedDB }) {
   }
 
   return (
-    <div className="grid gap-4 xl:grid-cols-2">
-      {systems.map((s) => (
-        <BrandSystemCard key={s.brand.id} system={s} />
-      ))}
+    <div className="space-y-4">
+      <SectionHeading
+        icon={<Palette />}
+        title="Brand systems"
+        summary={`${systems.length} ${systems.length === 1 ? "brand" : "brands"} · ${policyCount} guardrail ${policyCount === 1 ? "policy" : "policies"} · select a policy to read its rule`}
+      />
+      <div className="grid gap-4 xl:grid-cols-2">
+        {systems.map((s) => (
+          <BrandSystemCard key={s.brand.id} system={s} onOpenPolicy={setOpenPolicyId} />
+        ))}
+      </div>
+      {openPolicy && (
+        <PolicySheet
+          policy={openPolicy}
+          ownBrands={systems.filter((s) => s.own.some((p) => p.id === openPolicy.id)).map((s) => s.brand.name)}
+          inheritingBrands={systems
+            .filter((s) => s.inherited.some((p) => p.id === openPolicy.id))
+            .map((s) => s.brand.name)}
+          onClose={() => setOpenPolicyId(null)}
+        />
+      )}
     </div>
   );
 }
@@ -505,6 +561,8 @@ interface ClauseGroup {
 
 function LegalLibraryTab({ db }: { db: SeedDB }) {
   const [jurisdictionId, setJurisdictionId] = useState<string>(ALL);
+  const [openClauseId, setOpenClauseId] = useState<string | null>(null);
+  const openClause = db.legalClauses.find((c) => c.id === openClauseId);
   // The top-bar language scope drives this filter rather than sitting beside
   // it: two independent language controls on one screen disagree, and a global
   // control that this page ignored would be inert exactly where clause locale
@@ -622,16 +680,22 @@ function LegalLibraryTab({ db }: { db: SeedDB }) {
       ) : (
         groups.map(({ jurisdiction, clauses }) => (
           <Card key={jurisdiction.id}>
-            <CardHeader className="pb-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-base">{jurisdiction.name}</CardTitle>
-                <Chip>{jurisdiction.code}</Chip>
-                <Chip>
-                  {clauses.length} {clauses.length === 1 ? "clause" : "clauses"}
-                </Chip>
-              </div>
-              <CardDescription className="mt-1.5">{jurisdiction.notes}</CardDescription>
-            </CardHeader>
+            <CardHeading
+              title={<>{jurisdiction.name}</>}
+              beside={
+                <>
+                  <Chip>{jurisdiction.code}</Chip>
+                  <Chip>
+                    {clauses.length} {clauses.length === 1 ? "clause" : "clauses"}
+                  </Chip>
+                </>
+              }
+              description={
+                <>
+                  {jurisdiction.notes}
+                </>
+              }
+            />
             <CardContent>
               <div className="overflow-x-auto">
                 <Table>
@@ -643,6 +707,9 @@ function LegalLibraryTab({ db }: { db: SeedDB }) {
                       <TableHead>Version</TableHead>
                       <TableHead>Effective from</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead className="w-10">
+                        <span className="sr-only">Open</span>
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -657,7 +724,7 @@ function LegalLibraryTab({ db }: { db: SeedDB }) {
                           <TableCell className="align-top" title={clause.text}>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Chip tone={CLAUSE_KIND_TONE[clause.kind]}>{clause.kind}</Chip>
-                              <span className="text-xs tabular-nums text-muted-foreground">
+                              <span className="font-mono text-xs text-muted-foreground">
                                 {clause.id}
                               </span>
                               {clause.productCategory && (
@@ -702,6 +769,17 @@ function LegalLibraryTab({ db }: { db: SeedDB }) {
                               </p>
                             )}
                           </TableCell>
+                          <TableCell className="align-top">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              aria-label={`Open clause ${clause.id}`}
+                              onClick={() => setOpenClauseId(clause.id)}
+                            >
+                              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          </TableCell>
                         </TableRow>
                       );
                     })}
@@ -711,6 +789,14 @@ function LegalLibraryTab({ db }: { db: SeedDB }) {
             </CardContent>
           </Card>
         ))
+      )}
+      {openClause && (
+        <ClauseSheet
+          clause={openClause}
+          jurisdiction={db.jurisdictions.find((j) => j.id === openClause.jurisdictionId)}
+          successor={supersededBy.get(openClause.id)}
+          onClose={() => setOpenClauseId(null)}
+        />
       )}
     </div>
   );
@@ -735,6 +821,9 @@ function TerminologyTab({ db }: { db: SeedDB }) {
     () => terms.reduce((sum, t) => sum + t.avoid.length, 0),
     [terms],
   );
+  const localeCount = useMemo(() => new Set(terms.map((t) => t.locale)).size, [terms]);
+  const [openTermId, setOpenTermId] = useState<string | null>(null);
+  const openTerm = terms.find((t) => t.id === openTermId);
 
   if (terms.length === 0) {
     return (
@@ -748,16 +837,25 @@ function TerminologyTab({ db }: { db: SeedDB }) {
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base">Controlled terminology</CardTitle>
-        <CardDescription>
-          <span className="tabular-nums">{terms.length}</span> approved{" "}
-          {terms.length === 1 ? "term" : "terms"} and{" "}
-          <span className="tabular-nums">{avoidCount}</span> renderings that must never ship.
-          Non-Latin entries carry a transliteration so English-language reviewers can discuss
-          the term without reading the script.
-        </CardDescription>
-      </CardHeader>
+      <CardHeading
+        title="Controlled terminology"
+        description={
+          <>
+            <span className="tabular-nums">{terms.length}</span> approved{" "}
+            {terms.length === 1 ? "term" : "terms"} and{" "}
+            <span className="tabular-nums">{avoidCount}</span> renderings that must never ship.
+            Non-Latin entries carry a transliteration so English-language reviewers can discuss
+            the term without reading the script. The arrow at the end of a row opens the full
+            entry.
+          </>
+        }
+        right={
+          <CountChip className="shrink-0">
+            {terms.length} {terms.length === 1 ? "term" : "terms"} · {localeCount}{" "}
+            {localeCount === 1 ? "locale" : "locales"}
+          </CountChip>
+        }
+      />
       <CardContent>
         <div className="overflow-x-auto">
           <Table>
@@ -768,6 +866,9 @@ function TerminologyTab({ db }: { db: SeedDB }) {
                 <TableHead className="w-[34%]">Never use</TableHead>
                 <TableHead>Locale</TableHead>
                 <TableHead>Transliteration</TableHead>
+                <TableHead className="w-10">
+                  <span className="sr-only">Open</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -818,6 +919,17 @@ function TerminologyTab({ db }: { db: SeedDB }) {
                     <TableCell className="align-top text-sm text-muted-foreground">
                       {t.transliteration ?? "—"}
                     </TableCell>
+                    <TableCell className="align-top">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        aria-label={`Open term ${t.id}`}
+                        onClick={() => setOpenTermId(t.id)}
+                      >
+                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      </Button>
+                    </TableCell>
                   </TableRow>
                 );
               })}
@@ -825,6 +937,7 @@ function TerminologyTab({ db }: { db: SeedDB }) {
           </Table>
         </div>
       </CardContent>
+      {openTerm && <TermSheet term={openTerm} onClose={() => setOpenTermId(null)} />}
     </Card>
   );
 }
@@ -901,7 +1014,7 @@ function buildBrandHealth(db: SeedDB): BrandHealth {
 
   /* Open remediation — contents in rework plus rejected/expired assets. */
   const brandName = (id: string): string =>
-    db.brands.find((b) => b.id === id)?.name ?? id;
+    brandLabel(db.brands, id);
 
   const reworkContents: Content[] = db.contents.filter(
     (c) => c.status === REMEDIATION_CONTENT_STATUS,
@@ -964,7 +1077,7 @@ function buildBrandHealth(db: SeedDB): BrandHealth {
 
 function BrandHealthTab({ db }: { db: SeedDB }) {
   const { role } = useRole();
-  const reviewsCol = useCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  const reviewsCol = useHeldCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
   const health = useMemo(() => buildBrandHealth(db), [db]);
   const canRescan = RESCAN_ROLES.includes(role);
 
@@ -975,7 +1088,7 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
    * a snapshot that does not advance inside a single handler.
    */
   const handleRescan = () => {
-    const now = new Date().toISOString();
+    const now = DEMO_NOW_ISO;
     const reviewDate = now.slice(0, 10);
     const actorId =
       db.stakeholders.find((s) => s.role === role)?.id ?? db.stakeholders[0]?.id ?? "";
@@ -1070,24 +1183,24 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
         <KpiTile
           label="Open remediation items"
           value={health.remediation.length}
+          tone={health.remediation.length > 0 ? "warning" : "neutral"}
           sub={`${health.reworkCount} content in rework · ${health.assetRemediationCount} assets rejected or expired`}
         />
         <KpiTile
           label="Assets at rights risk"
           value={health.riskAssets.length}
+          tone={health.riskAssets.length > 0 ? "warning" : "neutral"}
           sub={`rights lapsing within ${RIGHTS_RISK_DAYS} days of ${fmtDate(TODAY)}`}
         />
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-3 xl:grid-cols-2">
         {/* Top failure categories -------------------------------------- */}
         <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Top failure categories</CardTitle>
-            <CardDescription>
-              Warn and block findings grouped by the policy they cite, ranked by volume.
-            </CardDescription>
-          </CardHeader>
+          <CardHeading
+            title="Top failure categories"
+            description="Warn and block findings grouped by the policy they cite, ranked by volume."
+          />
           <CardContent>
             {health.failureCategories.length === 0 ? (
               <EmptyState
@@ -1121,7 +1234,7 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
                       />
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] tabular-nums text-muted-foreground">
+                      <span className="font-mono text-[11px] text-muted-foreground">
                         {cat.policyId}
                       </span>
                       {cat.kind && <Chip>{cat.kind}</Chip>}
@@ -1136,13 +1249,15 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
 
         {/* Open remediation -------------------------------------------- */}
         <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Open remediation items</CardTitle>
-            <CardDescription>
-              Content returned for rework, plus assets rejected or out of rights — the work
-              queue a compliance failure creates.
-            </CardDescription>
-          </CardHeader>
+          <CardHeading
+            title="Open remediation items"
+            description={
+              <>
+                Content returned for rework, plus assets rejected or out of rights — the work
+                queue a compliance failure creates.
+              </>
+            }
+          />
           <CardContent>
             {health.remediation.length === 0 ? (
               <EmptyState
@@ -1166,7 +1281,7 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
                       <TableRow key={`${item.kind}-${item.id}`}>
                         <TableCell className="max-w-[220px]">
                           {item.to ? (
-                            <Link to={item.to} className="truncate hover:underline">
+                            <Link to={item.to} className="truncate text-info hover:underline">
                               {item.label}
                             </Link>
                           ) : (
@@ -1192,13 +1307,15 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
 
       {/* Assets at risk ------------------------------------------------ */}
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Assets at rights risk</CardTitle>
-          <CardDescription>
-            Rights windows closing within {RIGHTS_RISK_DAYS} days of {fmtDate(TODAY)} — an
-            asset whose licence lapses becomes non-compliant without anyone editing it.
-          </CardDescription>
-        </CardHeader>
+        <CardHeading
+          title="Assets at rights risk"
+          description={
+            <>
+              Rights windows closing within {RIGHTS_RISK_DAYS} days of {fmtDate(TODAY)} — an
+              asset whose licence lapses becomes non-compliant without anyone editing it.
+            </>
+          }
+        />
         <CardContent>
           {health.riskAssets.length === 0 ? (
             <EmptyState
@@ -1222,7 +1339,7 @@ function BrandHealthTab({ db }: { db: SeedDB }) {
                   {health.riskAssets.map(({ asset, brandName, days }) => (
                     <TableRow key={asset.id}>
                       <TableCell>
-                        <Link to="/assets" className="hover:underline">
+                        <Link to="/assets" className="text-info hover:underline">
                           {asset.filename}
                         </Link>
                       </TableCell>
@@ -1310,7 +1427,7 @@ function ValidationVerdictTab({ db }: { db: SeedDB }) {
     const built: VersionOption[] = [];
     // The runs happen here, so this is when they ran — no stored review is
     // read or written by this tab.
-    const ranAt = new Date().toISOString();
+    const ranAt = DEMO_NOW_ISO;
     for (const version of db.contentVersions) {
       const content = contentById.get(version.contentId);
       if (!content) continue;
@@ -1474,6 +1591,8 @@ export default function RulebookPage() {
         title="Brand rulebook"
         description="The machine-readable rules every agent checks against — one rulebook, many checks."
       />
+
+      <PublishedArchitectureCard />
 
       <Tabs defaultValue="brand-system">
         <TabsList>

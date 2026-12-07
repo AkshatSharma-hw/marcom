@@ -1,11 +1,14 @@
 import { useCallback, useState } from "react";
+import { activeDemoPackId } from "@/lib/demoPack";
 
 export interface SavedView<F> {
   name: string;
   filters: F;
 }
 
-const storageKey = (pageId: string): string => `marcomm-views:${pageId}`;
+/* Per company: a saved view can hold one company's brand and region ids, which mean
+   nothing, or the wrong thing, in another. */
+const storageKey = (pageId: string): string => `marcomm-views:${activeDemoPackId()}:${pageId}`;
 
 function readViews<F>(pageId: string): SavedView<F>[] {
   try {
@@ -17,7 +20,7 @@ function readViews<F>(pageId: string): SavedView<F>[] {
   }
 }
 
-/** Per-page saved filter views persisted to localStorage ('marcomm-views:<pageId>'). */
+/** Per-page saved filter views persisted to localStorage ('marcomm-views:<company>:<pageId>'). */
 export function useSavedViews<F>(pageId: string, onApply: (filters: F) => void) {
   const [views, setViews] = useState<SavedView<F>[]>(() => readViews<F>(pageId));
 

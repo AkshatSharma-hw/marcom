@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { lifecycleStageFor } from "@/lib/lifecycle";
 import type { BlockerInfo } from "@/data/selectors/blockerSelectors";
 import type { EntityName, SeedDB } from "@/data/types";
+import { outsideScopeSentence, useOutsideScope } from "@/data/useOutsideScope";
 
 interface RecordDetailHeaderProps {
   db: SeedDB;
@@ -120,6 +121,14 @@ interface RecordNotFoundProps {
   outOfScope?: boolean;
   /** What the scope actually is, e.g. the agency name. */
   scopeHint?: string;
+  /** AGOV-005. The whole sentence, where "not assigned to <scope>" would read wrong. */
+  outOfScopeSentence?: string;
+  /**
+   * XC-003. The collection the id belongs to. When the record exists outside the
+   * reader's brands and regions, the page says so and names the owner, rather than
+   * "not found".
+   */
+  collection?: keyof SeedDB;
 }
 
 export function RecordNotFound({
@@ -130,16 +139,24 @@ export function RecordNotFound({
   backLabel,
   outOfScope = false,
   scopeHint,
+  outOfScopeSentence,
+  collection,
 }: RecordNotFoundProps) {
+  const outside = useOutsideScope(outOfScope ? undefined : collection, id);
+  const unavailable = outOfScope || outside !== null;
   return (
     <div className="p-6">
       <EmptyState
         icon={icon}
-        title={outOfScope ? `${noun[0].toUpperCase()}${noun.slice(1)} not available` : `${noun[0].toUpperCase()}${noun.slice(1)} not found`}
+        title={unavailable ? `${noun[0].toUpperCase()}${noun.slice(1)} not available` : `${noun[0].toUpperCase()}${noun.slice(1)} not found`}
         hint={
-          outOfScope
-            ? `This ${noun} is not assigned to ${scopeHint ?? "your scope"}. Access follows assignment — you see a record once it is assigned to you.`
-            : `No ${noun} with id '${id ?? ""}' exists in the database.`
+          outside
+            ? outsideScopeSentence(noun, outside)
+            : outOfScope && outOfScopeSentence
+              ? outOfScopeSentence
+            : outOfScope
+              ? `This ${noun} is not assigned to ${scopeHint ?? "your scope"}. Access follows assignment — you see a record once it is assigned to you.`
+              : `No ${noun} with id '${id ?? ""}' exists in the database.`
         }
         actionSlot={
           <Button asChild size="sm" variant="outline">

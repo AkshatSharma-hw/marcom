@@ -12,6 +12,7 @@
  */
 
 import type { Approval, ApprovalStatus, EntityName, SeedDB } from '@/data/types';
+import { fmtDate } from '@/lib/format';
 import { DEMO_NOW_ISO } from './campaignSelectors';
 
 const PENDING: ReadonlySet<ApprovalStatus> = new Set<ApprovalStatus>([
@@ -32,7 +33,14 @@ export interface BlockerInfo {
   slaBreached: boolean;
   /** Approval this resolves to, for deep-linking. */
   approvalId?: string;
+  /** CONT-005: the date the record came back, shown in place of the age ("returned for rework · Oct 30, 2026"). */
+  sinceLabel?: string;
+  /** CONT-005: the reason already names who it waits on ("In review · Brand approval (Head of Brand)"), so the owner is not repeated. */
+  ownerInReason?: boolean;
 }
+
+/** "Head of Brand" from "Head of Brand, Meridian"; a personal name stays whole. */
+const titleOf = (name: string): string => name.split(',')[0].trim();
 
 function daysBetween(fromIso: string, toIso: string): number {
   const from = Date.parse(fromIso);
@@ -85,10 +93,12 @@ function recordFor(
 function approvalBlocker(db: SeedDB, approval: Approval): BlockerInfo {
   const approver = db.stakeholders.find((s) => s.id === approval.approverStakeholderId);
   const stage = db.workflowStages?.find((s) => s.id === approval.workflowStageId);
-  const stageName = stage?.name ?? 'approval';
+  const stageName = stage?.name ?? 'Approval';
+  /* CONT-005 (decided): one review line on every page, "In review · Brand approval (Head of Brand)". */
   return {
-    reason: `awaiting ${stageName}`,
+    reason: `In review · ${stageName}${approver ? ` (${titleOf(approver.name)})` : ''}`,
     ownerName: approver?.name,
+    ownerInReason: approver !== undefined,
     ageDays: daysBetween(approval.createdAt, nowIso()),
     slaBreached: Date.parse(approval.slaDueAt) < Date.parse(nowIso()),
     approvalId: approval.id,
@@ -107,12 +117,18 @@ export function blockerFor(
   id: string,
   status?: string,
 ): BlockerInfo | null {
+  const normalised = status?.trim().toLowerCase();
+  /* CONT-005: a record sent back for rework waits on its author, not on the reviewer who
+     asked for the changes, so that request no longer reads as the blocker. */
   const approval = db.approvals.find(
-    (a) => a.subjectEntity === entity && a.subjectId === id && PENDING.has(a.status),
+    (a) =>
+      a.subjectEntity === entity &&
+      a.subjectId === id &&
+      PENDING.has(a.status) &&
+      !(normalised === 'rework' && a.status === 'Changes Requested'),
   );
   if (approval) return approvalBlocker(db, approval);
 
-  const normalised = status?.trim().toLowerCase();
   if (!normalised) return null;
 
   const record = recordFor(db, entity, id);
@@ -125,12 +141,13 @@ export function blockerFor(
       reason: 'returned for rework',
       ageDays: since ? daysBetween(since, nowIso()) : 0,
       slaBreached: false,
+      ...(since ? { sinceLabel: fmtDate(since) } : {}),
     };
   }
   if (normalised === 'paused') {
     const incident = db.crisisIncidents.find((c) => c.status === 'Active');
     return {
-      reason: incident ? `paused by send freeze · ${incident.title}` : 'paused',
+      reason: incident ? `by send freeze (${incident.id}) · ${incident.title}` : 'paused',
       ageDays: since ? daysBetween(since, nowIso()) : 0,
       slaBreached: false,
     };
@@ -145,11 +162,29 @@ export function blockerFor(
   return null;
 }
 
+/** DASH-003. The stage an outside agency reads for its own deliverable in review. */
+export const AGENCY_REVIEW_STAGE = 'In client review';
+
+/**
+ * DASH-003, XC-003. A blocker as an outside agency reads it: the stage in neutral form,
+ * with no approver's name, no SLA breach, no sign-off name and no link into the
+ * client's approval inbox. A send freeze keeps "by send freeze" and loses the (CRI-…) and the
+ * incident behind it.
+ */
+export function agencyBlockerView(blocker: BlockerInfo | null): BlockerInfo | null {
+  if (!blocker) return null;
+  return {
+    reason: blocker.approvalId ? AGENCY_REVIEW_STAGE : blocker.reason.split(' · ')[0].replace(/ \(CRI-[^)]*\)$/, ''),
+    ageDays: blocker.ageDays,
+    slaBreached: false,
+  };
+}
+
 /** One-line rendering of a blocker, for badges and tooltips. */
 export function blockerSummary(blocker: BlockerInfo): string {
   const parts = [blocker.reason];
-  if (blocker.ownerName) parts.push(blocker.ownerName);
-  parts.push(blocker.ageDays === 1 ? '1 day' : `${blocker.ageDays} days`);
+  if (blocker.ownerName && !blocker.ownerInReason) parts.push(blocker.ownerName);
+  parts.push(blocker.sinceLabel ?? (blocker.ageDays === 1 ? '1 day' : `${blocker.ageDays} days`));
   if (blocker.slaBreached) parts.push('SLA breached');
   return parts.join(' · ');
 }

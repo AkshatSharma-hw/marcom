@@ -27,6 +27,8 @@ import type {
   SeedDB,
 } from "@/data/types";
 import { campaignRoi } from "@/data/selectors";
+import { demoMonthDay } from "@/lib/demoClock";
+import { fmtDate } from "@/lib/format";
 import type {
   AIContext,
   AIDraft,
@@ -62,6 +64,7 @@ const CLOSING_BY_TYPE: Record<ContentType, string> = {
   PR: "Full details and media assets are available in the online newsroom.",
   script: "Thank you for everything you do — more updates to follow soon.",
   page: "Explore the full story and next steps on the page below.",
+  "shelf-talker": "Offer dates and participating stores are on the shelf edge.",
 };
 
 /* ------------------------------------------------------------------ */
@@ -229,7 +232,8 @@ function summarize(
   return [
     `${records.length} ${kind} record${records.length === 1 ? "" : "s"} in scope`,
     breakdown ? ` — ${breakdown}` : "",
-    latest ? `. Last updated ${latest.slice(0, 10)}.` : ".",
+    /* BOARD-002: the app's date form ("Oct 30, 2026"), never ISO. */
+    latest ? `. Last updated ${fmtDate(latest.slice(0, 10))}.` : ".",
   ].join("");
 }
 
@@ -252,6 +256,13 @@ const SEVERITY_RANK: Record<ReviewFinding["severity"], number> = {
 /** Locale a review runs as when the caller supplies none. */
 const DEFAULT_LOCALE = "en-US";
 
+/** Last month on the demo clock, "July 2026", for an example substantiation source. */
+const LAST_MONTH = new Date(`${demoMonthDay(-1, 1)}T00:00:00Z`).toLocaleDateString(DEFAULT_LOCALE, {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 /**
  * Jurisdiction precedence, narrowest first (FR-BG-19).
  *
@@ -264,6 +275,13 @@ const JURISDICTION_PRECEDENCE: JurisdictionCode[] = [
   "KSA",
   "FR",
   "JP",
+  /* National codes outside the EU bloc, added for the hospitality company's UK and Swiss markets. */
+  "UK",
+  "CH",
+  /* National codes for the CPG company's India, United States and Brazil markets. */
+  "IN",
+  "US",
+  "BR",
   "GCC",
   "EU",
   "GLOBAL",
@@ -800,7 +818,7 @@ function reviewContent(
             isEU ? " — blocking for EU-region content" : ""
           }.`,
           span: span(at, at + m[0].length),
-          remediation: `Add the substantiation source beside "${m[0]}" — for example "based on certified lab testing, July 2026" — or drop the figure.`,
+          remediation: `Add the substantiation source beside "${m[0]}" — for example "based on certified lab testing, ${LAST_MONTH}" — or drop the figure.`,
         });
       }
     }
@@ -1590,6 +1608,7 @@ const DEFAULT_CHANNEL_KIND: Record<ContentType, ChannelKind> = {
   PR: "press",
   script: "event",
   page: "web",
+  "shelf-talker": "print",
 };
 
 /** The channels this content is actually scheduled on, else its type default. */

@@ -7,6 +7,8 @@
  * for the binding ID universe). The frozen `SeedDB` aggregates every seed array.
  */
 
+import type { NewOrgRole } from '@/lib/orgRoles';
+
 /* ------------------------------------------------------------------ */
 /* Shared                                                              */
 /* ------------------------------------------------------------------ */
@@ -109,7 +111,9 @@ export type CommunicationStatus =
   | 'Paused'
   | 'Completed'
   | 'Archived'
-  | 'Killed';
+  | 'Killed'
+  /** COMM-004. Taken off every channel by its owner or the Corporate Communications Lead, with a reason. */
+  | 'Withdrawn';
 
 export type ApprovalStatus =
   | 'Requested'
@@ -142,7 +146,7 @@ export type CrisisSeverity = 'Low' | 'Medium' | 'High' | 'Critical';
 
 export type CrisisStatus = 'Monitoring' | 'Active' | 'Resolved' | 'Post-mortem';
 
-/** The ten personas + Platform Admin — the one role vocabulary. */
+/** The ten personas, Platform Admin and the on-ground roles of FR-X4.02 — the one role vocabulary. */
 export type AppRole =
   | 'CMO'
   | 'Campaign Manager'
@@ -154,17 +158,27 @@ export type AppRole =
   | 'Legal/Compliance Reviewer'
   | 'Executive'
   | 'Agency User'
-  | 'Platform Admin';
+  | 'Platform Admin'
+  | 'Sales Executive'
+  | 'Account Executive'
+  | 'Regional Marketing Lead'
+  | 'Trade Marketer'
+  | 'Field and Store Team'
+  | 'Finance Analyst'
+  | 'Customer Success Manager'
+  | NewOrgRole;
 
 /* ------------------------------------------------------------------ */
 /* Controlled vocabularies (blueprint-defined kinds)                   */
 /* ------------------------------------------------------------------ */
 
-export type CommsType = 'internal' | 'external' | 'corporate' | 'investor';
+/** COMM-007: 'in-store' is point-of-sale material (a shelf talker), shown as "In-store / POS". */
+export type CommsType = 'internal' | 'external' | 'corporate' | 'investor' | 'in-store';
 
 export type CampaignType = 'product-launch' | 'seasonal' | 'always-on' | 'internal' | 'thought-leadership';
 
-export type ContentType = 'email' | 'post' | 'PR' | 'script' | 'page';
+/** CONT-008: 'shelf-talker' is point-of-sale copy printed for the shelf edge. */
+export type ContentType = 'email' | 'post' | 'PR' | 'script' | 'page' | 'shelf-talker';
 
 export type ChannelKind =
   | 'email'
@@ -183,7 +197,7 @@ export type AudienceKind = 'customer' | 'employee' | 'investor' | 'press' | 'reg
 
 export type PolicyKind = 'brand' | 'legal' | 'regulatory' | 'accessibility';
 
-export type NotifKind = 'approval-due' | 'sla-breach' | 'asset-expiry' | 'crisis';
+export type NotifKind = 'approval-due' | 'sla-breach' | 'asset-expiry' | 'crisis' | 'assignment';
 
 export type WorkflowAppliesTo = 'Communication' | 'Campaign' | 'Content' | 'Asset' | 'CrisisIncident';
 
@@ -300,6 +314,13 @@ export interface Strategy extends BaseEntity {
   positioning?: string;
   /** Customer-facing value propositions the strategy leads with. */
   valuePropositions?: string[];
+  /**
+   * PLAN-003: the one brand and market a strategy plans for, where it names one. Kept apart
+   * from `brandId` and `regionId`, which the row scope rule reads, so that a strategy stays
+   * readable across brands; intake reads these to link a request to its own brand's goals.
+   */
+  planBrandId?: string;
+  planRegionId?: string;
 }
 
 /** The four positioning frameworks the planner can work in. */
@@ -373,6 +394,8 @@ export interface Campaign extends BaseEntity {
   endDate: string;
   kpiIds: string[];
   workflowId: string;
+  /** PLAN-008. The store (retailer trade account id) the campaign runs at, when it is a store promotion. */
+  storeId?: string;
 }
 
 export interface CampaignActivity extends BaseEntity {
@@ -387,6 +410,8 @@ export interface CampaignActivity extends BaseEntity {
   status: CampaignActivityStatus;
   spendAllocated: number;
   ownerStakeholderId: string;
+  /** PLAN-008. The store (retailer trade account id) the activity runs at. */
+  storeId?: string;
 }
 
 export interface Brief extends BaseEntity {
@@ -417,6 +442,10 @@ export interface Communication extends BaseEntity {
   ownerStakeholderId: string;
   /** 2–3 sentences of the actual message copy (high-profile comms only). */
   body?: string;
+  /** COMM-005, INT-002. The crisis incident this communication answers, e.g. an employee note during CRI-002. */
+  crisisIncidentId?: string;
+  /** INT-002. Why the message is on hold, kept on the record. */
+  holdReason?: string;
 }
 
 /** One delivery record per (Communication x Channel). Channel-agnostic core. */
@@ -467,6 +496,9 @@ export interface Content extends BaseEntity {
   ownerStakeholderId: string;
   currentVersionId?: string;
   workflowId: string;
+  /** CAL-006: a press release's embargo lift time (ISO, UTC) and the zone it is announced in (IANA). */
+  embargoAt?: string;
+  embargoTimeZone?: string;
 }
 
 /** How a ContentVersion came into existence (FR-CS-12). */
@@ -517,6 +549,20 @@ export interface ContentVersion extends BaseEntity {
   aiGenerated: boolean;
   /** FR-CS-12 — origin trail. Absent on versions authored before A4. */
   provenance?: ContentProvenance;
+  /** CONT-002. Set on an AI-produced version: it is a proposal until a person accepts it. */
+  proposal?: VersionProposal;
+}
+
+/** CONT-002. Where an AI-produced version stands, and who decided it, when. */
+export interface VersionProposal {
+  state: 'Proposed' | 'Accepted' | 'Rejected';
+  /** The person who ran the AI action that produced the version. */
+  proposedByStakeholderId: string;
+  decidedByStakeholderId?: string;
+  /** ISO, on the demo clock. */
+  decidedAt?: string;
+  /** The rejection reason (XC-004: 10+ characters). */
+  reason?: string;
 }
 
 export interface Asset extends BaseEntity {
@@ -526,6 +572,10 @@ export interface Asset extends BaseEntity {
   /** ISO date — rights window end; expiry is a compliance event */
   rightsExpiry?: string;
   status: AssetStatus;
+  /** XC-004. Who marked it in use, when, and their note from the confirm. */
+  placedBy?: string;
+  placedOn?: string;
+  placementNote?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -591,6 +641,11 @@ export interface CustomerPersona extends BaseEntity {
   driftSignal?: string;
   /** Lifecycle stages this persona is actively worked in. */
   journeyStages: string[];
+  /**
+   * PLAN-003: the brands whose shoppers this persona describes, where the company says so.
+   * Unset means any brand. Not `brandIds`, which the row scope rule reads.
+   */
+  servesBrandIds?: string[];
 }
 
 /** Aggregated consent posture for a segment on a channel kind. */
@@ -683,6 +738,8 @@ export interface Approval extends BaseEntity {
   subjectVersionId?: string;
   workflowStageId: string;
   approverStakeholderId: string;
+  /** WF-006. Who asked for it, where that is not the subject's owner (a legal clearance of a frozen send). */
+  requestedByStakeholderId?: string;
   status: ApprovalStatus;
   /** ISO 8601 timestamp */
   slaDueAt: string;
@@ -774,6 +831,12 @@ export interface Policy extends BaseEntity {
   policyKind: PolicyKind;
   ruleText: string;
   enforcement: 'block' | 'warn';
+  /**
+   * CONT-003: the brands a block-enforced rule is written for. Absent means company-wide,
+   * so every review runs it; present, it runs only for those brands (and any brand that
+   * lists it in its own guardrails).
+   */
+  brandIds?: string[];
 }
 
 export interface Notification extends BaseEntity {
@@ -812,12 +875,27 @@ export interface CrisisIncident extends BaseEntity {
   holdingStatementContentId?: string;
   /** Stakeholders assembled into the incident war room */
   warRoomStakeholderIds: string[];
+  /** GOV-001. The war room's lead: the Corporate Communications Lead, whoever declared. */
+  leadStakeholderId?: string;
   affectedBrandIds: string[];
   affectedRegionIds: string[];
   /** ISO 8601 timestamp */
   declaredAt: string;
   /** ISO 8601 timestamp */
   resolvedAt?: string;
+  /** ASSET-009. Legal matters the incident is tied to, e.g. 'LT-2026-006'. */
+  legalMatterIds?: string[];
+  /** ASSET-009. Assets on legal hold for this incident until the Claims Counsel lifts it. */
+  heldAssetIds?: string[];
+  /** ASSET-009. Holds lifted, with who lifted them and why. */
+  releasedHolds?: { assetId: string; releasedByStakeholderId: string; at: string; reason: string }[];
+  /**
+   * LIST-003 (WF-006). Who watches the brand's mentions while the incident is open, and
+   * escalates new posts about it. They hold the affected brands for as long as it is open.
+   */
+  watcherStakeholderIds?: string[];
+  /** GOV-002 (WF-006). The note the incident was resolved with. */
+  resolutionNote?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -868,6 +946,21 @@ export interface Budget extends BaseEntity {
   amountPlanned: number;
   /** Per-campaign sub-allocations; sum must stay below amountPlanned */
   allocations: { campaignId: string; amount: number }[];
+  /** BUDG-002. The CMO's last reforecast of this business unit's plan, held. */
+  reforecast?: BudgetReforecast;
+}
+
+/** BUDG-002. A business unit's plan set by the CMO over what its finance lines add up to. */
+export interface BudgetReforecast {
+  /** The planned amount the CMO set, held. */
+  amount: number;
+  /** What the BU's planned figure read before. */
+  previous: number;
+  /** amount minus the BU's finance lines at the time, so a later move still moves the plan. */
+  adjustment: number;
+  byStakeholderId: string;
+  /** ISO 8601 */
+  on: string;
 }
 
 export type BudgetScenarioKind = 'conservative' | 'base' | 'aggressive';
@@ -895,6 +988,14 @@ export interface KPI extends BaseEntity {
   /** e.g. 'Q3-2026', 'FY2026' */
   period: string;
   attachedTo: { strategyId?: string; campaignId?: string };
+  /** PERF-005: the person accountable for a KPI attached to neither a campaign nor a strategy. */
+  ownerStakeholderId?: string;
+  /** PERF-003: the roles that open Performance on this KPI; "Show all KPIs" widens to every one. */
+  focusRoles?: AppRole[];
+  /** PERF-003: true when the targets and results are invented for the demo, not read from the data set. */
+  illustrative?: boolean;
+  /** PLAN-008: the store (retailer id, "RT-IN-001") a store measure is kept for; store-scoped readers see only their stores'. */
+  storeId?: string;
 }
 
 /** Time-series fact row; all dashboard numbers roll up from these. */
@@ -978,7 +1079,11 @@ export interface Journey extends BaseEntity {
   status: 'Draft' | 'Active' | 'Paused' | 'Completed';
 }
 
-export type EventType = 'launch' | 'townhall' | 'webinar' | 'conference';
+/** EVT-003: a consumer goods company's events are activations, sampling days, trade shows and internal sessions. */
+export type EventType = 'launch' | 'townhall' | 'webinar' | 'conference' | 'activation' | 'sampling' | 'tradeshow' | 'internal';
+
+/** EVT-003. The kinds a trade-led company runs; a workspace holding any of them is worded in their terms. */
+export const TRADE_EVENT_TYPES: readonly EventType[] = ['activation', 'sampling', 'tradeshow'];
 
 export interface Event extends BaseEntity {
   name: string;
@@ -991,6 +1096,8 @@ export interface Event extends BaseEntity {
   campaignId?: string;
   regionId: string;
   ownerStakeholderId: string;
+  /** PLAN-008. The store (retailer trade account id) the event is held at. */
+  storeId?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1126,7 +1233,7 @@ export interface AgentRun extends BaseEntity {
 /* Legal, regulatory & language                                        */
 /* ------------------------------------------------------------------ */
 
-export type JurisdictionCode = 'KSA' | 'GCC' | 'EU' | 'FR' | 'JP' | 'GLOBAL';
+export type JurisdictionCode = 'KSA' | 'GCC' | 'EU' | 'FR' | 'JP' | 'UK' | 'CH' | 'IN' | 'US' | 'BR' | 'GLOBAL';
 
 /** A legal/regulatory territory that clauses attach to. */
 export interface Jurisdiction extends BaseEntity {
@@ -1172,6 +1279,13 @@ export interface GlossaryTerm extends BaseEntity {
   locale: string;
   /** Latin transliteration for non-Latin-script entries. */
   transliteration?: string;
+  /**
+   * The brand whose product or claim this term governs, where the term itself does not
+   * name it: a claim on one brand's claims register (a cosmetic claim, say) belongs to
+   * that brand's glossary and is never inherited by the others. Omitted, the term is
+   * placed by its wording and its use.
+   */
+  brandId?: string;
 }
 
 /* ------------------------------------------------------------------ */

@@ -10,7 +10,11 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
-import { useLiveDB } from "@/data/useLiveDB";
+import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
+import { searchableText } from "@/data/enterprise/accessMasking";
+import { accountsForViewer } from "@/data/enterprise/access";
+import { getAccountsSeed, type Account, type AccountContact } from "@/data/enterprise/accounts";
+import { DATA_COLLECTIONS, getCustomerDataSeed, type Individual } from "@/data/enterprise/customerData";
 import type { SeedDB } from "@/data/types";
 import { canSeeNav, useRole, type AppRole, type NavKey } from "@/lib/rbac";
 import { agencyScopeForRole, type AgencyScope } from "@/lib/agencyScope";
@@ -30,6 +34,14 @@ interface SearchItem {
   label: string;
   status: string;
   to: string;
+  /** Extra text a query may match. Masked values are never in it. */
+  match?: string;
+}
+
+/** The people search reaches. Their restricted fields are only searchable where visible. */
+interface PeopleIndex {
+  individuals: readonly Individual[];
+  contacts: readonly AccountContact[];
 }
 
 interface SearchGroup {
@@ -44,6 +56,7 @@ function buildGroups(
   role: AppRole,
   agencyScope: AgencyScope | null,
   canSeeRestricted: boolean,
+  people: PeopleIndex,
 ): SearchGroup[] {
   const q = query.trim().toLowerCase();
   const matches = (label: string) => q === "" || label.toLowerCase().includes(q);
@@ -117,6 +130,41 @@ function buildGroups(
           .filter((c) => matches(c.label)),
       ),
     },
+    /* FR-X4.04. People match on their name, and on a restricted field only for a role
+       that can see it. Listed only once there is a query: this is a lookup, not a roster. */
+    {
+      heading: "Customer profiles",
+      navKey: "customers",
+      items: q === "" ? [] : top(
+        people.individuals
+          .filter((p) => !p.anonymised)
+          .map((p) => ({
+            id: p.id,
+            label: p.name,
+            status: p.lifecycleStage,
+            to: `/customers/${p.id}`,
+            match: `${searchableText(role, "customer.email", p.email)} ${searchableText(role, "customer.phone", p.phone)}`,
+          }))
+          .filter((p) => matches(`${p.label} ${p.match}`)),
+      ),
+    },
+    {
+      heading: "Account contacts",
+      navKey: "accounts",
+      items: q === "" ? [] : top(
+        people.contacts
+          .map((c) => ({
+            id: c.id,
+            label: c.name,
+            status: c.engagement,
+            to: `/accounts/${c.accountId}`,
+            /* A contact is often a customer profile too, under the same address, so the
+               stricter rule decides: a value masked anywhere is not found here. */
+            match: searchableText(role, "customer.email", searchableText(role, "contact.email", c.email)),
+          }))
+          .filter((c) => matches(`${c.label} ${c.match}`)),
+      ),
+    },
   ];
 
   return groups.filter(
@@ -128,7 +176,7 @@ export function GlobalSearch() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const db = useLiveDB();
 
   useEffect(() => {
@@ -145,9 +193,19 @@ export function GlobalSearch() {
   const canSeeRestricted = RESTRICTED_VIEWERS.includes(role);
   const agencyScope = useMemo(() => agencyScopeForRole(db, role), [db, role]);
 
+  const individuals = useHeldCollection<Individual>(DATA_COLLECTIONS.individuals, getCustomerDataSeed().individuals).records;
+  const allContacts = useHeldCollection<AccountContact>("accounts.contacts", getAccountsSeed().contacts).records;
+  const accounts = useHeldCollection<Account>("accounts.records", getAccountsSeed().accounts).records;
+  /* An owner-scoped role finds the contacts of its own book, as on /accounts. */
+  const contacts = useMemo(() => {
+    const open = new Set(accountsForViewer(accounts, role, userId).map((a) => a.id));
+    return allContacts.filter((c) => open.has(c.accountId));
+  }, [accounts, allContacts, role, userId]);
+  const people = useMemo(() => ({ individuals, contacts }), [individuals, contacts]);
+
   const groups = useMemo(
-    () => buildGroups(db, query, role, agencyScope, canSeeRestricted),
-    [db, query, role, agencyScope, canSeeRestricted],
+    () => buildGroups(db, query, role, agencyScope, canSeeRestricted, people),
+    [db, query, role, agencyScope, canSeeRestricted, people],
   );
 
   const handleSelect = (to: string) => {
@@ -176,6 +234,7 @@ export function GlobalSearch() {
           placeholder="Search campaigns, content, ideas, assets…"
           value={query}
           onValueChange={setQuery}
+          aria-describedby="global-search-scope"
         />
         <CommandList>
           <CommandEmpty>No results found.</CommandEmpty>
@@ -184,7 +243,7 @@ export function GlobalSearch() {
               {group.items.map((item) => (
                 <CommandItem
                   key={item.id}
-                  value={`${item.label} ${item.id}`}
+                  value={`${item.label} ${item.match ?? ""} ${item.id}`}
                   onSelect={() => handleSelect(item.to)}
                 >
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
@@ -194,6 +253,9 @@ export function GlobalSearch() {
             </CommandGroup>
           ))}
         </CommandList>
+        <p id="global-search-scope" className="border-t px-3 py-2 text-xs text-muted-foreground">
+          Searches every brand you hold, whatever the scope filters are set to.
+        </p>
       </CommandDialog>
     </>
   );

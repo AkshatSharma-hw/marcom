@@ -256,11 +256,11 @@ function ExamplesBlock({ examples }: { examples: PlaybookExample[] }) {
 
           <div className="grid grid-cols-2 gap-4 mt-4">
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Sponsor</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Sponsor</div>
               <div className="text-sm font-medium text-foreground mt-1">{ex.sponsor}</div>
             </div>
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Duration</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Duration</div>
               <div className="text-sm font-medium text-foreground mt-1">{ex.duration}</div>
             </div>
           </div>
@@ -272,7 +272,7 @@ function ExamplesBlock({ examples }: { examples: PlaybookExample[] }) {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {ex.metrics.map((m, i) => (
                 <div key={i}>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{m.label}</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{m.label}</div>
                   <div className={cn("text-base font-semibold mt-0.5", metricTone(m.tone))}>{m.value}</div>
                 </div>
               ))}
@@ -296,7 +296,7 @@ function ExamplesBlock({ examples }: { examples: PlaybookExample[] }) {
 
           {ex.outcome && (
             <div className="mt-4 p-4 rounded-lg bg-success/5 border border-success/20">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-success mb-1">Outcome</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-success mb-1">Outcome</div>
               <div className="text-xs text-foreground leading-relaxed">{ex.outcome}</div>
             </div>
           )}

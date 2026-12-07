@@ -15,15 +15,15 @@
  *     says how many and where to find them, rather than quietly showing a
  *     smaller list than the relationship chips in the header count.
  *
- *  2. RELATIONSHIP HISTORY. There isn't any. A `MediaContact` carries a single
- *     `lastInteractionAt` timestamp — not a log of touchpoints, not a channel,
- *     not a note. So this page shows that one timestamp and says what it is.
- *     Rendering a timeline here would be inventing events.
+ *  2. RELATIONSHIP HISTORY. A `MediaContact` carries a single
+ *     `lastInteractionAt` timestamp. PR-001: the PR team logs interactions
+ *     (date and note), and this page lists those, newest first. Nothing is
+ *     drawn from the one timestamp: a contact with no logged interaction says so.
  */
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Newspaper, Users } from "lucide-react";
+import { Newspaper, Radio, ThumbsUp, Users } from "lucide-react";
 
 import { useLiveDB } from "@/data/useLiveDB";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
@@ -31,7 +31,7 @@ import type { CoverageItem } from "@/data/types";
 import { canSeeNav, useRole } from "@/lib/rbac";
 import { agencyScopeForRole } from "@/lib/agencyScope";
 import { useScope } from "@/lib/scope";
-import { fmtCompact, fmtDate, fmtPct, fmtStamp } from "@/lib/format";
+import { fmtCompact, fmtDate, fmtPct, fmtStamp, plural } from "@/lib/format";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 
 import {
@@ -42,7 +42,9 @@ import {
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { KpiTile } from "@/components/marcomm/KpiTile";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CountChip } from "@/components/platform/CountChip";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Table,
@@ -60,6 +62,12 @@ import {
   scopedCoverage,
   sentimentTone,
 } from "@/lib/coverage";
+import { brandLabel } from "@/data/enterprise/accessUsers";
+import { interactionsFor } from "@/data/enterprise/prRecords";
+import { TODAY } from "@/data/selectors/campaignSelectors";
+import { LogInteractionDialog } from "@/components/pr/PrRecordDialogs";
+import { usePrRecords } from "@/components/pr/usePrRecords";
+import { Button } from "@/components/ui/button";
 
 const BACK_TO = "/pr";
 const BACK_LABEL = "PR & media";
@@ -72,6 +80,13 @@ export default function MediaContactDetail() {
   // PR Manager reaches this page but not the governance center — linking the
   // crisis line there would land them on the restricted-area notice.
   const canOpenGovernance = canSeeNav(role, "governance");
+  /* PR-001: contacts and coverage as the PR team keeps them, with the interaction log. */
+  const records = usePrRecords();
+  const [logging, setLogging] = useState(false);
+  const liveDb = useMemo(
+    () => ({ ...db, mediaContacts: records.mediaContacts.records, coverageItems: records.coverageItems.records }),
+    [db, records.mediaContacts.records, records.coverageItems.records],
+  );
 
   // Agency users are hard-scoped to their agency's assigned work and have no
   // PR or crisis visibility at all (blueprint). The nav and <RequireRole> keep
@@ -81,7 +96,8 @@ export default function MediaContactDetail() {
   // an out-of-scope user enumerate the contact list by watching the wording.
   const agencyScope = agencyScopeForRole(db, role);
 
-  const contact = db.mediaContacts.find((c) => c.id === id);
+  const contact = liveDb.mediaContacts.find((c) => c.id === id);
+  const history = id ? interactionsFor(id, records.interactions.records) : [];
 
   /* Every coverage item that names this contact, and the subset the current
      brand / BU / region filters leave visible. The scoped list drives every
@@ -91,19 +107,20 @@ export default function MediaContactDetail() {
     if (!id) return { allItems: [] as CoverageItem[], scopedItems: [] as CoverageItem[] };
     const mine = (item: CoverageItem) => item.mediaContactId === id;
     return {
-      allItems: db.coverageItems
+      allItems: liveDb.coverageItems
         .filter(mine)
         .slice()
         .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt, DEFAULT_LOCALE)),
-      scopedItems: scopedCoverage(db, { brandId, businessUnitId, regionId }).filter(mine),
+      scopedItems: scopedCoverage(liveDb, { brandId, businessUnitId, regionId }).filter(mine),
     };
-  }, [db, id, brandId, businessUnitId, regionId]);
+  }, [liveDb, id, brandId, businessUnitId, regionId]);
 
   if (agencyScope) {
     return (
       <RecordNotFound
         icon={Users}
         noun="media contact"
+        collection="mediaContacts"
         id={id}
         backTo="/dashboard"
         backLabel="dashboard"
@@ -118,6 +135,7 @@ export default function MediaContactDetail() {
       <RecordNotFound
         icon={Users}
         noun="media contact"
+        collection="mediaContacts"
         id={id}
         backTo={BACK_TO}
         backLabel={BACK_LABEL}
@@ -132,7 +150,7 @@ export default function MediaContactDetail() {
   /* -- The scope caption, built from the filters actually set ---------- */
   const activeFilters: string[] = [];
   if (brandId) {
-    activeFilters.push(db.brands.find((b) => b.id === brandId)?.name ?? brandId);
+    activeFilters.push(brandLabel(db.brands, brandId));
   }
   if (businessUnitId) {
     activeFilters.push(
@@ -214,9 +232,14 @@ export default function MediaContactDetail() {
         backTo={BACK_TO}
         backLabel={BACK_LABEL}
         actions={
-          <Chip tone={relationshipTone[contact.relationship]}>
-            {contact.relationship} relationship
-          </Chip>
+          <div className="flex flex-wrap items-center gap-2">
+            <Chip tone={relationshipTone[contact.relationship]}>
+              {contact.relationship} relationship
+            </Chip>
+            {records.canKeep && (
+              <Button variant="outline" size="sm" onClick={() => setLogging(true)}>Log interaction</Button>
+            )}
+          </div>
         }
       />
 
@@ -252,6 +275,8 @@ export default function MediaContactDetail() {
               sub={
                 scopeActive ? "in the current scope" : "linked to this contact"
               }
+              icon={<Newspaper />}
+              count={`of ${allItems.length} on record`}
             />
             <KpiTile
               label="Reach"
@@ -259,6 +284,7 @@ export default function MediaContactDetail() {
               sub={`summed across ${scopedItems.length} item${
                 scopedItems.length === 1 ? "" : "s"
               }`}
+              icon={<Radio />}
             />
             <KpiTile
               label="Positive sentiment"
@@ -268,6 +294,7 @@ export default function MediaContactDetail() {
                   ? "no items to rate"
                   : "share of these items rated positive"
               }
+              icon={<ThumbsUp />}
             />
           </div>
 
@@ -310,13 +337,18 @@ export default function MediaContactDetail() {
                         : undefined;
                       return (
                         <TableRow key={item.id}>
-                          <TableCell className="font-medium">{item.headline}</TableCell>
+                          <TableCell className="font-medium">
+                            {item.headline}
+                            <div className="mt-0.5 font-mono text-xs font-normal text-muted-foreground">
+                              {item.id}
+                            </div>
+                          </TableCell>
                           <TableCell className="text-sm">{item.outlet}</TableCell>
                           <TableCell className="text-sm">
                             {campaign ? (
                               <Link
                                 to={`/campaigns/${campaign.id}`}
-                                className="text-primary hover:underline"
+                                className="text-info hover:underline"
                               >
                                 {campaign.name}
                               </Link>
@@ -330,7 +362,7 @@ export default function MediaContactDetail() {
                               </span>
                             )}
                           </TableCell>
-                          <TableCell className="text-sm">
+                          <TableCell className="text-sm tabular-nums">
                             {fmtDate(item.publishedAt)}
                           </TableCell>
                           <TableCell>
@@ -346,6 +378,9 @@ export default function MediaContactDetail() {
                     })}
                   </TableBody>
                 </Table>
+                <p className="border-t px-4 py-2 text-xs text-muted-foreground tabular-nums">
+                  Showing {scopedItems.length} of {allItems.length}
+                </p>
               </CardContent>
             </Card>
           )}
@@ -354,9 +389,10 @@ export default function MediaContactDetail() {
         {/* ---------------- Relationship ---------------- */}
         <TabsContent value="relationship" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">Relationship record</CardTitle>
-            </CardHeader>
+            <CardHeading
+              title="Relationship record"
+              className="pb-2"
+            />
             <CardContent className="space-y-3 pb-4">
               <div className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-3">
                 <div>
@@ -387,24 +423,44 @@ export default function MediaContactDetail() {
                   <div className="mt-1 text-sm tabular-nums">{fmtStamp(contact.updatedAt)}</div>
                 </div>
               </div>
-              {/* The honest limit of this record. One timestamp is not a
-                  history, and drawing a timeline from it would be fabricating
-                  the events between the dates. */}
-              <p className="border-t pt-3 text-xs text-muted-foreground">
-                A contact carries one{" "}
-                <span className="font-medium">last interaction</span> timestamp,
-                not a log of touchpoints. What that interaction was — a call, a
-                briefing, an email — and everything before it is not recorded,
-                so there is no interaction history to show. The coverage list is
-                the only dated trail this contact has.
-              </p>
+            </CardContent>
+          </Card>
+
+          {/* PR-001. Only what the PR team logged: nothing is drawn from the one timestamp. */}
+          <Card>
+            <CardHeading
+              title="Interaction history"
+              right={<CountChip>{plural(history.length, "interaction")}</CountChip>}
+              className="pb-2"
+            />
+            <CardContent className="pb-4">
+              {history.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No interaction has been logged for this contact. The{" "}
+                  <span className="font-medium">last interaction</span> date above is
+                  all that was recorded before the log existed.
+                </p>
+              ) : (
+                <ul className="space-y-2" data-testid="interaction-history">
+                  {history.map((entry) => (
+                    <li key={entry.id} className="text-sm">
+                      <span className="tabular-nums text-muted-foreground">{fmtDate(entry.date)}</span>
+                      {" · "}
+                      {entry.note}
+                      <span className="ml-1.5 text-xs text-muted-foreground">by {entry.loggedByName}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </CardContent>
           </Card>
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">Campaigns covered</CardTitle>
-            </CardHeader>
+            <CardHeading
+              title="Campaigns covered"
+              right={<CountChip>{plural(campaignsCovered.length, "campaign")}</CountChip>}
+              className="pb-2"
+            />
             <CardContent className="pb-4">
               {campaignsCovered.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
@@ -432,7 +488,7 @@ export default function MediaContactDetail() {
                       {campaign ? (
                         <Link
                           to={`/campaigns/${campaign.id}`}
-                          className="truncate text-sm text-primary hover:underline"
+                          className="truncate text-sm text-info hover:underline"
                         >
                           {campaign.name}
                         </Link>
@@ -472,6 +528,15 @@ export default function MediaContactDetail() {
       </Tabs>
 
       <RecordAuditTrail entity="MediaContact" id={contact.id} />
+      {logging && (
+        <LogInteractionDialog
+          today={TODAY}
+          contactId={contact.id}
+          contacts={[]}
+          onSave={records.logInteraction}
+          onClose={() => setLogging(false)}
+        />
+      )}
     </RecordDetailPage>
   );
 }

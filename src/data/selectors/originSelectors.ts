@@ -48,8 +48,13 @@ export function versionOrigin(db: SeedDB, versionId: string): OriginInfo {
   if (!version?.provenance || !AGENT_SOURCES.has(version.provenance.source)) {
     return { origin: 'manual' };
   }
+  /* CONT-002: a person's decision on the proposal is the confirmation. A rejected one
+     waits on no one, so it is not counted or marked as awaiting review. */
+  if (version.proposal?.state === 'Rejected') return { origin: 'manual' };
   const content = db.contents.find((c) => c.id === version.contentId);
-  const accepted = content ? ACCEPTED_STATUSES.has(content.status.trim().toLowerCase()) : false;
+  const accepted =
+    version.proposal?.state === 'Accepted' ||
+    (content ? ACCEPTED_STATUSES.has(content.status.trim().toLowerCase()) : false);
   return {
     origin: accepted ? 'agent-accepted' : 'agent',
     generator: version.provenance.generator,

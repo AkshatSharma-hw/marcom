@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { fmtMoneyIn } from "@/lib/money";
 import {
   Bar,
   BarChart,
@@ -15,8 +16,8 @@ import {
   YAxis,
   ZAxis,
 } from "recharts";
-import { AlertTriangle, BellRing, Crosshair, FileText, Radar, Ruler, TrendingUp } from "lucide-react";
-import { getSeedDB } from "@/data/seed";
+import { AlertTriangle, BellRing, Crosshair, FileText, PieChart, Radar, Ruler, TrendingUp } from "lucide-react";
+import { useLiveDB } from "@/data/useLiveDB";
 import type {
   Campaign,
   Competitor,
@@ -29,9 +30,12 @@ import { useScope } from "@/lib/scope";
 import { CHART_MUTED, CHART_PRIMARY } from "@/lib/chartPalette";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/marcomm/EmptyState";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ExternalDataLabel } from "@/components/marcomm/ExternalData";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { brandLabel } from "@/data/enterprise/accessUsers";
 
 /* ------------------------------------------------------------------ */
 /* Chart styling — theme tokens only, no raw hex                       */
@@ -192,19 +196,8 @@ function fmtTrendPeriod(period: string): string {
 }
 
 /** '$412B' — compact currency, formatter cached per ISO 4217 code. */
-const moneyFormatters = new Map<string, Intl.NumberFormat>();
 function fmtMoneyCompact(value: number, currency: string): string {
-  let formatter = moneyFormatters.get(currency);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      notation: "compact",
-      maximumFractionDigits: 1,
-    });
-    moneyFormatters.set(currency, formatter);
-  }
-  return formatter.format(value);
+  return fmtMoneyIn(value, currency, { notation: "compact", maximumFractionDigits: 1 });
 }
 
 /* ------------------------------------------------------------------ */
@@ -250,9 +243,9 @@ function SourceLine({ label }: { label: string }) {
 
 /** Tier tone — the funnel darkens as the market narrows to what we can win. */
 const SIZING_TIERS = [
-  { key: "tam", label: "TAM", expand: "Total addressable market", tone: "bg-primary/25" },
-  { key: "sam", label: "SAM", expand: "Serviceable addressable market", tone: "bg-primary/55" },
-  { key: "som", label: "SOM", expand: "Serviceable obtainable market", tone: "bg-primary" },
+  { key: "tam", label: "TAM", expand: "Total addressable market", tone: "bg-info/25" },
+  { key: "sam", label: "SAM", expand: "Serviceable addressable market", tone: "bg-info/55" },
+  { key: "som", label: "SOM", expand: "Serviceable obtainable market", tone: "bg-info" },
 ] as const;
 
 /**
@@ -277,13 +270,15 @@ function MarketSizingCard({
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-sm font-medium">{businessUnitName}</CardTitle>
-          <Badge variant="outline">{sizing.currency}</Badge>
-          <ConfidenceChip confidence={sizing.confidence} />
-        </div>
-      </CardHeader>
+      <CardHeading
+        title={<>{businessUnitName}</>}
+        beside={
+          <>
+            <Badge variant="outline">{sizing.currency}</Badge>
+            <ConfidenceChip confidence={sizing.confidence} />
+          </>
+        }
+      />
       <CardContent className="space-y-4">
         {/* Three-tier nested figure */}
         <div className="space-y-2.5">
@@ -366,7 +361,7 @@ function MarketSizingCard({
 const MOVE_TYPE_CHIP: Record<CompetitorMoveType, string> = {
   // launch = info (primary tint), campaign = warning,
   // pricing = destructive-muted, partnership = muted.
-  launch: "border-primary/20 bg-primary/10 text-primary",
+  launch: "border-info/20 bg-info/10 text-info",
   campaign: "border-warning/20 bg-warning/10 text-warning",
   pricing: "border-destructive/20 bg-destructive/5 text-destructive/80",
   partnership: "border-border bg-muted text-muted-foreground",
@@ -392,15 +387,18 @@ function MoveTypeChip({ moveType }: { moveType: CompetitorMoveType }) {
 function TrendCard({ trend, businessUnitName }: { trend: MarketTrend; businessUnitName: string }) {
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-sm font-medium">{trend.label}</CardTitle>
-          <Badge variant="outline">{businessUnitName}</Badge>
-          {typeof trend.confidence === "number" && (
-            <ConfidenceChip confidence={trend.confidence} />
-          )}
-        </div>
-      </CardHeader>
+      <CardHeading
+        title={<>{trend.label}</>}
+        beside={
+          <>
+            <Badge variant="outline">{businessUnitName}</Badge>
+            {typeof trend.confidence === "number" && (
+              <ConfidenceChip confidence={trend.confidence} />
+            )}
+          </>
+        }
+        className="pb-2"
+      />
       <CardContent className="space-y-2">
         <div className="h-36">
           <ResponsiveContainer width="100%" height="100%">
@@ -630,12 +628,15 @@ function PositioningMap({ points, period }: { points: PositionPoint[]; period: s
 
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-sm font-medium">Positioning map</CardTitle>
-          {period && <Badge variant="outline">{period}</Badge>}
-        </div>
-      </CardHeader>
+      <CardHeading
+        title="Positioning map"
+        beside={
+          <>
+            {period && <Badge variant="outline">{period}</Badge>}
+          </>
+        }
+        className="pb-2"
+      />
       <CardContent>
         {points.length === 0 ? (
           <p className="text-sm text-muted-foreground">
@@ -832,18 +833,21 @@ function CompetitorCard({
 
   return (
     <Card className={cn(firedTrigger && "border-warning/40")}>
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="text-base">{competitor.name}</CardTitle>
-          {competitor.focusBrandIds.map((brandId) => (
-            <Badge key={brandId} variant="outline">
-              {brandName(brandId)}
-            </Badge>
-          ))}
-          {firedTrigger && <AlertChip />}
-        </div>
-        <p className="text-sm text-muted-foreground">{competitor.summary}</p>
-      </CardHeader>
+      <CardHeading
+        icon={<Crosshair />}
+        title={competitor.name}
+        beside={
+          <>
+            {competitor.focusBrandIds.map((brandId) => (
+              <Badge key={brandId} variant="outline">
+                {brandName(brandId)}
+              </Badge>
+            ))}
+            {firedTrigger && <AlertChip />}
+          </>
+        }
+        description={competitor.summary}
+      />
       <CardContent className="space-y-4">
         <div>
           <div className="mb-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
@@ -928,12 +932,12 @@ function CompetitorCard({
  * unit; share of voice, positioning and competitors scope by brand.
  */
 export function MarketIntelPanel() {
-  const db = getSeedDB();
+  const db = useLiveDB();
   const { brandId, businessUnitId } = useScope();
 
   const businessUnitName = (id: string): string =>
     db.businessUnits.find((bu) => bu.id === id)?.name ?? id;
-  const brandName = (id: string): string => db.brands.find((b) => b.id === id)?.name ?? id;
+  const brandName = (id: string): string => brandLabel(db.brands, id);
 
   const sizings = useMemo(
     () =>
@@ -996,10 +1000,13 @@ export function MarketIntelPanel() {
         <>
           {/* Market sizing — TAM / SAM / SOM per business unit */}
           <div>
-            <h2 className="mb-2 flex items-center gap-1.5 text-sm font-medium">
-              <Ruler className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              Market sizing
-            </h2>
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-medium">
+                <Ruler className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                Market sizing
+              </h2>
+              <ExternalDataLabel feed="m3.1-market-sizing" />
+            </div>
             {sizings.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No market sizing recorded for this business unit.
@@ -1019,10 +1026,13 @@ export function MarketIntelPanel() {
 
           {/* Market trends */}
           <div>
-            <h2 className="mb-2 flex items-center gap-1.5 text-sm font-medium">
-              <TrendingUp className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              Market trends
-            </h2>
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-medium">
+                <TrendingUp className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                Market trends
+              </h2>
+              <ExternalDataLabel feed="m3.1-market-trends" />
+            </div>
             {trends.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No market trends tracked for this business unit.
@@ -1042,16 +1052,21 @@ export function MarketIntelPanel() {
 
           {/* Share of voice */}
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Share of voice{" "}
-                {sov.periods.length > 0 && (
-                  <span className="font-normal text-muted-foreground">
-                    ({sov.periods.join(" vs ")})
-                  </span>
-                )}
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              icon={<PieChart />}
+              title={
+                <>
+                  Share of voice{" "}
+                  {sov.periods.length > 0 && (
+                    <span className="font-normal text-muted-foreground">
+                      ({sov.periods.join(" vs ")})
+                    </span>
+                  )}
+                </>
+              }
+              beside={<ExternalDataLabel feed="m3.1-share-of-voice" />}
+              className="pb-2"
+            />
             <CardContent>
               {sov.rows.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
@@ -1102,7 +1117,7 @@ export function MarketIntelPanel() {
                           name={period}
                           fill={i === sov.periods.length - 1 ? CHART_PRIMARY : CHART_MUTED}
                           fillOpacity={i === sov.periods.length - 1 ? 1 : 0.55}
-                          radius={[0, 4, 4, 0]}
+                          radius={[0, 6, 6, 0]}
                           barSize={12}
                         >
                           <LabelList
@@ -1135,10 +1150,14 @@ export function MarketIntelPanel() {
 
           {/* Competitor watch */}
           <div>
-            <h2 className="mb-2 flex items-center gap-1.5 text-sm font-medium">
-              <Radar className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              Competitor watch
-            </h2>
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-medium">
+                <Radar className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                Competitor watch
+              </h2>
+              <ExternalDataLabel feed="m3.1-klue" compact />
+              <ExternalDataLabel feed="m3.1-crayon" compact />
+            </div>
             {competitors.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No tracked competitors pressure this brand.

@@ -5,15 +5,19 @@
  *  - Workflows: the versioned workflow designer, embedded (behavior unchanged).
  *  - Org structure: read-only tree Organization → BusinessUnits → Brands with
  *    derived counts (campaigns per BU, contents per brand), plus the Regions list.
- *  - Users & roles: seeded stakeholder table with a "Sign in as" action, and the
+ *  - Users & roles: seeded stakeholder table with a read-only "View as" action, and the
  *    role × nav-key visibility matrix rendered straight from canSeeNav.
  */
 
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
+import { ViewAsButton } from "@/components/access/ViewAs";
+import { DemoClockControl } from "@/components/approvalgov/DemoClockControl";
+import { DemoControls } from "@/components/admin/DemoControls";
 import {
   Building2,
   Check,
+  EyeOff,
   Globe2,
   Landmark,
   LogIn,
@@ -21,9 +25,15 @@ import {
   ShieldAlert,
   Tag,
   RotateCcw,
+  Users,
+  Workflow as WorkflowIcon,
 } from "lucide-react";
 import { getSeedDB } from "@/data/seed";
-import type { Campaign, Content } from "@/data/types";
+import { accessPeople, seededHeldScope } from "@/data/enterprise/access";
+import { structureProfiles } from "@/data/enterprise/accessProfiles";
+import type { Campaign, Content, Workflow } from "@/data/types";
+import { useHeldCollection } from "@/data/useLiveDB";
+import { plural } from "@/lib/format";
 import { APP_ROLES, canSeeNav, NAV_KEYS, useRole } from "@/lib/rbac";
 // The matrix documents the sidebar, so it reads the sidebar's own labels rather
 // than keeping a second copy that can drift out of step with it.
@@ -31,11 +41,15 @@ import { NAV_LABELS } from "@/lib/navLabels";
 import { toast } from "sonner";
 import { useCollection } from "@/store/DataStore";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { KpiTile } from "@/components/marcomm/KpiTile";
 import { PageHeader } from "@/components/marcomm/PageHeader";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
 import { WorkflowDesignerPanel } from "@/pages/WorkflowDesigner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -60,12 +74,89 @@ const seedOrganization = getSeedDB().org;
 const seedBusinessUnits = getSeedDB().businessUnits;
 const seedBrands = getSeedDB().brands;
 const seedRegions = getSeedDB().regions;
-const seedStakeholders = getSeedDB().stakeholders;
+
+/**
+ * XC-007, ADMIN-001. One identity list: the people Roles & access reviews (the pack's
+ * roster plus the people overlay), so Administration, Roles & access and AI context count
+ * the same people. "In the structure" is the org document's seats (Roles & access
+ * "People in the structure"); the rest hold access outside it.
+ */
+function identityCounts() {
+  const people = accessPeople();
+  const seated = new Set(structureProfiles().map((profile) => profile.id));
+  const inStructure = people.filter((person) => seated.has(person.id)).length;
+  return {
+    people,
+    inStructure,
+    outside: people.length - inStructure,
+    roles: new Set(people.map((person) => person.role)).size,
+  };
+}
+
+/** "56 identities (40 in the structure, 16 outside)". */
+const identitiesText = (ids: ReturnType<typeof identityCounts>): string =>
+  `${plural(ids.people.length, "identity", "identities")}${ids.inStructure > 0 ? ` (${ids.inStructure} in the structure, ${ids.outside} outside)` : ""}`;
 
 const buNameById = new Map(seedBusinessUnits.map((bu) => [bu.id, bu.name]));
 const regionById = new Map(seedRegions.map((r) => [r.id, r]));
 const brandById = new Map(seedBrands.map((b) => [b.id, b]));
 const policyById = new Map(getSeedDB().policies.map((p) => [p.id, p]));
+
+/** A nav key belongs in the visibility matrix iff at least one role cannot see it. */
+const restrictedNavKeys = NAV_KEYS.filter((key) => APP_ROLES.some((role) => !canSeeNav(role, key)));
+
+/* ------------------------------------------------------------------ */
+/* Headline tiles                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What the three tabs hold, counted from the same records the tabs read, so a
+ * published workflow version or a new campaign moves the figure here as well.
+ */
+function AdminHeadline() {
+  const workflows = useHeldCollection<Workflow>("workflows", getSeedDB().workflows);
+  const campaigns = useCollection<Campaign>("campaigns", getSeedDB().campaigns);
+  const contents = useCollection<Content>("contents", getSeedDB().contents);
+
+  const definitions = new Set(workflows.records.map((wf) => wf.name)).size;
+  const guarded = seedBrands.filter((b) => (b.guardrailPolicyIds?.length ?? 0) > 0).length;
+  const ids = useMemo(identityCounts, []);
+
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      <KpiTile
+        label="Workflow definitions"
+        value={definitions}
+        icon={<WorkflowIcon />}
+        sub={`${plural(workflows.records.length, "published version")} across them`}
+      />
+      <KpiTile
+        label="Business units"
+        value={seedBusinessUnits.length}
+        icon={<Building2 />}
+        sub={`${plural(campaigns.records.length, "campaign")} run in them`}
+      />
+      <KpiTile
+        label="Brands"
+        value={seedBrands.length}
+        icon={<Tag />}
+        sub={`${plural(contents.records.length, "content item")} · ${guarded} with guardrail policies`}
+      />
+      <KpiTile
+        label="Identities"
+        value={ids.people.length}
+        icon={<Users />}
+        sub={`${ids.inStructure > 0 ? `${ids.inStructure} in the structure, ${ids.outside} outside · a` : "A"}cross ${plural(ids.roles, "role")} and ${plural(seedRegions.length, "region")}`}
+      />
+      <KpiTile
+        label="Restricted menu entries"
+        value={restrictedNavKeys.length}
+        icon={<EyeOff />}
+        sub={`Of ${NAV_KEYS.length} entries, hidden from at least one role`}
+      />
+    </div>
+  );
+}
 
 
 /* ------------------------------------------------------------------ */
@@ -116,10 +207,10 @@ function OrgStructureTab() {
         <div className="flex flex-wrap items-center gap-2">
           <Tag className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="text-sm font-medium">{brand.name}</span>
-          <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
+          <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px] font-normal">
             {brand.id}
           </Badge>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-[11px] tabular-nums text-muted-foreground">
             {contentCount} {contentCount === 1 ? "content item" : "content items"}
           </span>
         </div>
@@ -134,7 +225,7 @@ function OrgStructureTab() {
                 <Badge
                   key={pid}
                   variant={policy?.enforcement === "block" ? "destructive" : "secondary"}
-                  className="h-5 px-1.5 text-[10px] font-normal"
+                  className="h-5 px-1.5 text-[11px] font-normal"
                 >
                   {policy?.name ?? pid}
                   {policy && ` · ${policy.enforcement}`}
@@ -148,97 +239,109 @@ function OrgStructureTab() {
   };
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-      {/* -------------------------------------------------- Org tree */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
-            <Landmark className="h-3.5 w-3.5 text-muted-foreground" />
-            Organization structure
-          </CardTitle>
-          <p className="text-xs text-muted-foreground">
-            Read-only — brands attach to the organization and are shown under the
-            business units their campaigns run in.
-          </p>
-        </CardHeader>
-        <CardContent>
-          {/* Organization root */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span className="text-sm font-semibold">{seedOrganization.name}</span>
-            <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
-              {seedOrganization.id}
-            </Badge>
-            <span className="text-[11px] text-muted-foreground">
-              {seedBusinessUnits.length} business units · {seedBrands.length} brands
-            </span>
-          </div>
-
-          {/* Business units */}
-          <div className="ml-2 mt-3 space-y-4 border-l pl-4">
-            {seedBusinessUnits.map((bu) => {
-              const campaignCount = campaignsByBu.get(bu.id) ?? 0;
-              const buBrandIds = brandIdsByBu.get(bu.id) ?? [];
-              return (
-                <div key={bu.id}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{bu.name}</span>
-                    <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
-                      {bu.id}
-                    </Badge>
-                    <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
-                      {campaignCount} {campaignCount === 1 ? "campaign" : "campaigns"}
-                    </Badge>
-                  </div>
-                  {buBrandIds.length > 0 && (
-                    <div className="ml-2 mt-2 space-y-2 border-l pl-4">
-                      {buBrandIds.map(renderBrand)}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {/* Brands with no campaigns in any BU stay at org level */}
-            {unplacedBrands.length > 0 && (
-              <div>
-                <div className="text-sm font-medium text-muted-foreground">
-                  Organization-wide (no campaigns yet)
-                </div>
-                <div className="ml-2 mt-2 space-y-2 border-l pl-4">
-                  {unplacedBrands.map((b) => renderBrand(b.id))}
-                </div>
-              </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* -------------------------------------------------- Regions */}
-      <Card className="h-fit">
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
-            <Globe2 className="h-3.5 w-3.5 text-muted-foreground" />
-            Regions
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {seedRegions.map((region) => (
-            <div
-              key={region.id}
-              className="flex items-center justify-between rounded-md border px-3 py-2"
-            >
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">{region.name}</div>
-                <div className="text-[11px] text-muted-foreground">{region.id}</div>
-              </div>
-              <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[10px] font-normal">
-                {region.code}
+    <div className="space-y-3">
+      <SectionHeading
+        icon={<Landmark />}
+        title="Structure and reach"
+        summary={`${plural(campaigns.records.length, "campaign")} · ${plural(contents.records.length, "content item")}`}
+      />
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
+        {/* -------------------------------------------------- Org tree */}
+        <Card>
+          <CardHeading
+            title="Organization structure"
+            icon={<Landmark />}
+            description="Read-only — brands attach to the organization and are shown under the business units their campaigns run in."
+            right={
+              <CountChip className="shrink-0">
+                {plural(seedBusinessUnits.length, "business unit")} · {plural(seedBrands.length, "brand")}
+              </CountChip>
+            }
+            className="pb-2"
+          />
+          <CardContent>
+            {/* Organization root */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="text-sm font-semibold">{seedOrganization.name}</span>
+              <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px] font-normal">
+                {seedOrganization.id}
               </Badge>
+              <span className="text-[11px] text-muted-foreground">
+                {seedBusinessUnits.length} business units · {seedBrands.length} brands
+              </span>
             </div>
-          ))}
-        </CardContent>
-      </Card>
+
+            {/* Business units */}
+            <div className="ml-2 mt-3 space-y-4 border-l pl-4">
+              {seedBusinessUnits.map((bu) => {
+                const campaignCount = campaignsByBu.get(bu.id) ?? 0;
+                const buBrandIds = brandIdsByBu.get(bu.id) ?? [];
+                return (
+                  <div key={bu.id}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{bu.name}</span>
+                      <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px] font-normal">
+                        {bu.id}
+                      </Badge>
+                      <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal tabular-nums">
+                        {campaignCount} {campaignCount === 1 ? "campaign" : "campaigns"}
+                      </Badge>
+                    </div>
+                    {buBrandIds.length > 0 && (
+                      <div className="ml-2 mt-2 space-y-2 border-l pl-4">
+                        {buBrandIds.map(renderBrand)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Brands with no campaigns in any BU stay at org level */}
+              {unplacedBrands.length > 0 && (
+                <div>
+                  <div className="text-sm font-medium text-muted-foreground">
+                    Organization-wide (no campaigns yet)
+                  </div>
+                  <div className="ml-2 mt-2 space-y-2 border-l pl-4">
+                    {unplacedBrands.map((b) => renderBrand(b.id))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* -------------------------------------------------- Regions */}
+        <Card className="h-fit">
+          <CardHeading
+            title="Regions"
+            icon={<Globe2 />}
+            description="The territories campaigns and identities are scoped to."
+            right={<CountChip className="shrink-0">{plural(seedRegions.length, "region")}</CountChip>}
+            className="pb-2"
+          />
+          <CardContent className="space-y-2">
+            {seedRegions.length === 0 && (
+              <p className="py-4 text-center text-xs text-muted-foreground">No regions are defined.</p>
+            )}
+            {seedRegions.map((region) => (
+              <div
+                key={region.id}
+                className="flex items-center justify-between rounded-md border px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">{region.name}</div>
+                  <div className="font-mono text-[11px] text-muted-foreground">{region.id}</div>
+                </div>
+                <Badge variant="secondary" className="h-5 shrink-0 px-1.5 font-mono text-[11px] font-normal">
+                  {region.code}
+                </Badge>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }
@@ -248,26 +351,23 @@ function OrgStructureTab() {
 /* ------------------------------------------------------------------ */
 
 function UsersRolesTab() {
-  const { setRole } = useRole();
-  const navigate = useNavigate();
-
-  // A nav key belongs in the matrix iff at least one role cannot see it.
-  const restrictedNavKeys = useMemo(
-    () => NAV_KEYS.filter((key) => APP_ROLES.some((role) => !canSeeNav(role, key))),
-    [],
-  );
+  const ids = useMemo(identityCounts, []);
 
   return (
     <div className="space-y-4">
+      <SectionHeading
+        icon={<Users />}
+        title="Identities and what they see"
+        summary={`${identitiesText(ids)} · ${plural(ids.roles, "role")}`}
+      />
       {/* -------------------------------------------- Stakeholder table */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Users</CardTitle>
-          <p className="text-xs text-muted-foreground">
-            One identity per role — signing in as a person drives navigation and
-            data scoping across the app.
-          </p>
-        </CardHeader>
+        <CardHeading
+          title="Users"
+          description="View as opens the app as that person, read only. You give a reason, it is recorded in the audit trail under your name, and nothing can be changed until you exit."
+          right={<CountChip className="shrink-0">{plural(ids.people.length, "identity", "identities")}</CountChip>}
+          className="pb-2"
+        />
         <CardContent className="p-0">
           <div className="overflow-x-auto">
             <Table>
@@ -279,12 +379,27 @@ function UsersRolesTab() {
                   <TableHead>Region</TableHead>
                   <TableHead>Brands</TableHead>
                   <TableHead>Email</TableHead>
-                  <TableHead className="w-28" />
+                  <TableHead className="w-44" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {seedStakeholders.map((person) => {
-                  const region = regionById.get(person.regionId);
+                {ids.people.map((person) => {
+                  /* What the person holds by their grants, as the login picker and the
+                     page header name it, not the roster record's home unit (XC-007). */
+                  const held = seededHeldScope(person.id);
+                  const unitText = held.removed
+                    ? "None"
+                    : held.businessUnitIds === null
+                      ? "All"
+                      : held.businessUnitIds.map((id) => buNameById.get(id) ?? id).join(", ");
+                  const regionText = held.removed
+                    ? "None"
+                    : held.regionIds === null
+                      ? "All"
+                      : held.regionIds.map((id) => regionById.get(id)?.code ?? id).join(", ");
+                  const brandNames = held.brandIds === null
+                    ? (held.removed ? [] : ["All brands"])
+                    : held.brandIds.map((id) => brandById.get(id)?.name ?? id);
                   return (
                     <TableRow key={person.id}>
                       <TableCell>
@@ -294,30 +409,30 @@ function UsersRolesTab() {
                           </span>
                           <div className="min-w-0">
                             <div className="truncate text-sm font-medium">{person.name}</div>
-                            <div className="text-[11px] text-muted-foreground">{person.id}</div>
+                            <div className="font-mono text-[11px] text-muted-foreground">{person.id}</div>
                           </div>
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="h-5 whitespace-nowrap px-1.5 text-[10px] font-normal">
+                        <Badge variant="outline" className="h-5 whitespace-nowrap px-1.5 text-[11px] font-normal">
                           {person.role}
                         </Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-sm">
-                        {buNameById.get(person.businessUnitId) ?? person.businessUnitId}
+                        {unitText}
                       </TableCell>
-                      <TableCell className="text-sm">
-                        {region?.code ?? person.regionId}
+                      <TableCell className="font-mono text-xs">
+                        {regionText}
                       </TableCell>
                       <TableCell>
                         <div className="flex max-w-52 flex-wrap gap-1">
-                          {person.brandIds.map((brandId) => (
+                          {brandNames.map((name) => (
                             <Badge
-                              key={brandId}
+                              key={name}
                               variant="secondary"
-                              className="h-5 px-1.5 text-[10px] font-normal"
+                              className="h-5 px-1.5 text-[11px] font-normal"
                             >
-                              {brandById.get(brandId)?.name ?? brandId}
+                              {name}
                             </Badge>
                           ))}
                         </div>
@@ -326,18 +441,8 @@ function UsersRolesTab() {
                         {person.email}
                       </TableCell>
                       <TableCell>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          aria-label={`Sign in as ${person.name}, ${person.role}`}
-                          onClick={() => {
-                            setRole(person.role);
-                            navigate("/dashboard");
-                          }}
-                        >
-                          <LogIn className="mr-1 h-3.5 w-3.5" />
-                          Sign in as
-                        </Button>
+                        {/* ACCESS-001: read only, with a reason and an audit entry. */}
+                        <ViewAsButton person={person} size="sm" variant="outline" />
                       </TableCell>
                     </TableRow>
                   );
@@ -350,19 +455,24 @@ function UsersRolesTab() {
 
       {/* -------------------------------------------- Nav visibility matrix */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Navigation visibility by role</CardTitle>
-          <p className="text-xs text-muted-foreground">
-            Navigation follows the role matrix — scoping happens in data, not hidden
-            buttons
-          </p>
-        </CardHeader>
+        <CardHeading
+          title="Navigation visibility by role"
+          description="Navigation follows the role matrix — scoping happens in data, not hidden buttons"
+          right={
+            <CountChip className="shrink-0">
+              {restrictedNavKeys.length} of {NAV_KEYS.length} entries · {plural(APP_ROLES.length, "role")}
+            </CountChip>
+          }
+          className="pb-2"
+        />
         <CardContent className="p-0">
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="whitespace-nowrap">Nav entry</TableHead>
+                  {/* Pinned, so the entry a row belongs to stays in view while the
+                      role columns scroll sideways on a narrow screen. */}
+                  <TableHead className="sticky left-0 z-10 whitespace-nowrap bg-card">Nav entry</TableHead>
                   {APP_ROLES.map((role) => (
                     <TableHead
                       key={role}
@@ -376,9 +486,9 @@ function UsersRolesTab() {
               <TableBody>
                 {restrictedNavKeys.map((key) => (
                   <TableRow key={key}>
-                    <TableCell className="whitespace-nowrap text-sm font-medium">
+                    <TableCell className="sticky left-0 z-10 whitespace-nowrap bg-card text-sm font-medium">
                       {NAV_LABELS[key]}
-                      <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                      <span className="ml-1.5 font-mono text-[11px] font-normal text-muted-foreground">
                         {key}
                       </span>
                     </TableCell>
@@ -449,6 +559,8 @@ export default function AdminPage() {
         description="Workflows, org structure, and users & roles"
       />
 
+      <AdminHeadline />
+
       <Tabs defaultValue="workflows">
         <TabsList>
           <TabsTrigger value="workflows">Workflows</TabsTrigger>
@@ -495,12 +607,7 @@ function DemoDataPanel() {
 
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
-          <RotateCcw className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          Demo data
-        </CardTitle>
-      </CardHeader>
+      <CardHeading title="Demo data" icon={<RotateCcw />} className="pb-2" />
       <CardContent className="space-y-3 pb-4">
         <p className="text-sm text-muted-foreground">
           Decisions made in this browser — approvals, promotions, send freezes — are
@@ -536,6 +643,10 @@ function DemoDataPanel() {
             Restore shipped data
           </Button>
         )}
+        {/* AGOV-001: the shared approval clock moves only from here, after a confirm. */}
+        <DemoClockControl />
+        {/* ADMIN-002: every other Simulate control, moved off the working pages. */}
+        <DemoControls />
       </CardContent>
     </Card>
   );

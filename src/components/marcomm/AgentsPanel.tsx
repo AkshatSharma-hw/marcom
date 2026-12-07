@@ -181,11 +181,11 @@ export function AgentsPanel() {
               className="h-4 w-4 text-violet-600 dark:text-violet-400"
               aria-hidden="true"
             />
-            <CardTitle className="text-sm font-medium">Marketing agents</CardTitle>
+            <CardTitle>Marketing agents</CardTitle>
           </div>
           <Link
             to="/agents"
-            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
           >
             View all eight agents
             <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -234,7 +234,7 @@ export function AgentsPanel() {
                   <Link
                     key={link.to}
                     to={link.to}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
                   >
                     {link.label}
                     <ArrowUpRight className="h-3 w-3" aria-hidden="true" />

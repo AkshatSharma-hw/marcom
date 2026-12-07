@@ -15,15 +15,18 @@
  * Every figure is read off the live DB or a selector. Nothing is seeded here.
  */
 
+import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Lightbulb, Rocket, Sparkles, Target } from "lucide-react";
+import { Gauge, Lightbulb, Rocket, Scale, Sparkles, Target } from "lucide-react";
 
+import { getSeedDB } from "@/data/seed";
 import { useLiveDB } from "@/data/useLiveDB";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
 import { useRole } from "@/lib/rbac";
 import { agencyScopeForRole } from "@/lib/agencyScope";
-import { fmtDate, fmtPct, fmtStamp } from "@/lib/format";
+import { fmtDate, fmtPct, fmtStamp, plural } from "@/lib/format";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { scoreIdea, scoreOrigin } from "@/lib/ideaScoring";
 import type { AgentRun, Campaign } from "@/data/types";
 
 import {
@@ -35,14 +38,26 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
+import { KpiTile } from "@/components/marcomm/KpiTile";
+import { CardHead } from "@/components/campaigns/CardHead";
+import { CriteriaTable } from "@/components/ideas/CriteriaTable";
+import { contentFormat } from "@/components/content/contentFormats";
+import { CountChip } from "@/components/platform/CountChip";
+import { DesignThumb } from "@/components/platform/DesignPreview";
+import { SectionHeading } from "@/components/platform/SectionHeading";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { PROMOTABLE_IDEA_STATUSES, PROMOTE_ROLES } from "@/lib/ideaPromotion";
 
 export default function IdeaDetail() {
   const { id } = useParams<{ id: string }>();
   const db = useLiveDB();
   const { role } = useRole();
+  /* The ids the dataset shipped, which is how the Ideation hub tells a
+     hand-entered score from a rubric one. Read here the same way, so the two
+     pages cannot label one idea's score differently. */
+  const seededIdeaIds = useMemo(() => new Set(getSeedDB().ideas.map((i) => i.id)), []);
 
   /* Agency users reach an idea only through a campaign assigned to them —
      exactly the filter the Ideation hub list applies. A detail page is a new
@@ -59,6 +74,7 @@ export default function IdeaDetail() {
       <RecordNotFound
         icon={Lightbulb}
         noun="idea"
+        collection="ideas"
         id={id}
         backTo="/ideas"
         backLabel="ideas"
@@ -126,6 +142,13 @@ export default function IdeaDetail() {
   const rolePromotable = PROMOTE_ROLES.includes(role);
   const promotableStatusList = PROMOTABLE_IDEA_STATUSES.join(" or ");
 
+  /* The stored score and what the rubric makes of the idea today, kept apart
+     exactly as the hub keeps them: an entered score is never restated as the
+     rubric's, and the rubric's is shown beside it as a comparison. */
+  const origin = scoreOrigin(idea.id, seededIdeaIds);
+  const rubric = scoreIdea(idea);
+  const rubricDelta = rubric.total - idea.score;
+
   const facts: { label: string; value: string }[] = [
     { label: "Source", value: idea.source },
     { label: "Score", value: `${idea.score} / 100` },
@@ -166,11 +189,55 @@ export default function IdeaDetail() {
         </CardContent>
       </Card>
 
+      {/* The score, and the rubric's reading of the same idea */}
+      <section className="space-y-3">
+        <SectionHeading
+          icon={<Gauge />}
+          title="Score"
+          summary={`${idea.score} / 100 · ${
+            origin === "seeded" ? "shipped with the idea" : "rubric composite"
+          }`}
+        />
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-[1fr_1fr_2fr]">
+          <KpiTile
+            label="Score"
+            value={idea.score}
+            icon={<Gauge />}
+            sub={
+              origin === "seeded"
+                ? "out of 100 · shipped with this idea, not produced by the rubric"
+                : "out of 100 · the rubric composite when the idea was captured"
+            }
+          />
+          <KpiTile
+            label="Rubric today"
+            value={rubric.total}
+            icon={<Scale />}
+            sub={
+              rubricDelta === 0
+                ? "out of 100 · the same as the stored score"
+                : `out of 100 · ${plural(Math.abs(rubricDelta), "point")} ${
+                    rubricDelta > 0 ? "above" : "below"
+                  } the stored score`
+            }
+          />
+          <Card className="md:col-span-2 lg:col-span-1">
+            <CardHead
+              title="Rubric criteria"
+              description={`${rubric.criteria.length} weighted criteria that add up to 100, each read off a field on this idea.`}
+            >
+              <CountChip>{rubric.total} / 100</CountChip>
+            </CardHead>
+            <CardContent className="pb-4">
+              <CriteriaTable idea={idea} />
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
       {/* The idea itself */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Description</CardTitle>
-        </CardHeader>
+        <CardHead title="Description" description="What the idea is, in the words it was captured in." />
         <CardContent className="pb-4">
           <p className="text-sm text-muted-foreground">{idea.description}</p>
           {!submitter && (
@@ -186,9 +253,16 @@ export default function IdeaDetail() {
 
       {/* Promotion — the one relationship that matters on an idea */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Promotion</CardTitle>
-        </CardHeader>
+        <CardHead
+          title="Promotion"
+          description="The campaign this idea became, and what that campaign has produced since."
+        >
+          {campaign && (
+            <CountChip>
+              {plural(briefs.length, "brief")} · {plural(contents.length, "piece")} of content
+            </CountChip>
+          )}
+        </CardHead>
         <CardContent className="pb-4">
           {campaign ? (
             <div className="space-y-3">
@@ -196,7 +270,7 @@ export default function IdeaDetail() {
                 <span className="min-w-0">
                   <Link
                     to={`/campaigns/${campaign.id}`}
-                    className="text-sm font-medium text-primary hover:underline"
+                    className="text-sm font-medium text-info hover:underline"
                   >
                     {campaign.name}
                   </Link>
@@ -266,12 +340,21 @@ export default function IdeaDetail() {
                           key={c.id}
                           className="flex flex-wrap items-center justify-between gap-2"
                         >
-                          <Link
-                            to={`/content/${c.id}`}
-                            className="min-w-0 truncate text-sm text-primary hover:underline"
-                          >
-                            {c.title}
-                          </Link>
+                          <span className="flex min-w-0 items-center gap-2">
+                            {/* The artwork the piece wears in the content list
+                                and on its own page, so it is the same piece here. */}
+                            <DesignThumb
+                              format={contentFormat(c.contentType)}
+                              seed={c.id}
+                              className="aspect-auto h-8 w-12 shrink-0"
+                            />
+                            <Link
+                              to={`/content/${c.id}`}
+                              className="min-w-0 truncate text-sm text-info hover:underline"
+                            >
+                              {c.title}
+                            </Link>
+                          </span>
                           <span className="flex flex-col items-end gap-1">
                             <StatusBadge status={c.status} />
                             <BlockerLine
@@ -312,9 +395,12 @@ export default function IdeaDetail() {
 
       {/* Strategic alignment */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Ladders to</CardTitle>
-        </CardHeader>
+        <CardHead
+          title="Ladders to"
+          description="The strategy this idea serves, reached through the campaign it was promoted into."
+        >
+          {strategy && <CountChip>{plural(strategy.objectives.length, "objective")}</CountChip>}
+        </CardHead>
         <CardContent className="pb-4">
           {strategy ? (
             <div className="space-y-2">
@@ -353,11 +439,10 @@ export default function IdeaDetail() {
 
       {/* Scoring runs */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Scoring runs ({runs.length})
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title={<>Scoring runs ({runs.length})</>}
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {runs.length === 0 ? (
             <p className="text-sm text-muted-foreground">

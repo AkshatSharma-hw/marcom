@@ -7,11 +7,15 @@ import {
   CheckSquare,
   ImageOff,
   type LucideIcon,
+  UserCheck,
 } from "lucide-react";
 import { getSeedDB } from "@/data/seed";
+import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
+import { useLiveDB } from "@/data/useLiveDB";
 import type { Notification, NotifKind } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
-import { canSeeNav, useRole, type AppRole } from "@/lib/rbac";
+import { useRole } from "@/lib/rbac";
+import { noticeRoute } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -20,15 +24,18 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
+import { useWarRoomIncidents } from "@/components/governance/useWarRoomIncidents";
 
-/** The seed dataset is frozen around this date; relative times anchor to it. */
-const DEMO_NOW = Date.parse("2026-08-13T12:00:00Z");
+/** The seed dataset is frozen around the demo's today; relative times anchor to its midday. */
+const DEMO_NOW = Date.parse(`${TODAY}T12:00:00Z`);
 
 const KIND_ICONS: Record<NotifKind, LucideIcon> = {
   "approval-due": CheckSquare,
   "sla-breach": AlarmClock,
   "asset-expiry": ImageOff,
   crisis: AlertTriangle,
+  assignment: UserCheck,
 };
 
 /** '5m ago' / '3h ago' / '2d ago' relative to the frozen demo date. */
@@ -42,43 +49,16 @@ function relTime(iso: string): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-/**
- * Route for a notification's subject, or null when there is nothing this role
- * can open.
- *
- * Crisis notifications are addressed to the war room, which is not the same set
- * of roles the governance center admits: in the shipped pack NTF-039 goes to
- * the PR Manager, and `/governance` excludes that role. Sending them there
- * turned the one notification whose whole purpose is to be opened into a trip
- * to the restricted-area notice, so the row stays put instead.
- */
-function subjectPath(n: Notification, role: AppRole): string | null {
-  switch (n.subjectEntity) {
-    case "CrisisIncident":
-      return canSeeNav(role, "governance") ? "/governance" : null;
-    case "Approval":
-      return "/approvals";
-    case "Campaign":
-      return `/campaigns/${n.subjectId}`;
-    case "Content":
-      return `/content/${n.subjectId}`;
-    case "Asset":
-      return `/assets?id=${n.subjectId}`;
-    case "CampaignActivity": {
-      const activity = getSeedDB().campaignActivities.find(
-        (a) => a.id === n.subjectId,
-      );
-      return activity ? `/campaigns/${activity.campaignId}` : null;
-    }
-    default:
-      return null;
-  }
-}
-
 /** Bell + unread badge + notification list for the signed-in stakeholder. */
 export function NotificationPopover() {
-  const db = getSeedDB();
-  const { role } = useRole();
+  const db = useLiveDB();
+  const { role, userId } = useRole();
+  const seatedIds = new Set(useWarRoomIncidents().map((i) => i.id));
+  /* A notification's message is written when the event happens and names the
+     record ("Crisis CRI-001 (<title>) declared"). The person it is addressed
+     to is not always allowed to read that record, so the name is taken out
+     here for a reader who may not see it. */
+  const redact = useRestrictedRedactor();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const notifications = useCollection<Notification>(
@@ -86,10 +66,14 @@ export function NotificationPopover() {
     getSeedDB().notifications,
   );
 
-  // The signed-in demo identity maps to the seed stakeholder holding that role.
-  const stakeholder = db.stakeholders.find((s) => s.role === role);
+  // The signed-in person: `db.stakeholders` seats them first among their role
+  // (see stakeholdersFor), so each of several people in one role gets their own.
+  const stakeholder =
+    db.stakeholders.find((s) => s.id === userId && s.role === role) ??
+    db.stakeholders.find((s) => s.role === role);
 
-  const mine = notifications.records
+  /* The live store for writes, and `db` for reads, so an unheld brand's subject stays out. */
+  const mine = db.notifications
     .filter(
       (n) =>
         stakeholder !== undefined &&
@@ -104,13 +88,13 @@ export function NotificationPopover() {
     if (n.read) return;
     notifications.updateIn(n.id, {
       read: true,
-      updatedAt: new Date().toISOString(),
+      updatedAt: DEMO_NOW_ISO,
     });
   };
 
   const openItem = (n: Notification): void => {
     markRead(n);
-    const path = subjectPath(n, role);
+    const path = noticeRoute(n, role, seatedIds);
     if (path) {
       setOpen(false);
       navigate(path);
@@ -165,7 +149,7 @@ export function NotificationPopover() {
               const Icon = KIND_ICONS[n.notifKind] ?? Bell;
               // A row with no route this role can open still marks itself read;
               // saying so beats a click that silently does nothing.
-              const openable = subjectPath(n, role) !== null;
+              const openable = noticeRoute(n, role, seatedIds) !== null;
               return (
                 <li key={n.id}>
                   <button
@@ -186,7 +170,7 @@ export function NotificationPopover() {
                           n.read ? "text-muted-foreground" : "font-medium",
                         )}
                       >
-                        {n.message}
+                        {redact(n.message)}
                       </span>
                       <span className="mt-0.5 block text-[11px] text-muted-foreground">
                         {relTime(n.at)}
@@ -194,7 +178,7 @@ export function NotificationPopover() {
                     </span>
                     {!n.read && (
                       <span
-                        className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary"
+                        className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-info"
                         role="img"
                         aria-label="Unread"
                       />

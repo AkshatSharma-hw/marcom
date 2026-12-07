@@ -6,6 +6,8 @@
  * field and reports dangling references; it runs automatically in dev builds.
  */
 
+import { OVERLAY_SLOTS, orgPersonIdAt } from './overlaySlots';
+import { NEW_ORG_ROLES } from '@/lib/orgRoles';
 import type { EntityName, SeedDB } from '../types';
 import {
   seedOrganization,
@@ -60,6 +62,9 @@ import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { renewablePack } from './packs/renewable';
 import { cloudPack } from './packs/cloud';
 import { lifesciencesPack } from './packs/lifesciences';
+import { cpgPack } from './packs/cpg';
+import { hospitalityPack } from './packs/hospitality';
+import { itservicesPack } from './packs/itservices';
 
 const db: SeedDB = Object.freeze({
   org: seedOrganization,
@@ -137,6 +142,9 @@ const packs: Record<DemoPackId, SeedDB> = {
   renewable: renewablePack,
   cloud: cloudPack,
   lifesciences: lifesciencesPack,
+  cpg: cpgPack,
+  hospitality: hospitalityPack,
+  itservices: itservicesPack,
 };
 
 const activeDb: SeedDB = packs[activeDemoPackId()] ?? db;
@@ -178,7 +186,13 @@ export function assertAllLinksResolve(database: SeedDB): string[] {
     BusinessUnit: ids(database.businessUnits),
     Brand: ids(database.brands),
     Region: ids(database.regions),
-    Stakeholder: ids(database.stakeholders),
+    /* The fixed overlay people resolve too (AGOV-002: a brand's own Brand Manager approves its item),
+       and so do the structure's sample people (WF-006: the mentions watcher's crisis line). */
+    Stakeholder: new Set([
+      ...ids(database.stakeholders),
+      ...OVERLAY_SLOTS.map((slot) => slot.id),
+      ...NEW_ORG_ROLES.map((_, index) => orgPersonIdAt(index)),
+    ]),
     Agency: ids(database.agencies),
     Idea: ids(database.ideas),
     Strategy: ids(database.strategies),

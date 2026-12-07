@@ -78,6 +78,10 @@ Data flows one way: **seed → selectors → pages**, with the DataStore as the 
 
 Routes (see `src/App.tsx`): `/dashboard` (command center), `/ideas`, `/campaigns` and `/campaigns/:id`, `/communications`, `/internal`, `/content` and `/content/:id`, `/calendar`, `/approvals`, `/assets`, `/journeys`, `/performance`, `/budget`, `/audiences`, `/pr`, `/agencies`, `/governance`, `/admin` (workflow designer, Platform Admin only), `/graph`, plus `/login`.
 
+Modules added from the Enterprise Marketing Application spec: `/strategy`, `/planning`, `/research`, `/accounts` and `/accounts/:id`, `/listening`, `/scorecard`, `/experiments`, `/programs`, `/learning`, `/customers` and `/customers/:id`, `/privacy`, `/integrations`, `/automation`, `/stp`, `/personas`, `/architecture`, `/guardrails`, `/channels`, `/orchestration`, `/connectors`, `/creative`, `/dxp`, `/dam`, `/localization`, `/execution`, `/adtech`, `/social`, `/commerce`, `/attribution`, `/personalization`, `/ai-context`, `/approval-governance`, `/access`, `/people`, `/finance`, `/company-data`. A company menu in the top bar switches between the three user-supplied companies (`cpg`, `hospitality`, `itservices` in `src/lib/demoPack.ts`); the app opens on the first. `/market` and `/agencies` were extended rather than added. Their shared data lives in `src/data/enterprise/`, and spec coverage is tracked in [docs/VISION_WAVES_COVERAGE.md](docs/VISION_WAVES_COVERAGE.md).
+
+**Data from outside tools.** Wherever a module shows data that would arrive from an outside tool (SAP, Salesforce, Qualtrics, the ad platforms and so on), the page says so in blue: a strip under the page header lists each tool, what it sends and which tabs show it, and a label on the panel names the tool and the data. Every feed is listed in `src/data/enterprise/externalSources/`, and the Incoming data tab on `/integrations` shows them all. The labels are `ExternalDataLabel` and `ExternalSourcesStrip` in `src/components/marcomm/ExternalData.tsx`; in this demo every feed is seeded.
+
 ## Directory layout
 
 ```
@@ -117,4 +121,4 @@ Runs vitest. The main suite is `src/test/data-integrity.test.ts`, which validate
 npm run test:e2e
 ```
 
-Runs the Playwright end-to-end smoke suite (`e2e/smoke.spec.ts`, configured by `playwright.config.ts`). It targets `http://localhost:8091/marcomm/` and reuses an already-running dev server, starting one via `npm run dev` if none is up.
+Runs the Playwright end-to-end smoke suite (`e2e/smoke.spec.ts`, configured by `playwright.config.ts`). It always starts its own server on `http://127.0.0.1:8092/marcomm/` (`E2E_PORT` picks another port) with the `default` pack, and never reuses a running dev server.

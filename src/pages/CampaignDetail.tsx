@@ -1,19 +1,25 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
+  ArrowRight,
   Briefcase,
+  CalendarRange,
   ChevronDown,
+  ChevronRight,
   Lightbulb,
+  ListChecks,
   Megaphone,
   Pencil,
   Send,
   Target,
   Users,
+  Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { getSeedDB } from "@/data/seed";
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
+import { useCollection } from "@/store/DataStore";
 import {
   campaignAgencies,
   campaignCommunications,
@@ -24,7 +30,7 @@ import {
   kpiAttainment,
 } from "@/data/selectors";
 import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
-import { blockerFor } from "@/data/selectors/blockerSelectors";
+import { blockerFor, blockerSummary } from "@/data/selectors/blockerSelectors";
 import { originOf } from "@/data/selectors/originSelectors";
 import type {
   Approval,
@@ -32,17 +38,51 @@ import type {
   CampaignStatus,
   CampaignType,
   Classification,
+  Notification,
   SeedDB,
   Stakeholder,
   WorkflowStage,
 } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
-import { canSeeNav, useRole, type AppRole } from "@/lib/rbac";
+import { CampaignProductCard } from "@/components/marcomm/CampaignProductCard";
+import { CampaignAssetWarnings } from "@/components/marcomm/CampaignAssetWarnings";
+import { campaignKpiMeasures, getEnterpriseDB, needsProductLink, type CampaignProductLink, type FocusArea } from "@/data/enterprise";
+import {
+  BUDGET_RECONCILE_HREF,
+  EXECUTION_COLLECTIONS,
+  closeOutState,
+  focusAreaMissing,
+  getExecutionSeed,
+  isClosedStatus,
+  reviewFormHref,
+  type ExecutionRecord,
+} from "@/data/enterprise/execution";
+import { LEARNING_COLLECTIONS, getLearningSeed, type LearningReview } from "@/data/enterprise/learning";
+import { getPlanningSeed, type PlanLine, type PlanningSettings } from "@/data/enterprise/planning";
+import { canReachPath, canSeeNav, useRole, type AppRole } from "@/lib/rbac";
+import { recordHref } from "@/lib/recordRoute";
+import { withOrgRights } from "@/lib/orgRoles";
+import { useScope } from "@/lib/scope";
+import { CAMPAIGN_OWNER_ROLE } from "@/lib/campaignCreate";
+import {
+  campaignChangeRefusal,
+  campaignCloseRefusal,
+  campaignClosedNotices,
+  campaignEditedNotice,
+  campaignMovedNotice,
+  changedCampaignFields,
+  earlyCloseQuestion,
+  statusNeedsReason,
+  type CampaignActor,
+} from "@/lib/campaignChange";
+import { reasonProblem } from "@/lib/decisionConfirm";
+import { canSeeField } from "@/data/enterprise/accessMasking";
 import { agencyScopeForRole, type AgencyScope } from "@/lib/agencyScope";
 import { lifecycleStageFor } from "@/lib/lifecycle";
 import { cn } from "@/lib/utils";
-import { fmtCurrency, fmtDate, fmtPct, plural } from "@/lib/format";
+import { fmtCurrency, fmtDate, fmtPct, fmtUnitMoney, plural } from "@/lib/format";
+import { isMoneyUnit } from "@/lib/money";
 import { PageHeader } from "@/components/marcomm/PageHeader";
+import { KpiTile } from "@/components/marcomm/KpiTile";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { LifecycleStepper } from "@/components/marcomm/LifecycleStepper";
@@ -50,9 +90,23 @@ import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
 import { RelationshipChips } from "@/components/marcomm/RelationshipChips";
+import { ActivitySheet } from "@/components/campaigns/ActivitySheet";
+import { subjectFor } from "@/lib/restricted";
+import { ActivityTimeline } from "@/components/campaigns/ActivityTimeline";
+import { CampaignApprovalRoute } from "@/components/campaigns/CampaignApprovalRoute";
+import { useCancelledRelease } from "@/components/finance/useCancelledRelease";
+import { RELEASE_PENDING_LABEL } from "@/data/enterprise/finance";
+import { goLiveRequestNotice } from "@/data/enterprise/approvalGov";
+import { openBriefSignOffs } from "@/data/enterprise/decisionContext";
+import { CardHead } from "@/components/campaigns/CardHead";
+import { RequiredMark } from "@/components/campaigns/RequiredMark";
+import { contentFormat } from "@/components/content/contentFormats";
+import { CountChip } from "@/components/platform/CountChip";
+import { DesignThumb } from "@/components/platform/DesignPreview";
+import { SegmentedToggle } from "@/components/platform/SegmentedToggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -71,6 +125,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -90,6 +145,20 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import {
+  CLASSIFICATION_REQUIRED,
+  NEW_CAMPAIGN_CLASSIFICATIONS,
+  brandMarketIds,
+  campaignKpiOptions,
+  campaignOwnerOptions,
+  campaignStatusToastId,
+  campaignTypeLabel,
+  defaultCampaignOwner,
+} from "@/lib/campaignForm";
+import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
+import { outsideScopeSentence, useOutsideScope } from "@/data/useOutsideScope";
+import { useBudgetBook } from "@/components/finance/useBudgetBook";
+import { campaignBurn } from "@/data/enterprise/budgetBook";
 
 /* ================================================================== */
 /* Campaign authoring — who may write, what may change, and when       */
@@ -106,23 +175,27 @@ import { DEFAULT_LOCALE } from "@/lib/i18n";
  */
 
 /**
- * Roles allowed to author campaigns (create, edit, and move through the
- * lifecycle).
+ * Roles that may edit some campaign and move it through the lifecycle.
  *
- * Deliberately the same three roles as `PROMOTE_ROLES` in
- * src/lib/ideaPromotion.ts: promoting an idea already CREATES a campaign, so
- * anything narrower here would mean a role could bring a campaign into
- * existence and then be unable to fix the record it just made. Agency User is
- * absent by design — the blueprint hard-scopes agencies to *reading* the
- * campaigns they execute activities for, and `canWriteCampaigns` rejects any
- * agency-scoped session outright as well, so the exclusion does not depend on
- * this list staying correct.
+ * This is the role-level answer only. Whether this person may change THIS campaign
+ * (its owner, the CMO, the Campaign Manager, or the Brand Manager on a brand they hold)
+ * is `campaignChangeRefusal` in src/lib/campaignChange.ts (CAMP-010); closing one is
+ * narrower again (EXEC-013). Roles that add execution tasks, such as the Assistant
+ * Brand Manager and the Event Executive, no longer reach this list by following
+ * execution.
+ *
+ * Creating one is narrower and lives in src/lib/campaignCreate.ts (CAMP-009):
+ * every role there is also here, so whoever opens or promotes a campaign can fix
+ * the record it just made. The Platform Admin reads campaigns only (XC-020).
+ * Agency User is absent by design — the blueprint hard-scopes agencies to
+ * *reading* the campaigns they execute activities for, and `canWriteCampaigns`
+ * rejects any agency-scoped session outright as well, so the exclusion does not
+ * depend on this list staying correct.
  */
-export const CAMPAIGN_WRITE_ROLES: readonly AppRole[] = [
+export const CAMPAIGN_WRITE_ROLES: readonly AppRole[] = withOrgRights<AppRole>([
   "CMO",
   "Campaign Manager",
-  "Platform Admin",
-];
+], "campaigns", "C", "E");
 
 /**
  * Whether the signed-in session may mutate campaigns at all.
@@ -183,6 +256,12 @@ export function allowedTransitions(status: CampaignStatus): readonly CampaignSta
   return CAMPAIGN_TRANSITIONS[status] ?? [];
 }
 
+/** CAMP-005. Why a campaign cannot yet ask for its go-live approval. */
+export const GO_LIVE_NOT_READY = "Set a focus area, product and KPI before asking for approval";
+
+/** CAMP-005. The stage a campaign's approval is raised at, named for what it decides. */
+export const GO_LIVE_STAGE_LABEL = "Campaign go-live approval";
+
 export interface TransitionGuardInput {
   /** ISO date the campaign starts. */
   startDate: string;
@@ -195,6 +274,16 @@ export interface TransitionGuardInput {
    * Defaults to true so pure tests of the other rules need not supply it.
    */
   approvalRouteAvailable?: boolean;
+  /** SC-03: a product launch with no product link cannot be activated. */
+  productLinkMissing?: boolean;
+  /** FR-7.1.01: a campaign with no focus area cannot be activated. */
+  focusAreaMissing?: boolean;
+  /** FR-7.1.05: no post-launch review, or no final budget reconciliation. */
+  closeOutBlocked?: boolean;
+  /** CAMP-005: no KPI is linked, so the go-live has nothing to be measured by. */
+  kpiMissing?: boolean;
+  /** WF-012, APPR-001: a brief sign-off on this campaign still open, by approval id. */
+  openBriefSignOffId?: string;
   /** Demo clock date; defaults to the pinned TODAY. Never `Date.now()`. */
   today?: string;
 }
@@ -237,11 +326,31 @@ export function transitionBlockReason(
     return "no approver is configured for this campaign's workflow, so an approval cannot be raised";
   }
 
+  // CAMP-005, WF-012 step 1: the go-live approval is asked for only when the campaign
+  // could go live once approved, and after its brief is signed off.
+  if (to === "In Approval" && (input.focusAreaMissing || input.productLinkMissing || input.kpiMissing)) {
+    return GO_LIVE_NOT_READY;
+  }
+  if (to === "In Approval" && input.openBriefSignOffId) {
+    return `Blocked: the brief sign-off ${input.openBriefSignOffId} is still open`;
+  }
+
+  if (to === "Live" && input.focusAreaMissing) {
+    return "a campaign with no focus area cannot go live — set one on campaign execution first";
+  }
+
+  if (to === "Live" && input.productLinkMissing) {
+    return "a product launch needs a product link before it can go live — choose the product on this page first";
+  }
+
   if (to === "Live" && input.startDate > today) {
     return `the campaign window starts on ${input.startDate} — edit the start date to go live before then`;
   }
   if (to === "Completed" && input.startDate > today) {
     return `the campaign has not started yet (starts ${input.startDate}) — cancel it instead of completing it`;
+  }
+  if (to === "Completed" && input.closeOutBlocked) {
+    return "a campaign cannot close without a post-launch review and a final budget reconciliation — file the review at /learning first";
   }
   return null;
 }
@@ -292,10 +401,13 @@ export function campaignApprovalRoute(
   db: SeedDB,
   campaign: Campaign,
 ): { stage: WorkflowStage; approver: Stakeholder } | null {
-  const stages = db.workflowStages
+  const ordered = db.workflowStages
     .filter((s) => s.workflowId === campaign.workflowId)
     .slice()
     .sort((a, b) => a.order - b.order);
+  /* CAMP-005: a campaign's approval is its go-live, so a workflow with a go-live stage
+     raises it there, not at the brief sign-off that comes first. */
+  const stages = [...ordered.filter((s) => /go-live/i.test(s.name)), ...ordered.filter((s) => !/go-live/i.test(s.name))];
   for (const stage of stages) {
     const approver = db.stakeholders.find(
       (s) => s.role === stage.assigneeRole && s.id !== campaign.ownerStakeholderId,
@@ -309,7 +421,8 @@ export function campaignApprovalRoute(
 export interface CampaignDraft {
   name: string;
   campaignType: CampaignType;
-  classification: Classification;
+  /** CAMP-001: empty on a new campaign until the author picks Public or Internal. */
+  classification: Classification | "";
   brandId: string;
   businessUnitId: string;
   regionIds: string[];
@@ -347,6 +460,7 @@ export function parseBudget(input: string): number | null {
 export function validateCampaignDraft(draft: CampaignDraft): string[] {
   const errors: string[] = [];
   if (draft.name.trim() === "") errors.push("Name is required.");
+  if (draft.classification === "") errors.push(CLASSIFICATION_REQUIRED);
   if (draft.brandId === "") errors.push("Brand is required.");
   if (draft.businessUnitId === "") errors.push("Business unit is required.");
   if (draft.regionIds.length === 0) errors.push("At least one region is required.");
@@ -378,7 +492,7 @@ export function campaignDraftFields(
   return {
     name: draft.name.trim(),
     campaignType: draft.campaignType,
-    classification: draft.classification,
+    classification: draft.classification || "Internal",
     brandId: draft.brandId,
     businessUnitId: draft.businessUnitId,
     regionIds: [...draft.regionIds],
@@ -415,12 +529,6 @@ const CAMPAIGN_TYPES: CampaignType[] = [
   "thought-leadership",
 ];
 
-const CLASSIFICATIONS: Classification[] = [
-  "Public",
-  "Internal",
-  "Confidential",
-  "Restricted",
-];
 
 /**
  * The field set shared by "New campaign" (list) and "Edit campaign" (detail).
@@ -437,15 +545,50 @@ export function CampaignFormFields({
   draft,
   onChange,
   idPrefix,
+  budgetFixed,
+  userId,
 }: {
   db: SeedDB;
   draft: CampaignDraft;
   onChange: (next: CampaignDraft) => void;
   /** Distinguishes label/input ids when both dialogs exist in one tree. */
   idPrefix: string;
+  /** WF-001 (PLAN-012): a campaign made from a funded plan line keeps the funded amount, shown here. */
+  budgetFixed?: string;
+  /** CAMP-002: the signed-in person, the default owner when they may own the brand's campaign. */
+  userId?: string;
 }) {
   const set = <K extends keyof CampaignDraft>(key: K, value: CampaignDraft[K]): void =>
     onChange({ ...draft, [key]: value });
+
+  /* CAMP-001, CAMP-002: the brand decides the markets and the owners offered. What the
+     record already holds stays listed, so an edit never silently drops it. */
+  const markets = brandMarketIds(db.campaigns, draft.brandId);
+  const regionOptions = db.regions.filter((r) => markets === null || markets.includes(r.id) || draft.regionIds.includes(r.id));
+  const ownersFor = (brandId: string) => campaignOwnerOptions(db.stakeholders, brandId);
+  const owners = ownersFor(draft.brandId);
+  const current = db.stakeholders.find((s) => s.id === draft.ownerStakeholderId);
+  const ownerOptions = current && !owners.some((o) => o.id === current.id) ? [...owners, current] : owners;
+  /* SCORE-005: only seed KPIs that report a Scorecard dictionary measure, named with it. */
+  const kpiMeasures = campaignKpiMeasures(draft.brandId);
+  const kpiOptions = campaignKpiOptions(db.kpis, draft.brandId, db.campaigns, db.strategies, draft.kpiIds, kpiMeasures);
+  const classificationOptions =
+    draft.classification && !NEW_CAMPAIGN_CLASSIFICATIONS.includes(draft.classification)
+      ? [...NEW_CAMPAIGN_CLASSIFICATIONS, draft.classification]
+      : NEW_CAMPAIGN_CLASSIFICATIONS;
+  const setBrand = (brandId: string): void => {
+    const nextOwners = ownersFor(brandId);
+    const nextMarkets = brandMarketIds(db.campaigns, brandId);
+    onChange({
+      ...draft,
+      brandId,
+      regionIds: nextMarkets === null ? draft.regionIds : draft.regionIds.filter((id) => nextMarkets.includes(id)),
+      kpiIds: campaignKpiOptions(db.kpis, brandId, db.campaigns, db.strategies, [], campaignKpiMeasures(brandId)).map((k) => k.id).filter((id) => draft.kpiIds.includes(id)),
+      ownerStakeholderId: nextOwners.some((o) => o.id === draft.ownerStakeholderId)
+        ? draft.ownerStakeholderId
+        : defaultCampaignOwner(nextOwners, userId),
+    });
+  };
 
   const toggleId = (key: "regionIds" | "kpiIds", id: string, on: boolean): void =>
     set(
@@ -456,11 +599,15 @@ export function CampaignFormFields({
   return (
     <div className="space-y-4 py-1">
       <div className="space-y-1.5">
-        <Label htmlFor={`${idPrefix}-name`}>Name</Label>
+        <div className="flex items-center gap-1">
+          <Label htmlFor={`${idPrefix}-name`}>Name</Label>
+          <RequiredMark />
+        </div>
         <Input
           id={`${idPrefix}-name`}
           value={draft.name}
           placeholder="e.g. Volt5 launch — EMEA"
+          aria-required="true"
           onChange={(e) => set("name", e.target.value)}
         />
       </div>
@@ -472,29 +619,32 @@ export function CampaignFormFields({
             value={draft.campaignType}
             onValueChange={(v) => set("campaignType", v as CampaignType)}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Type">
               <SelectValue placeholder="Type" />
             </SelectTrigger>
             <SelectContent>
               {CAMPAIGN_TYPES.map((t) => (
                 <SelectItem key={t} value={t}>
-                  {t}
+                  {campaignTypeLabel(t)}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label>Classification</Label>
+          <div className="flex items-center gap-1">
+            <Label>Classification</Label>
+            <RequiredMark />
+          </div>
           <Select
-            value={draft.classification}
+            value={draft.classification || undefined}
             onValueChange={(v) => set("classification", v as Classification)}
           >
-            <SelectTrigger>
-              <SelectValue placeholder="Classification" />
+            <SelectTrigger aria-label="Classification" aria-required="true">
+              <SelectValue placeholder="Choose Public or Internal" />
             </SelectTrigger>
             <SelectContent>
-              {CLASSIFICATIONS.map((c) => (
+              {classificationOptions.map((c) => (
                 <SelectItem key={c} value={c}>
                   {c}
                 </SelectItem>
@@ -506,9 +656,12 @@ export function CampaignFormFields({
 
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
-          <Label>Brand</Label>
-          <Select value={draft.brandId} onValueChange={(v) => set("brandId", v)}>
-            <SelectTrigger>
+          <div className="flex items-center gap-1">
+            <Label>Brand</Label>
+            <RequiredMark />
+          </div>
+          <Select value={draft.brandId} onValueChange={setBrand}>
+            <SelectTrigger aria-label="Brand" aria-required="true">
               <SelectValue placeholder="Brand" />
             </SelectTrigger>
             <SelectContent>
@@ -521,12 +674,15 @@ export function CampaignFormFields({
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label>Business unit</Label>
+          <div className="flex items-center gap-1">
+            <Label>Business unit</Label>
+            <RequiredMark />
+          </div>
           <Select
             value={draft.businessUnitId}
             onValueChange={(v) => set("businessUnitId", v)}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Business unit" aria-required="true">
               <SelectValue placeholder="Business unit" />
             </SelectTrigger>
             <SelectContent>
@@ -541,9 +697,13 @@ export function CampaignFormFields({
       </div>
 
       <div className="space-y-1.5">
-        <Label>Regions</Label>
+        <div className="flex items-center gap-1">
+          <Label>Regions</Label>
+          <RequiredMark />
+          <span className="text-xs text-muted-foreground">At least one</span>
+        </div>
         <div className="max-h-28 space-y-1.5 overflow-y-auto rounded-md border p-2">
-          {db.regions.map((r) => (
+          {regionOptions.map((r) => (
             <label key={r.id} className="flex items-center gap-2 text-sm">
               <Checkbox
                 checked={draft.regionIds.includes(r.id)}
@@ -561,20 +721,30 @@ export function CampaignFormFields({
 
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-start`}>Start date</Label>
+          <div className="flex items-center gap-1">
+            <Label htmlFor={`${idPrefix}-start`}>Start date</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-start`}
             type="date"
             value={draft.startDate}
+            aria-required="true"
             onChange={(e) => set("startDate", e.target.value)}
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-end`}>End date</Label>
+          <div className="flex items-center gap-1">
+            <Label htmlFor={`${idPrefix}-end`}>End date</Label>
+            <RequiredMark />
+          </div>
           <Input
             id={`${idPrefix}-end`}
             type="date"
             value={draft.endDate}
+            // The picker cannot offer a day the form would then reject.
+            min={draft.startDate || undefined}
+            aria-required="true"
             onChange={(e) => set("endDate", e.target.value)}
           />
         </div>
@@ -586,21 +756,29 @@ export function CampaignFormFields({
           <Input
             id={`${idPrefix}-budget`}
             inputMode="numeric"
-            value={draft.budget}
+            value={budgetFixed ?? draft.budget}
+            readOnly={budgetFixed !== undefined}
+            aria-describedby={`${idPrefix}-budget-hint`}
             onChange={(e) => set("budget", e.target.value)}
           />
+          <p id={`${idPrefix}-budget-hint`} className="text-xs text-muted-foreground">
+            {budgetFixed !== undefined ? "Fixed at the funded amount of the plan line." : "A whole amount of 0 or more."}
+          </p>
         </div>
         <div className="space-y-1.5">
-          <Label>Owner</Label>
+          <div className="flex items-center gap-1">
+            <Label>Owner</Label>
+            <RequiredMark />
+          </div>
           <Select
             value={draft.ownerStakeholderId}
             onValueChange={(v) => set("ownerStakeholderId", v)}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Owner" aria-required="true">
               <SelectValue placeholder="Owner" />
             </SelectTrigger>
             <SelectContent>
-              {db.stakeholders.map((s) => (
+              {ownerOptions.map((s) => (
                 <SelectItem key={s.id} value={s.id}>
                   {s.name} — {s.role}
                 </SelectItem>
@@ -616,19 +794,19 @@ export function CampaignFormFields({
             `kpiIds: []`, and until now nothing could ever attach one — the
             campaign was measurable by nobody for the rest of its life. */}
         <div className="max-h-28 space-y-1.5 overflow-y-auto rounded-md border p-2">
-          {db.kpis.length === 0 ? (
+          {kpiOptions.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               No KPIs defined in this dataset.
             </p>
           ) : (
-            db.kpis.map((k) => (
+            kpiOptions.map((k) => (
               <label key={k.id} className="flex items-center gap-2 text-sm">
                 <Checkbox
                   checked={draft.kpiIds.includes(k.id)}
                   onCheckedChange={(checked) => toggleId("kpiIds", k.id, checked === true)}
                 />
                 <span className="truncate">
-                  {k.name} <span className="text-muted-foreground">· {k.tier}</span>
+                  {k.name} <span className="text-muted-foreground">· {kpiMeasures?.get(k.id) ?? k.tier}</span>
                 </span>
               </label>
             ))
@@ -638,6 +816,21 @@ export function CampaignFormFields({
     </div>
   );
 }
+
+/** The Activities card as a grid, or the same activities on a calendar axis. */
+type ActivityLayout = "list" | "timeline";
+
+const ACTIVITY_LAYOUT_OPTIONS = [
+  { value: "list", label: "List" },
+  { value: "timeline", label: "Timeline" },
+] as const;
+
+/** Whole class strings, so Tailwind can see each one: the tile row is as wide as it has tiles. */
+const TILE_COLUMNS: Record<number, string> = {
+  2: "lg:grid-cols-2",
+  3: "lg:grid-cols-3",
+  4: "lg:grid-cols-4",
+};
 
 /** Validation errors, rendered the same way in both dialogs. */
 export function DraftErrors({ errors }: { errors: string[] }) {
@@ -654,24 +847,57 @@ export function DraftErrors({ errors }: { errors: string[] }) {
 export default function CampaignDetail() {
   const { id } = useParams<{ id: string }>();
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId, currentUser } = useRole();
+  /* CAMP-010: the brands this person holds decide whether a Brand Manager changes this campaign. */
+  const { permitted, limited } = useScope();
+  const redact = useRestrictedRedactor();
   // Agency users are hard-scoped to their agency's assigned campaigns and have
   // no budget or KPI visibility (blueprint).
   const agencyScope = agencyScopeForRole(db, role);
+  /* FR-X4.04. A budget line is for the roles the rule names, as well as being kept from agencies. */
+  const budgetHidden = agencyScope !== null || !canSeeField(role, "budget.line");
 
   /* Write handle on the same collection id the read side overlays
      (`useLiveDB` registers "campaigns"), so an edit made here is the record
      every other surface renders a moment later. Hooks run before the
      not-found early return below, which is why they sit up here. */
-  const campaignsCol = useCollection<Campaign>("campaigns", getSeedDB().campaigns);
+  const campaignsCol = useHeldCollection<Campaign>("campaigns", getSeedDB().campaigns);
   /* Submitting for approval has to CREATE the approval — see
      `campaignApprovalRoute` for why the lifecycle is otherwise a dead end. */
-  const approvalsCol = useCollection<Approval>("approvals", getSeedDB().approvals);
+  const approvalsCol = useHeldCollection<Approval>("approvals", getSeedDB().approvals);
+  /* CAMP-010, EXEC-013: a change by anyone but the owner reaches the owner's bell. */
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  const productLinks = useHeldCollection<CampaignProductLink>(
+    "campaignProducts",
+    getEnterpriseDB().campaignProducts,
+  ).records;
+  /* FR-7.1.01 and FR-7.1.05 gate the transitions below, off the same live records
+     the execution page and the planning and learning pages write. */
+  const planning = getPlanningSeed();
+  const executionRecords = useHeldCollection<ExecutionRecord>(EXECUTION_COLLECTIONS.records, getExecutionSeed().records).records;
+  const focusAreas = useHeldCollection<FocusArea>("strategy.focusAreas", getEnterpriseDB().focusAreas).records;
+  const reviews = useHeldCollection<LearningReview>(LEARNING_COLLECTIONS.reviews, getLearningSeed().reviews).records;
+  const planLines = useHeldCollection<PlanLine>("planning.planLines", planning.planLines).records;
+  const planningSettings = useHeldCollection<PlanningSettings>("planning.settings", planning.settings).records;
+  /* FIN-010: cancelling proposes releasing the unspent budget, and tells finance. */
+  const cancelledRelease = useCancelledRelease();
+  /* XC-007: committed money and burn come from the one budget book. */
+  const { book: budgetBook } = useBudgetBook();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<CampaignDraft | null>(null);
   const [pendingStatus, setPendingStatus] = useState<CampaignStatus | null>(null);
+  /* XC-004: pausing, cancelling and closing early carry a reason the owner is sent. */
+  const [statusReason, setStatusReason] = useState("");
+  const [statusReasonError, setStatusReasonError] = useState<string | null>(null);
+  /* View state only. The opened activity's id outlives the open flag, so the
+     sheet keeps its content while it slides shut instead of emptying first. */
+  const [activityLayout, setActivityLayout] = useState<ActivityLayout>("list");
+  const [openActivityId, setOpenActivityId] = useState<string | null>(null);
+  const [activityOpen, setActivityOpen] = useState(false);
 
   const campaign = db.campaigns.find((c) => c.id === id);
+  /* XC-003: a campaign outside the reader's brands and regions is not "missing". */
+  const outside = useOutsideScope("campaigns", id);
 
   if (!campaign || (agencyScope && !agencyScope.campaignIds.has(campaign.id))) {
     // Two different preconditions produce this screen: the record does not
@@ -681,9 +907,11 @@ export default function CampaignDetail() {
       <div className="p-6">
         <EmptyState
           icon={Megaphone}
-          title={outOfAgencyScope ? "Campaign not available" : "Campaign not found"}
+          title={outOfAgencyScope || outside ? "Campaign not available" : "Campaign not found"}
           hint={
-            outOfAgencyScope
+            outside && !outOfAgencyScope
+              ? outsideScopeSentence("campaign", outside)
+              : outOfAgencyScope
               ? `This campaign is not assigned to ${
                   agencyScope?.agencyName ?? "your agency"
                 }. Access follows activity assignment — you see a campaign once one of its activities is assigned to you.`
@@ -712,23 +940,20 @@ export default function CampaignDetail() {
     .sort((a, b) => a.startDate.localeCompare(b.startDate, DEFAULT_LOCALE));
   const spend = campaignSpend(db, campaign.id);
 
-  /* Burn comes from `campaignHealth`, the app's single definition of it, so
-     this page cannot disagree with the RAG reasons, the at-risk list, or the
-     board pack about the same campaign. It previously used
-     `campaignCommittedSpend`, which counts an In Progress activity's whole
-     allocation the day it starts, while `campaignHealth().budgetBurn` prorates
-     it by elapsed schedule: CMP-009 read 76% here and 25% everywhere else, and
-     CMP-007 showed 82% above an at-risk reason saying "Budget burn 51%".
-     Prorated wins because it is the definition the rest of the app renders and
-     the one `CampaignHealth.budgetBurn` documents.
-     Committed money is the burn fraction applied to the allocation the bar is
-     drawn against — the same quantity, not a second sum. (A dedicated
-     `campaignCommittedToDate` selector would be cleaner; both
-     `campaignSelectors.ts` and `budgetSelectors.ts` are owned elsewhere.) */
+  /* XC-007: committed money has one definition across the app: the purchase orders and
+     media bookings on the campaign's finance line (the SAP extract's commitments), the same
+     figure /budget, /finance and the Command center at-risk card show. Burn is that over
+     the line as it stands after applied moves. A campaign with no finance line (no plan
+     line yet) keeps the schedule-paced activity spend `campaignHealth` measures. */
   const health = campaignHealth(db, campaign.id);
-  const burnFraction = health?.budgetBurn ?? 0;
+  const bookBurn = campaignBurn(budgetBook, campaign.id);
+  const allocation = bookBurn?.allocation ?? campaign.budgetAllocation;
+  const burnFraction = bookBurn?.burn ?? health?.budgetBurn ?? 0;
   const burnPct = burnFraction * 100;
-  const committed = burnFraction * campaign.budgetAllocation;
+  const committed = bookBurn?.committed ?? burnFraction * campaign.budgetAllocation;
+  const burnBasis = bookBurn
+    ? "Purchase orders plus media bookings on the campaign's finance line, over its allocation after applied moves."
+    : "Completed activities in full plus in-progress activities prorated by elapsed schedule, over the campaign allocation.";
   // Variance is measured against what has been ALLOCATED to activities, not
   // against burn — a different base from the bar below it, so it says so.
   const variance = campaign.budgetAllocation - spend;
@@ -757,7 +982,20 @@ export default function CampaignDetail() {
   /* Authoring                                                           */
   /* ------------------------------------------------------------------ */
 
-  const canAuthor = canWriteCampaigns(role, agencyScope);
+  /* CAMP-010: the role-level gate, then this campaign's own: its owner, the CMO, the
+     Campaign Manager, or the Brand Manager on a brand they hold. EXEC-013: closing is
+     the owner's and the CMO's. */
+  const ownerName = owner?.name ?? campaign.ownerStakeholderId;
+  const actor: CampaignActor = {
+    id: userId,
+    role,
+    name: currentUser.name,
+    brandIds: limited ? permitted.brands.map((b) => b.id) : null,
+    agencyScope,
+  };
+  const changeRefusal = campaignChangeRefusal(actor, campaign, ownerName);
+  const closeRefusal = campaignCloseRefusal(actor, campaign, ownerName);
+  const canAuthor = changeRefusal === null;
 
   /* Whether an approval is open is not a second opinion — it is read off the
      same `blockerFor` call the header already renders, which only returns an
@@ -767,17 +1005,66 @@ export default function CampaignDetail() {
 
   const approvalRoute = campaignApprovalRoute(db, campaign);
 
+  /* The approval route card draws the campaign's own workflow, and only from
+     approvals raised against this campaign at one of that workflow's stages.
+     An approval at a stage of some other workflow has no step to sit on. */
+  const workflow = db.workflows.find((w) => w.id === campaign.workflowId);
+  const workflowStages = db.workflowStages
+    .filter((s) => s.workflowId === campaign.workflowId)
+    .slice()
+    .sort((a, b) => a.order - b.order);
+  const routeApprovals = db.approvals.filter(
+    (a) =>
+      a.subjectEntity === "Campaign" &&
+      a.subjectId === campaign.id &&
+      workflowStages.some((s) => s.id === a.workflowStageId),
+  );
+
+  const closeOut = closeOutState(campaign.id, {
+    reviews,
+    lines: planLines,
+    extract: planning.sapExtract,
+    tolerancePct: planningSettings[0]?.tolerancePct ?? 0,
+  });
+  const noFocusArea = focusAreaMissing(campaign.id, executionRecords, focusAreas);
+
   const guardInput = {
     startDate: campaign.startDate,
     endDate: campaign.endDate,
     hasPendingApproval,
     approvalRouteAvailable: approvalRoute !== null,
+    productLinkMissing: needsProductLink(campaign, productLinks),
+    focusAreaMissing: noFocusArea,
+    closeOutBlocked: closeOut.blocked,
+    kpiMissing: campaignKpiIds(db, campaign.id).length === 0,
+    openBriefSignOffId: openBriefSignOffs(campaign.id, db)[0]?.id,
   };
+
+  /* Closing cannot be undone, so it waits on the owner (EXEC-013), on this page as on
+     the execution close-out. */
+  const statusBlockReason = (to: CampaignStatus): string | null =>
+    transitionBlockReason(campaign.status, to, guardInput) ?? (to === "Completed" ? closeRefusal : null);
 
   const transitionOptions = allowedTransitions(campaign.status).map((to) => ({
     to,
-    blockedReason: transitionBlockReason(campaign.status, to, guardInput),
+    blockedReason: statusBlockReason(to),
   }));
+
+  const askStatus = (to: CampaignStatus | null): void => {
+    setStatusReason("");
+    setStatusReasonError(null);
+    setPendingStatus(to);
+  };
+  const pendingNeedsReason = pendingStatus !== null && statusNeedsReason(campaign, pendingStatus, TODAY);
+  const campaignManager = db.stakeholders.find((s) => s.role === CAMPAIGN_OWNER_ROLE);
+  /* Who the reason reaches: the owner, and on a close the Campaign Manager too. */
+  const reasonRecipients = [
+    ...new Map(
+      [owner, pendingStatus === "Completed" ? campaignManager : undefined]
+        .filter((s): s is Stakeholder => s !== undefined && s.id !== userId)
+        .map((s) => [s.id, s.name]),
+    ).values(),
+  ];
 
   /**
    * What the confirmation tells the user will happen — every consequence is
@@ -789,7 +1076,7 @@ export default function CampaignDetail() {
     const lines = [`Lifecycle stage moves to ${lifecycleStageFor("Campaign", to) ?? "—"}.`];
     if (to === "In Approval" && approvalRoute) {
       lines.push(
-        `An approval is raised at the ${approvalRoute.stage.name} stage for ${approvalRoute.approver.name}, due in ${approvalRoute.stage.slaHours} hours. Only that decision can move this campaign to Approved.`,
+        `An approval is raised at the ${GO_LIVE_STAGE_LABEL} stage for ${approvalRoute.approver.name}, due in ${approvalRoute.stage.slaHours} hours. Only that decision can move this campaign to Approved.`,
       );
     }
     if (to === "Completed" && campaign.endDate > TODAY) {
@@ -812,9 +1099,13 @@ export default function CampaignDetail() {
       lines.push("Archived is terminal — the record cannot be reopened from here.");
     }
     if (to === "Cancelled") {
-      lines.push(
-        "Cancelling leaves activities, briefs and content as they are; only the campaign's own status changes.",
-      );
+      lines.push("Cancelling leaves activities, briefs and content as they are.");
+      /* FIN-010: the approved budget it has not spent is offered back to the pool. */
+      for (const proposed of cancelledRelease.proposedFor(campaign)) {
+        lines.push(
+          `Release ${proposed.text} to the pool: budget line ${proposed.line.name} reads "${RELEASE_PENDING_LABEL}" until finance decides, and the Finance Analyst is told.`,
+        );
+      }
     }
     return lines;
   };
@@ -823,16 +1114,40 @@ export default function CampaignDetail() {
     // Re-checked at the call site, not just at render: the menu is built from
     // the same guard, but a stale menu (an approval decided in another tab)
     // must not be able to write an illegal status.
-    const reason = transitionBlockReason(campaign.status, to, guardInput);
-    if (!canAuthor || reason) {
-      toast.error(`Cannot move ${campaign.id} to ${to}`, {
-        description: reason ?? "Your role cannot change campaign status.",
-      });
-      setPendingStatus(null);
+    const reason = changeRefusal ?? statusBlockReason(to);
+    if (reason) {
+      toast.error(`Cannot move ${campaign.id} to ${to}`, { id: campaignStatusToastId(campaign.id), description: reason });
+      askStatus(null);
+      return;
+    }
+    const why = statusReason.trim();
+    const problem = reasonProblem(why, statusNeedsReason(campaign, to, TODAY));
+    if (problem) {
+      setStatusReasonError(problem);
       return;
     }
     const patch = campaignTransitionPatch(campaign, to);
     campaignsCol.updateIn(campaign.id, patch);
+    if (to === "Cancelled") cancelledRelease.notify(campaign, userId);
+
+    /* CAMP-010: the owner hears of a move anyone else makes. EXEC-013: a close tells the
+       owner and the Campaign Manager. */
+    const seq = notifications.records.length;
+    const notices =
+      to === "Completed"
+        ? campaignClosedNotices({
+            campaign,
+            actor,
+            reason: why,
+            campaignManagerId: campaignManager?.id,
+            today: TODAY,
+            at: DEMO_NOW_ISO,
+            seq,
+          })
+        : [
+            campaignMovedNotice({ campaign, from: campaign.status, to, actor, reason: why, at: DEMO_NOW_ISO, seq }),
+          ].filter((n): n is Notification => n !== null);
+    for (const n of notices) notifications.createIn(n);
 
     /* Submitting raises the real approval record, so the campaign appears in
        the approvals inbox, the blocker line resolves to it, and the Approved
@@ -857,10 +1172,24 @@ export default function CampaignDetail() {
         },
         "APR-",
       );
+      /* WF-002 step 11: the approver hears of it, with the due date. */
+      if (raisedApprovalId) {
+        notifications.createIn(
+          goLiveRequestNotice({
+            approvalId: raisedApprovalId,
+            campaign,
+            approverId: approvalRoute.approver.id,
+            dueAt: new Date(Date.parse(DEMO_NOW_ISO) + approvalRoute.stage.slaHours * 3_600_000).toISOString(),
+            at: DEMO_NOW_ISO,
+          }),
+        );
+      }
     }
 
-    setPendingStatus(null);
+    askStatus(null);
+    /* CAMP-008: one status toast per campaign; a new status replaces the last one. */
     toast.success(`${campaign.name} is now ${to}`, {
+      id: campaignStatusToastId(campaign.id),
       description:
         raisedApprovalId !== null
           ? `${campaign.id} · ${raisedApprovalId} raised for ${approvalRoute?.approver.name ?? "the approver"}`
@@ -878,13 +1207,27 @@ export default function CampaignDetail() {
   const draftErrors = draft ? validateCampaignDraft(draft) : [];
 
   const saveEdit = (): void => {
-    if (!draft || !canAuthor || draftErrors.length > 0) return;
+    if (!draft || draftErrors.length > 0) return;
+    if (changeRefusal) {
+      toast.error(`Cannot save ${campaign.id}`, { description: changeRefusal });
+      return;
+    }
+    const fields = campaignDraftFields(draft);
     campaignsCol.updateIn(campaign.id, {
-      ...campaignDraftFields(draft),
+      ...fields,
       // Status is not part of the draft — it moves only through the transition
       // menu, where the legality map applies.
       updatedAt: DEMO_NOW_ISO,
     });
+    /* CAMP-010: the owner the campaign had before the save hears what changed. */
+    const edited = campaignEditedNotice({
+      campaign,
+      fields: changedCampaignFields(campaign, fields),
+      actor,
+      at: DEMO_NOW_ISO,
+      seq: notifications.records.length,
+    });
+    if (edited) notifications.createIn(edited);
     setEditing(false);
     toast.success(`Saved ${draft.name.trim()}`, {
       description: `${campaign.id} · ${draft.kpiIds.length === 0 ? "no KPIs attached" : plural(draft.kpiIds.length, "KPI", "KPIs") + " attached"}`,
@@ -905,6 +1248,32 @@ export default function CampaignDetail() {
   const stakeholderName = (sid: string): string =>
     db.stakeholders.find((s) => s.id === sid)?.name ?? sid;
 
+  /* The activity sheet and the timeline are both built from the lists above
+     (`activities`, `communications`, `briefs`, `agencies`), never from the
+     database again, so they show exactly what the tabs already show. */
+  const openActivity = (activityId: string): void => {
+    setOpenActivityId(activityId);
+    setActivityOpen(true);
+  };
+  const sheetActivity = activities.find((a) => a.id === openActivityId) ?? null;
+  const activityBlockerDetail = (a: (typeof activities)[number]): string => {
+    const blocker = blockerFor(db, "CampaignActivity", a.id, a.status);
+    return blocker ? `${a.status} · ${redact(blockerSummary(blocker))}` : a.status;
+  };
+  // A send is marked by its date and status only. The subject stays on the Communications tab.
+  const activitySends = communications.flatMap(({ communication, activity }) =>
+    communication.scheduledAt
+      ? [
+          {
+            id: communication.id,
+            activityId: activity.id,
+            date: communication.scheduledAt,
+            status: communication.status,
+          },
+        ]
+      : [],
+  );
+
   const facts: { label: string; value: string }[] = [
     { label: "Brand", value: brand?.name ?? campaign.brandId },
     { label: "Business unit", value: bu?.name ?? campaign.businessUnitId },
@@ -917,11 +1286,69 @@ export default function CampaignDetail() {
     },
   ];
 
+  /* The headline row. Every figure is one this page or `campaignHealth` already
+     holds, so a tile cannot disagree with the card or the table under it, or
+     with the same campaign on the performance and board pages. The budget tile
+     and the KPI tile follow the page's own rules for who may read them: no
+     budget tile where the Budget card is hidden, no KPI tile for an agency. */
+  const measuredKpis = kpiRows.filter((row) => row.attainment !== null).length;
+  const blockedActivities = health?.blockedActivities ?? 0;
+  const headlineTiles: ReactNode[] = [
+    <KpiTile
+      key="schedule"
+      label="Schedule elapsed"
+      value={fmtPct(health?.scheduleProgress ?? 0)}
+      icon={<CalendarRange />}
+      sub={`of the window, ${fmtDate(campaign.startDate)} – ${fmtDate(campaign.endDate)}`}
+    />,
+    ...(budgetHidden
+      ? []
+      : [
+          <KpiTile
+            key="burn"
+            label="Budget burn"
+            value={`${Math.round(burnPct)}%`}
+            icon={<Wallet />}
+            sub={`${fmtCurrency(committed)} committed of ${fmtCurrency(allocation)}`}
+          />,
+        ]),
+    ...(agencyScope
+      ? []
+      : [
+          <KpiTile
+            key="kpi"
+            label="KPI attainment"
+            value={
+              health && health.kpiAttainment !== null ? fmtPct(health.kpiAttainment) : "No data"
+            }
+            icon={<Target />}
+            sub={
+              measuredKpis > 0
+                ? `mean across ${plural(measuredKpis, "KPI")} with results, of ${kpiRows.length} linked`
+                : kpiRows.length > 0
+                  ? `none of the ${plural(kpiRows.length, "linked KPI")} has a result yet`
+                  : "no KPI is linked to this campaign"
+            }
+          />,
+        ]),
+    <KpiTile
+      key="activities"
+      label="Activities"
+      value={activities.length}
+      icon={<ListChecks />}
+      count={blockedActivities > 0 ? `${blockedActivities} blocked` : undefined}
+      sub={`${activities.filter((a) => a.status === "In Progress").length} in progress · ${
+        activities.filter((a) => a.status === "Completed").length
+      } completed`}
+    />,
+  ];
+
   const budgetSummaryCard = (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-medium">Budget</CardTitle>
-      </CardHeader>
+      <CardHead
+        title="Budget"
+        description="What is committed so far, measured against the campaign allocation."
+      />
       <CardContent className="space-y-2 pb-4">
         <div className="flex items-baseline justify-between text-sm">
           <span className="tabular-nums">
@@ -929,11 +1356,11 @@ export default function CampaignDetail() {
             <span className="text-muted-foreground">committed to date ·</span>{" "}
             {fmtCurrency(spend)}{" "}
             <span className="text-muted-foreground">allocated to activities of</span>{" "}
-            {fmtCurrency(campaign.budgetAllocation)}
+            {fmtCurrency(allocation)}
           </span>
           <span
             className="text-xs tabular-nums text-muted-foreground"
-            title="Completed activities in full plus in-progress activities prorated by elapsed schedule, over the campaign allocation."
+            title={burnBasis}
           >
             {Math.round(burnPct)}% burn
           </span>
@@ -991,7 +1418,7 @@ export default function CampaignDetail() {
                           <DropdownMenuItem
                             key={to}
                             disabled={blockedReason !== null}
-                            onSelect={() => setPendingStatus(to)}
+                            onSelect={() => askStatus(to)}
                             className="flex-col items-start gap-0.5"
                           >
                             <span>{to}</span>
@@ -1007,7 +1434,34 @@ export default function CampaignDetail() {
                   </>
                 )}
               </div>
+              {/* CAMP-010: whoever may not change this campaign is told who does. */}
+              {changeRefusal && agencyScope === null && (
+                <p className="text-xs text-muted-foreground" data-testid="campaign-read-only">
+                  {changeRefusal}
+                </p>
+              )}
               <BlockerLine blocker={campaignBlocker} />
+              {/* A disabled menu item cannot hold a link, so the way out sits here. */}
+              {canAuthor && noFocusArea && !isClosedStatus(campaign.status) && (
+                <p className="text-xs text-destructive" data-testid="focus-area-gate">
+                  No focus area, so this campaign cannot go live.{" "}
+                  <Link className="text-info underline" to={`/execution?tab=campaigns&record=${campaign.id}`}>
+                    Set it on campaign execution
+                  </Link>
+                </p>
+              )}
+              {canAuthor && closeOut.blocked && allowedTransitions(campaign.status).includes("Completed") && (
+                <p className="text-xs text-destructive" data-testid="close-out-gate">
+                  Cannot close yet: {[closeOut.review, closeOut.budget].filter((c) => !c.met).map((c) => c.detail).join(" ")}{" "}
+                  {!closeOut.review.met && (
+                    <Link className="text-info underline" to={reviewFormHref(campaign.id)}>Open the review form</Link>
+                  )}
+                  {!closeOut.review.met && !closeOut.budget.met && " · "}
+                  {!closeOut.budget.met && (
+                    <Link className="text-info underline" to={BUDGET_RECONCILE_HREF}>Reconcile the budget</Link>
+                  )}
+                </p>
+              )}
             </div>
           }
         />
@@ -1025,6 +1479,9 @@ export default function CampaignDetail() {
           className="mt-2"
         />
       </div>
+
+      <CampaignProductCard campaign={campaign} canEdit={canAuthor} />
+      <CampaignAssetWarnings campaignId={campaign.id} />
 
       {/* Key facts */}
       <Card>
@@ -1070,25 +1527,79 @@ export default function CampaignDetail() {
         </CardContent>
       </Card>
 
+      {/* Headline numbers */}
+      <div className={cn("grid gap-3 sm:grid-cols-2", TILE_COLUMNS[headlineTiles.length])}>
+        {headlineTiles}
+      </div>
+
       <Tabs defaultValue="overview">
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="team">Team &amp; agencies</TabsTrigger>
           <TabsTrigger value="communications">Communications</TabsTrigger>
-          {!agencyScope && <TabsTrigger value="budget">Budget</TabsTrigger>}
+          {!budgetHidden && <TabsTrigger value="budget">Budget</TabsTrigger>}
         </TabsList>
 
         {/* ---------------------------------------------------------- */}
         {/* Overview                                                    */}
         {/* ---------------------------------------------------------- */}
         <TabsContent value="overview" className="space-y-4">
-          {!agencyScope && budgetSummaryCard}
+          {!budgetHidden && budgetSummaryCard}
+
+          {/* Approval route. Shown once an approval has been raised at a stage
+              of this campaign's workflow; before that there is no route to
+              report, only the workflow's template. Kept from agencies, who
+              read a client's campaign and take no part in approving it. */}
+          {!agencyScope && routeApprovals.length > 0 && (
+            <Card>
+              <CardHead
+                title="Approval route"
+                description={`${
+                  workflow?.name ?? "The campaign workflow"
+                }, stage by stage, from the approvals raised for this campaign. A stage with none on record has not started.`}
+              >
+                <CountChip>{plural(routeApprovals.length, "approval")}</CountChip>
+                {campaignBlocker?.approvalId && (
+                  <Link
+                    to={`/approvals?focus=${campaignBlocker.approvalId}`}
+                    className="inline-flex items-center gap-1 text-xs text-info hover:underline"
+                  >
+                    Open the approval
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  </Link>
+                )}
+              </CardHead>
+              <CardContent className="pb-4">
+                <CampaignApprovalRoute
+                  stages={workflowStages}
+                  approvals={routeApprovals}
+                  personName={stakeholderName}
+                  nowIso={DEMO_NOW_ISO}
+                />
+              </CardContent>
+            </Card>
+          )}
 
           {/* Activities */}
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">Activities</CardTitle>
-            </CardHeader>
+            <CardHead
+              title="Activities"
+              description={
+                activityLayout === "timeline"
+                  ? "Each activity from its start date to its end date, coloured by status. A diamond marks a scheduled send. Select a bar for the full record."
+                  : "What runs under this campaign, in start-date order. Open an activity for its full record."
+              }
+            >
+              <CountChip>{plural(activities.length, "activity", "activities")}</CountChip>
+              {activities.length > 0 && (
+                <SegmentedToggle<ActivityLayout>
+                  label="Activities layout"
+                  options={ACTIVITY_LAYOUT_OPTIONS}
+                  value={activityLayout}
+                  onChange={setActivityLayout}
+                />
+              )}
+            </CardHead>
             <CardContent className="p-0 pt-0">
               {activities.length === 0 ? (
                 <div className="p-4">
@@ -1096,10 +1607,22 @@ export default function CampaignDetail() {
                     icon={Megaphone}
                     title="No activities yet"
                     hint={`Activities are what commit budget and carry communications, and this campaign has none — it is ${campaign.status}${
-                      agencyScope
+                      budgetHidden
                         ? ""
                         : `, with the whole ${fmtCurrency(campaign.budgetAllocation)} allocation still uncommitted`
                     }.`}
+                  />
+                </div>
+              ) : activityLayout === "timeline" ? (
+                <div className="px-4 pb-4">
+                  <ActivityTimeline
+                    campaign={campaign}
+                    activities={activities}
+                    sends={activitySends}
+                    channelName={channelName}
+                    ownerName={stakeholderName}
+                    detailOf={activityBlockerDetail}
+                    onSelect={openActivity}
                   />
                 </div>
               ) : (
@@ -1109,22 +1632,33 @@ export default function CampaignDetail() {
                       <TableHead>Activity</TableHead>
                       <TableHead>Channel</TableHead>
                       <TableHead>Dates</TableHead>
-                      {!agencyScope && (
+                      {!budgetHidden && (
                         <TableHead className="text-right">Spend allocated</TableHead>
                       )}
                       <TableHead>Owner</TableHead>
                       <TableHead className="w-56">Status</TableHead>
+                      <TableHead className="w-10">
+                        <span className="sr-only">Open</span>
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {activities.map((a) => (
                       <TableRow key={a.id}>
-                        <TableCell className="font-medium">{a.name}</TableCell>
+                        <TableCell className="font-medium">
+                          <button
+                            type="button"
+                            onClick={() => openActivity(a.id)}
+                            className="rounded text-left font-medium transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {a.name}
+                          </button>
+                        </TableCell>
                         <TableCell className="text-sm">{channelName(a.channelId)}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm tabular-nums">
                           {fmtDate(a.startDate)} – {fmtDate(a.endDate)}
                         </TableCell>
-                        {!agencyScope && (
+                        {!budgetHidden && (
                           <TableCell className="text-right text-sm tabular-nums">
                             {fmtCurrency(a.spendAllocated)}
                           </TableCell>
@@ -1139,6 +1673,20 @@ export default function CampaignDetail() {
                             className="mt-1 flex"
                           />
                         </TableCell>
+                        <TableCell className="px-2 text-right">
+                          {/* The activity name is the way in for the keyboard
+                              and for a screen reader. This repeats it for the
+                              pointer only. */}
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            aria-hidden="true"
+                            onClick={() => openActivity(a.id)}
+                            className="inline-flex rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            <ChevronRight className="h-4 w-4" />
+                          </button>
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -1150,9 +1698,12 @@ export default function CampaignDetail() {
           {/* KPIs */}
           {!agencyScope && (
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-medium">KPIs</CardTitle>
-              </CardHeader>
+              <CardHead
+                title="KPIs"
+                description="The latest result against target for every KPI linked to this campaign."
+              >
+                <CountChip>{plural(kpiRows.length, "KPI")}</CountChip>
+              </CardHead>
               <CardContent className="p-0 pt-0">
                 {kpiRows.length === 0 ? (
                   <div className="p-4 text-sm text-muted-foreground">
@@ -1183,7 +1734,7 @@ export default function CampaignDetail() {
                               : "—"}
                           </TableCell>
                           <TableCell className="text-right text-sm tabular-nums">
-                            {kpi.target.toLocaleString("en-US")} {kpi.unit}
+                            {isMoneyUnit(kpi.unit) ? fmtUnitMoney(kpi.target, kpi.unit) : `${kpi.target.toLocaleString("en-US")} ${kpi.unit}`}
                           </TableCell>
                           <TableCell className="text-right text-sm tabular-nums">
                             {attainment ? fmtPct(attainment.attainment) : "No data"}
@@ -1198,11 +1749,14 @@ export default function CampaignDetail() {
           )}
 
           {/* Linked briefs & content */}
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-3 lg:grid-cols-2">
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-medium">Briefs</CardTitle>
-              </CardHeader>
+              <CardHead
+                title="Briefs"
+                description="Content for this campaign is drafted from an approved brief."
+              >
+                <CountChip>{plural(briefs.length, "brief")}</CountChip>
+              </CardHead>
               <CardContent className="pb-4">
                 {briefs.length === 0 ? (
                   <div className="text-sm text-muted-foreground">
@@ -1228,9 +1782,12 @@ export default function CampaignDetail() {
               </CardContent>
             </Card>
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-medium">Content</CardTitle>
-              </CardHeader>
+              <CardHead
+                title="Content"
+                description="Pieces drafted for this campaign. Open one for its versions and review."
+              >
+                <CountChip>{plural(contents.length, "piece")}</CountChip>
+              </CardHead>
               <CardContent className="pb-4">
                 {contents.length === 0 ? (
                   <div className="space-y-3">
@@ -1262,9 +1819,16 @@ export default function CampaignDetail() {
                           )}
                         >
                           <span className="flex min-w-0 flex-wrap items-center gap-2">
+                            {/* The artwork the piece wears in the content list
+                                and on its own page, so it is the same piece here. */}
+                            <DesignThumb
+                              format={contentFormat(c.contentType)}
+                              seed={c.id}
+                              className="aspect-auto h-8 w-12 shrink-0"
+                            />
                             <Link
                               to={`/content/${c.id}`}
-                              className="truncate text-sm text-primary hover:underline"
+                              className="truncate text-sm text-info hover:underline"
                             >
                               {c.title}
                             </Link>
@@ -1291,9 +1855,12 @@ export default function CampaignDetail() {
         {/* ---------------------------------------------------------- */}
         <TabsContent value="team" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">Team</CardTitle>
-            </CardHeader>
+            <CardHead
+              title="Team"
+              description="Drawn from the campaign owner, activity owners, brief authors and approvers."
+            >
+              <CountChip>{plural(team.length, "person", "people")}</CountChip>
+            </CardHead>
             <CardContent className="pb-4">
               {team.length === 0 ? (
                 <EmptyState
@@ -1332,9 +1899,12 @@ export default function CampaignDetail() {
           </Card>
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">Agencies</CardTitle>
-            </CardHeader>
+            <CardHead
+              title="Agencies"
+              description="Each agency engaged on this campaign, with the activities assigned to it."
+            >
+              <CountChip>{plural(agencies.length, "agency", "agencies")}</CountChip>
+            </CardHead>
             <CardContent className="pb-4">
               {agencies.length === 0 ? (
                 <EmptyState
@@ -1390,9 +1960,12 @@ export default function CampaignDetail() {
         {/* ---------------------------------------------------------- */}
         <TabsContent value="communications" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">Communications</CardTitle>
-            </CardHeader>
+            <CardHead
+              title="Communications"
+              description="Everything scheduled against one of this campaign's activities, with its send on each channel."
+            >
+              <CountChip>{plural(communications.length, "communication")}</CountChip>
+            </CardHead>
             <CardContent className="pb-4">
               {communications.length === 0 ? (
                 <EmptyState
@@ -1406,12 +1979,24 @@ export default function CampaignDetail() {
                 />
               ) : (
                 <div className="space-y-3">
-                  {communications.map(({ communication, activity, audience, executions }) => (
+                  {communications.map(({ communication, activity, audience, executions }) => {
+                    // A link only for a role that can open the communications module.
+                    const href = recordHref("Communication", communication.id);
+                    return (
                     <div key={communication.id} className="rounded-md border p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="min-w-0 truncate text-sm font-medium">
-                          {communication.subject}
-                        </span>
+                        {href && canReachPath(role, href) ? (
+                          <Link
+                            to={href}
+                            className="min-w-0 truncate text-sm font-medium text-info hover:underline"
+                          >
+                            {subjectFor(communication, role)}
+                          </Link>
+                        ) : (
+                          <span className="min-w-0 truncate text-sm font-medium">
+                            {subjectFor(communication, role)}
+                          </span>
+                        )}
                         <span className="flex flex-col items-end gap-1">
                           <StatusBadge status={communication.status} />
                           <BlockerLine
@@ -1466,7 +2051,8 @@ export default function CampaignDetail() {
                         </ul>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </CardContent>
@@ -1476,14 +2062,15 @@ export default function CampaignDetail() {
         {/* ---------------------------------------------------------- */}
         {/* Budget                                                      */}
         {/* ---------------------------------------------------------- */}
-        {!agencyScope && (
+        {!budgetHidden && (
           <TabsContent value="budget" className="space-y-4">
             {budgetSummaryCard}
 
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-medium">Variance</CardTitle>
-              </CardHeader>
+              <CardHead
+                title="Variance"
+                description="The campaign allocation against what has been assigned to activities."
+              />
               <CardContent className="space-y-2 pb-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   {/* Names its own base. The headline is allocation minus what
@@ -1518,15 +2105,18 @@ export default function CampaignDetail() {
                     figures, neither matching the bar. */}
                 <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
                   <span>{fmtCurrency(committed)} committed to date</span>
-                  <span>{fmtCurrency(campaign.budgetAllocation)} allocation</span>
+                  <span>{fmtCurrency(allocation)} allocation</span>
                 </div>
               </CardContent>
             </Card>
 
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-medium">Spend by activity</CardTitle>
-              </CardHeader>
+              <CardHead
+                title="Spend by activity"
+                description="How the spend assigned so far splits across this campaign's activities."
+              >
+                <CountChip>{plural(activities.length, "activity", "activities")}</CountChip>
+              </CardHead>
               <CardContent className="p-0 pt-0">
                 {activities.length === 0 ? (
                   <div className="p-4 text-sm text-muted-foreground">
@@ -1579,6 +2169,47 @@ export default function CampaignDetail() {
       <RecordAuditTrail entity="Campaign" id={campaign.id} />
 
       {/* ---------------------------------------------------------- */}
+      {/* Activity record — read only                                 */}
+      {/* ---------------------------------------------------------- */}
+      <ActivitySheet
+        open={activityOpen}
+        activity={sheetActivity}
+        onClose={() => setActivityOpen(false)}
+        campaignName={campaign.name}
+        channel={sheetActivity ? channelName(sheetActivity.channelId) : ""}
+        owner={sheetActivity ? stakeholderName(sheetActivity.ownerStakeholderId) : ""}
+        agency={
+          agencies.find(({ activities: assigned }) =>
+            assigned.some((a) => a.id === sheetActivity?.id),
+          )?.agency.name ?? null
+        }
+        blocker={
+          sheetActivity
+            ? blockerFor(db, "CampaignActivity", sheetActivity.id, sheetActivity.status)
+            : null
+        }
+        // Null where this page shows no budget figures, so the sheet has no field for it.
+        spend={sheetActivity && !budgetHidden ? fmtCurrency(sheetActivity.spendAllocated) : null}
+        today={TODAY}
+        communications={communications
+          .filter(({ activity }) => activity.id === sheetActivity?.id)
+          .map(({ communication, audience }) => ({
+            id: communication.id,
+            title: subjectFor(communication, role),
+            status: communication.status,
+            sub: [
+              audience?.name ?? communication.audienceId,
+              communication.scheduledAt ? fmtDate(communication.scheduledAt) : null,
+            ]
+              .filter((part): part is string => part !== null)
+              .join(" · "),
+          }))}
+        briefs={briefs
+          .filter((b) => b.campaignActivityId === sheetActivity?.id)
+          .map((b) => ({ id: b.id, title: b.title, status: b.status }))}
+      />
+
+      {/* ---------------------------------------------------------- */}
       {/* Edit                                                        */}
       {/* ---------------------------------------------------------- */}
       <Dialog
@@ -1605,6 +2236,7 @@ export default function CampaignDetail() {
                   draft={draft}
                   onChange={setDraft}
                   idPrefix="campaign-edit"
+                  userId={userId}
                 />
               </div>
               <DraftErrors errors={draftErrors} />
@@ -1634,7 +2266,7 @@ export default function CampaignDetail() {
       <Dialog
         open={pendingStatus !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingStatus(null);
+          if (!open) askStatus(null);
         }}
       >
         <DialogContent className="sm:max-w-md">
@@ -1653,8 +2285,30 @@ export default function CampaignDetail() {
               ))}
             </ul>
           )}
+          {pendingNeedsReason && pendingStatus && (
+            <div className="space-y-1.5">
+              <Label htmlFor="campaign-status-reason">
+                {pendingStatus === "Completed" ? earlyCloseQuestion(campaign) : "Reason (required)"}
+              </Label>
+              <Textarea
+                id="campaign-status-reason"
+                rows={3}
+                value={statusReason}
+                onChange={(e) => setStatusReason(e.target.value)}
+              />
+              {statusReasonError ? (
+                <p className="text-xs text-destructive">{statusReasonError}</p>
+              ) : (
+                reasonRecipients.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Sent to {reasonRecipients.join(" and ")} with the change.
+                  </p>
+                )
+              )}
+            </div>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPendingStatus(null)}>
+            <Button variant="outline" onClick={() => askStatus(null)}>
               Cancel
             </Button>
             <Button

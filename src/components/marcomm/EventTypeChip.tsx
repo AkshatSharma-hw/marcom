@@ -31,6 +31,25 @@ const eventTypeChip: Record<EventType, { label: string; className: string }> = {
     className:
       "border-emerald-600/20 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400",
   },
+  activation: {
+    label: "In-store activation",
+    className: "border-sky-600/20 bg-sky-600/10 text-sky-700 dark:text-sky-400",
+  },
+  sampling: {
+    label: "Sampling",
+    className:
+      "border-violet-600/20 bg-violet-600/10 text-violet-700 dark:text-violet-400",
+  },
+  tradeshow: {
+    label: "Trade show",
+    className:
+      "border-emerald-600/20 bg-emerald-600/10 text-emerald-700 dark:text-emerald-400",
+  },
+  internal: {
+    label: "Internal",
+    className:
+      "border-amber-600/20 bg-amber-600/10 text-amber-700 dark:text-amber-400",
+  },
 };
 
 export function EventTypeChip({ type }: { type: EventType }) {

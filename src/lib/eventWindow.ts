@@ -19,23 +19,36 @@ export function fmtEventRange(event: Event): string {
   return `${fmtDateShort(event.startDate)} – ${fmtDate(event.endDate)}`;
 }
 
-/** The linked campaign's communications scheduled inside the event window. */
+const scheduledInside = (c: Pick<Communication, "scheduledAt">, event: Event): boolean => {
+  const day = (c.scheduledAt ?? "").slice(0, 10);
+  return day !== "" && day >= event.startDate && day <= event.endDate;
+};
+
+/**
+ * The linked campaign's communications that land inside the event window: one scheduled
+ * inside it, or (EVT-002) a live series whose activity keeps sending across the event's
+ * dates, such as an email or social series that runs all season.
+ */
 export function communicationsInEventWindow(db: SeedDB, event: Event): Communication[] {
   if (!event.campaignId) return [];
-  const activityIds = new Set(
+  const activities = new Map(
     db.campaignActivities
       .filter((a) => a.campaignId === event.campaignId)
-      .map((a) => a.id),
+      .map((a) => [a.id, a]),
   );
   return db.communications
     .filter((c) => {
-      if (!c.scheduledAt) return false;
-      if (!c.campaignActivityId || !activityIds.has(c.campaignActivityId))
-        return false;
-      const day = c.scheduledAt.slice(0, 10);
-      return day >= event.startDate && day <= event.endDate;
+      const activity = c.campaignActivityId ? activities.get(c.campaignActivityId) : undefined;
+      if (!activity) return false;
+      if (scheduledInside(c, event)) return true;
+      return c.status === "Live" && activity.startDate <= event.endDate && activity.endDate >= event.startDate;
     })
     .sort((a, b) => (a.scheduledAt ?? "").localeCompare(b.scheduledAt ?? "", DEFAULT_LOCALE));
+}
+
+/** EVT-002. When a send lands in the window: its scheduled date, or the event days for a live series. */
+export function eventSendLabel(c: Pick<Communication, "scheduledAt">, event: Event): string {
+  return scheduledInside(c, event) ? fmtDate(c.scheduledAt ?? "") : `Live series, sending ${fmtEventRange(event)}`;
 }
 
 /**

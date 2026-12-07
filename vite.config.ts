@@ -6,7 +6,8 @@ import path from "path";
 export default defineConfig(() => ({
   base: "/marcomm/",
   server: {
-    host: "::",
+    /* ENG-006: "::" where IPv6 is available; the e2e suite sets VITE_HOST=127.0.0.1. */
+    host: process.env.VITE_HOST ?? "::",
     port: Number(process.env.PORT) || 8091,
     hmr: {
       overlay: false,

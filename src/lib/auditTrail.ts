@@ -30,7 +30,7 @@
  */
 
 import { DEMO_NOW_MS } from '@/data/selectors/campaignSelectors';
-import { getSeedDB } from '@/data/seed';
+import { identityOf } from '@/data/enterprise/accessUsers';
 import type { AuditRecord, EntityName } from '@/data/types';
 import type { AppRole } from '@/lib/rbac';
 
@@ -130,7 +130,7 @@ export function collectionForEntity(entity: EntityName): string {
  * surfaces already render an unresolved actor id verbatim.
  */
 export function actorIdForRole(role: AppRole): string {
-  return getSeedDB().stakeholders.find((s) => s.role === role)?.id ?? role;
+  return identityOf(role)?.id ?? role;
 }
 
 /* ------------------------------------------------------------------ */
@@ -188,6 +188,26 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Fields whose values never enter the audit trail.
+ *
+ * The trail is append-only, so a value written here would outlive a data subject
+ * erasure of the very record it came from (FR-X1.04). The change itself is still
+ * logged, by field name, with who made it and when.
+ */
+const PERSONAL_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  'customers.individuals': ['name', 'email', 'phone', 'deviceId', 'customerId'],
+  'customers.households': ['name'],
+  /* CUST-001: consumer care free text can hold what a consumer said about themselves. */
+  'customers.notes': ['text'],
+  'customers.cases': ['description'],
+  'accounts.contacts': ['name', 'email'],
+};
+
+export function personalFieldsOf(collectionId: string): readonly string[] {
+  return PERSONAL_FIELDS[collectionId] ?? [];
+}
+
+/**
  * Human-readable before/after diff between two rows.
  *
  * Only changed fields appear, so an update that patches one status field reads
@@ -197,6 +217,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 export function diffFields(
   before: Readonly<Record<string, unknown>>,
   after: Readonly<Record<string, unknown>>,
+  personalFields: readonly string[] = [],
 ): string {
   const keys = Array.from(new Set([...Object.keys(before), ...Object.keys(after)]))
     .filter((k) => k !== 'id')
@@ -207,7 +228,11 @@ export function diffFields(
 
   const shown = keys
     .slice(0, DIFF_FIELD_MAX)
-    .map((k) => `${k}: ${renderValue(before[k])} → ${renderValue(after[k])}`);
+    .map((k) =>
+      personalFields.includes(k)
+        ? `${k}: changed (value not logged)`
+        : `${k}: ${renderValue(before[k])} → ${renderValue(after[k])}`,
+    );
   const hidden = keys.length - shown.length;
   return hidden > 0
     ? `${shown.join('; ')}; +${hidden} more field${hidden === 1 ? '' : 's'}`

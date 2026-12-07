@@ -8,6 +8,7 @@ import {
   TrendingUp, Users, Wallet, Waypoints, Workflow,
 } from "lucide-react";
 import type { SynopsisSection } from "@/components/playbook/SynopsisPanel";
+import { enterpriseHelp } from "./page-help-enterprise";
 import type { PlaybookPhase } from "@/components/playbook/OperationsPlaybook";
 
 export interface PageHelp {
@@ -46,7 +47,7 @@ const commandCenter: PageHelp = {
         },
         {
           label: "Scope",
-          value: "The brand / business unit / region filter set in the topbar. Every number on this page is computed live from the records inside the active scope — nothing is a stored figure.",
+          value: "The brand / business unit / region filter set in the topbar. Numbers on this page are computed live from the records inside the active scope — nothing is a stored figure. The executive digest's risk watch is organization-wide: it counts approvals past SLA and active crisis incidents whatever the scope.",
           simple: "The slice of the organization you are currently looking at.",
         },
         {
@@ -73,7 +74,7 @@ const commandCenter: PageHelp = {
         {
           label: "One trustworthy view",
           value: "Replace fragmented per-channel and per-agency reporting with a single connected view of every campaign and communication in flight, so surprises never surface first in an executive meeting.",
-          tip: "Change the topbar scope before reading the tiles — every number follows the active scope.",
+          tip: "Change the topbar scope before reading the tiles — they follow the active scope. The executive digest's risk watch stays organization-wide.",
         },
         {
           label: "Route attention, not data",
@@ -87,7 +88,7 @@ const commandCenter: PageHelp = {
       items: [
         {
           label: "Total reach",
-          value: "Sum of impression metric results recorded within the active scope and period.",
+          value: "Sum of the impressions recorded within the active scope over the weeks shown, stated with its unit and period. Percentages such as consent coverage are never added in.",
           simple: "How many eyeballs everything in scope reached.",
         },
         {
@@ -691,7 +692,7 @@ const performance: PageHelp = {
         },
         {
           label: "Cost metrics",
-          value: "Committed campaign spend divided by the volumes that campaign's own fact rows report: CPL per lead, CAC per acquisition, CPA per conversion-tier action of any kind, and ROAS as attributed value over spend. A ratio with no reported volume behind it stays blank rather than showing a zero — the basis for each figure is named on the row.",
+          value: "Allocated campaign spend divided by the volumes that campaign's own fact rows report: CPL per lead, CAC per acquisition, CPA per conversion-tier action of any kind, and ROAS as attributed value over spend. A ratio with no reported volume behind it stays blank rather than showing a zero — the basis for each figure is named on the row.",
           simple: "What each lead, customer, and action cost — blank where the campaign has not reported the volume.",
         },
         {
@@ -1506,8 +1507,8 @@ const journeys: PageHelp = {
         },
         {
           label: "Segment handoff & consent",
-          value: "What actually leaves for a journey or campaign, per segment: population, the binding consent share, suppressions removed, and the resulting handoff count. Consent binds on the tightest channel in the mix — the lowest opted-in share across the channel kinds in play — and a segment with no consent record hands off nobody, because absence of consent is never read as consent.",
-          simple: "A per-segment manifest of who is actually contactable, taking the strictest channel's consent and removing suppressions.",
+          value: "The per-segment figures for a journey or campaign: population, the binding consent share, suppressions removed, and the resulting handoff count. Consent binds on the tightest channel in the mix — the lowest opted-in share across the channel kinds in play — and a segment with no consent record hands off nobody, because absence of consent is never read as consent. Handoff is the figure before the 70% consent floor, and each suppressed profile is taken away from every segment row; the pre-send check holds back a segment under 70% and removes each suppressed profile once.",
+          simple: "A per-segment count before the pre-send check, taking the strictest channel's consent and taking suppressions away from every row.",
         },
       ],
     },
@@ -1974,7 +1975,7 @@ const budget: PageHelp = {
 const governance: PageHelp = {
   path: "/governance",
   playbookTitle: "Governance & crisis operations playbook",
-  playbookSubtitle: "Policy enforcement, accelerated crisis approvals, and an audit trail that never forgets",
+  playbookSubtitle: "Policy enforcement, a crisis center that freezes sends, and an audit trail that never forgets",
   synopsis: [
     {
       id: "definitions", title: "Definitions & key concepts", subtitle: "Core terminology on this page",
@@ -1986,9 +1987,9 @@ const governance: PageHelp = {
           simple: "Written rules the system actually enforces at the gates — some are hard stops, some are warnings.",
         },
         {
-          label: "Crisis-accelerated approvals",
-          value: "When a crisis incident is active, approvals under it run a crisis variant that is parallel, time-boxed, and pre-delegated: all reviewers engage simultaneously and the gate resolves on quorum; SLA drops to minutes with expiry auto-escalating to the crisis lead, who holds standing delegation to decide alone. Nothing auto-approves silently.",
-          simple: "In a crisis, sign-offs happen at once, on a stopwatch, with one named person empowered to decide — but never a silent yes.",
+          label: "Crisis center",
+          value: "Where a crisis is declared and followed. Each incident carries a severity, a status, the brands and regions it affects, a war room roster and, where one is linked, a holding statement. Declaring an incident can freeze the brand's scheduled and live sends: each is paused and its queued deliveries go back to draft. Approvals keep their usual reviewers and deadlines.",
+          simple: "One place to declare a crisis, see who is in the war room and stop the brand's sends.",
         },
         {
           label: "Append-only audit",
@@ -2027,7 +2028,7 @@ const governance: PageHelp = {
         },
         {
           label: "Speed with accountability",
-          value: "The crisis variant proves the two are compatible: approvals compress from days to minutes while every relaxed safeguard is recorded, so post-incident review can replay exactly what was decided, by whom, and under which rules.",
+          value: "Declaring an incident takes one form and can freeze the brand's in-flight sends in the same step. The declaration and each frozen send are written to the audit trail, so a post-incident review can read what was done and when.",
         },
       ],
     },
@@ -2047,9 +2048,9 @@ const governance: PageHelp = {
           tip: "A rising override rate on one policy means the rule, the threshold, or the training is wrong — investigate before tightening.",
         },
         {
-          label: "Crisis approval performance",
-          value: "During incidents: gate resolution time against the minutes-level time-box, quorum outcomes, and expiry escalations to the crisis lead.",
-          simple: "Whether crisis decisions actually happened at crisis speed.",
+          label: "Active incidents",
+          value: "Incidents whose status is Active, shown with the number on record and the number being monitored.",
+          simple: "How many crises are open right now.",
         },
         {
           label: "Audit coverage",
@@ -2063,7 +2064,7 @@ const governance: PageHelp = {
       icon: MousePointerClick, tone: TONES.violet,
       items: [
         { label: "Review policies", value: "Browse the policy library by kind, scope, and enforcement level, with version history." },
-        { label: "Monitor incidents", value: "Track active crisis incidents, their accelerated approvals, and affected brands and regions." },
+        { label: "Monitor incidents", value: "Track active crisis incidents, their frozen sends, and affected brands and regions." },
         { label: "Explore the audit trail", value: "Search the append-only ledger by actor, action, entity, and time." },
         { label: "Review overrides", value: "Read policy-override records with their reasons, by policy and actor." },
       ],
@@ -2073,14 +2074,14 @@ const governance: PageHelp = {
     {
       id: "overview", navLabel: "Overview", navIcon: Scale,
       phaseLabel: "Phase 1: Overview", phaseTitle: "Understand the control plane",
-      phaseDescription: "Governance is three cooperating mechanisms: policies evaluated automatically at workflow gates, an approval engine whose behavior is fixed while its placement is configurable, and an append-only audit ledger recording every consequential act. The crisis center sits on the same machinery — it changes the speed of the gates, never their record-keeping.",
+      phaseDescription: "Governance is three cooperating mechanisms: policies evaluated automatically at workflow gates, an approval engine whose behavior is fixed while its placement is configurable, and an append-only audit ledger recording every consequential act. The crisis center sits on the same machinery — it freezes sends and gathers the war room, and leaves the gates as they are.",
       intro: { icon: Sparkles, text: "The system never asks for trust — it produces evidence. Every rule fired, every override, every crisis decision is in the ledger." },
       cards: [
         { icon: Scale, title: "Map the three planes", description: "Know which mechanism owns which question: policies own 'is this allowed', approvals own 'who signed off', audit owns 'what exactly happened'.", checklist: [
           "Policy library scanned by kind and scope",
           "Approval gate placement understood per workflow",
           "Audit explorer opened and sample queries run",
-          "Crisis variant configuration located",
+          "Crisis center and its incidents located",
         ]},
       ],
     },
@@ -2105,19 +2106,19 @@ const governance: PageHelp = {
     },
     {
       id: "crisis", navLabel: "Run crisis mode", navIcon: Siren,
-      phaseLabel: "Phase 3: Run crisis mode", phaseTitle: "Decide in minutes, on the record",
-      phaseDescription: "An active crisis incident switches entities under it to the crisis variant. Approvals fan out to all reviewers in parallel and resolve on quorum — by default the crisis lead plus any one other. Each gate is hard time-boxed in minutes; expiry auto-escalates to the crisis lead, who holds standing delegation to decide alone. The parent lifecycle compresses, seeded from pre-approved holding statements, so the crisis approval is the only mandatory gate.",
+      phaseLabel: "Phase 3: Run crisis mode", phaseTitle: "Declare, freeze sends and follow the incident",
+      phaseDescription: "Declaring an incident opens it as Active and Restricted, with the declarer in the war room. With the freeze option on, the brand's scheduled and live communications are paused and their queued deliveries go back to draft. The incident then shows its response stage, its timeline, the war room roster, the frozen sends and, where one is linked, the holding statement. Approvals keep their usual reviewers and deadlines.",
       cards: [
-        { icon: Siren, title: "Activate the variant", description: "Declare the incident with severity and affected brands and regions; entities created under it resolve to the crisis workflow automatically. Speed comes from the variant — not from working around the system.", checklist: [
+        { icon: Siren, title: "Declare the incident", description: "Declare the incident with a title, severity, brand, region and summary. Keep the freeze option on to pause the brand's scheduled and live sends in the same step.", checklist: [
           "Incident declared with scope and severity",
           "Response team stakeholders activated",
           "Pre-approved holding statements pulled, not drafted",
           "Conflicting scheduled sends frozen for affected scope",
         ]},
-        { icon: Clock, title: "Respect the time-box", description: "Reviewers engage in parallel against a minutes-level SLA. If the box expires, escalation to the crisis lead is automatic and recorded — the design guarantees a decision, never a silent approval.", checklist: [
-          "Quorum configuration confirmed before need",
-          "Crisis lead delegation standing and named",
-          "Expiry escalations monitored in real time",
+        { icon: Clock, title: "Follow the incident", description: "Select an incident to read its response stage, timeline, war room roster and frozen sends. Approvals raised during an incident keep their usual reviewers and deadlines, so watch the overdue approvals tile.", checklist: [
+          "War room roster checked",
+          "Frozen sends reviewed",
+          "Overdue approvals watched",
           "Every decision landing with its audit record",
         ]},
       ],
@@ -2125,18 +2126,18 @@ const governance: PageHelp = {
     {
       id: "audit", navLabel: "Audit & review", navIcon: History,
       phaseLabel: "Phase 4: Audit & review", phaseTitle: "Read the ledger and close the loop",
-      phaseDescription: "The audit trail is append-only: actor, action, before-and-after diff, and context for every transition, decision, delegation, override, and hold — retained per policy, frozen under legal hold, never editable. Post-incident review replays crisis decisions against the definition version and variant in force at the time, turning each incident into calibration for the next.",
+      phaseDescription: "The audit trail is append-only: actor, action, before-and-after diff, and context for every transition, decision, delegation, override, and hold — retained per policy, frozen under legal hold, never editable. Post-incident review reads the incident's timeline and its frozen sends from the trail, turning each incident into preparation for the next.",
       cards: [
-        { icon: History, title: "Interrogate the trail", description: "Use the explorer to answer governance questions with records: who approved which version, what changed in a transition, which safeguards were relaxed during the incident and by whom.", checklist: [
+        { icon: History, title: "Interrogate the trail", description: "Use the explorer to answer governance questions with records: who approved which version, what changed in a transition, which sends were frozen during the incident.", checklist: [
           "Decisions traced to versions, not just records",
           "Override and escalation records reviewed",
           "Legal holds verified as freezing retention",
           "Gaps between transitions and records investigated",
         ]},
-        { icon: FileSearch, title: "Run the post-incident review", description: "After a crisis, replay the timeline from the ledger: every accelerated approval, quorum decision, and expiry escalation. Feed the findings into the variant's configuration — quorum, time-box, delegation — before the next incident.", checklist: [
+        { icon: FileSearch, title: "Run the post-incident review", description: "After a crisis, read the timeline from the ledger: the declaration, each frozen send and every later change. Feed the findings into the holding statements and the war room roster before the next incident.", checklist: [
           "Timeline reconstructed from audit records",
-          "Crisis-variant decisions replayed against their rules",
-          "Time-box and quorum settings recalibrated",
+          "Frozen sends checked against the incident's brands",
+          "War room roster reviewed for the next incident",
           "Holding-statement library refreshed from lessons",
         ]},
       ],
@@ -2597,6 +2598,21 @@ const agencies: PageHelp = {
           value: "Agency users see only the briefs, campaigns, and assets explicitly assigned to their agency — an allowlist, not scope inheritance — with internal-only fields stripped.",
           simple: "Partners see exactly what they are assigned, and nothing else.",
         },
+        {
+          label: "Contract reference",
+          value: "The signed agreement behind an agency, held with its per-brand scope, fee terms and owner. An agency with no contract reference cannot take new campaign tasks.",
+          simple: "No contract on file, no new work.",
+        },
+        {
+          label: "Quarterly scorecard",
+          value: "Weighted scores for delivery, quality, cost and outcome. A score below the exit threshold puts one review task on the agency manager's list, and an exit or renewal inside 90 days raises one reminder.",
+          simple: "A low score or a close date lands on the manager's list once.",
+        },
+        {
+          label: "Outcome-linked fee",
+          value: "A fee tied to a scorecard measure. It stays held until a measured figure exists and the agency manager confirms it; agency-reported results never confirm a fee, and a release is simulated.",
+          simple: "Paid only once the outcome is proven.",
+        },
       ],
     },
     {
@@ -2714,18 +2730,18 @@ const boardPack: PageHelp = {
         },
         {
           label: "Narrative summary",
-          value: "The opening paragraph combines an AI-generated portfolio summary with derived clauses — live campaigns, mean KPI attainment, budget utilization, reach, and the risk watch — every number computed, none typed.",
+          value: "The opening paragraph is an automatic summary built from the live records by fixed rules: campaigns in scope counted by status with the last update date, then live campaigns, mean KPI attainment, budget utilization, reach, and the risk watch, whose crisis and overdue-approval counts are organization-wide — every number computed, none typed.",
           simple: "A written summary whose every figure comes from the data below it.",
         },
         {
           label: "RAG status",
-          value: "Campaign health as On track, At risk, or Off track, derived from KPI attainment — the same signal the command center uses, printed for leadership.",
+          value: "Campaign health as On track, At risk, or Off track, raised by three rules: budget burn ahead of schedule (At risk over 5 points, Off track over 20), KPI attainment behind schedule once a campaign is a quarter through its dates (At risk over 15 points, Off track over 35), and any blocked activity (Off track on a live campaign, At risk otherwise). The worst rule sets the status — the same signal the command center uses, printed for leadership.",
           simple: "Green, amber, red per campaign — computed, not negotiated.",
         },
         {
-          label: "Leadership gate & masking",
-          value: "The page opens only for leadership roles, and Restricted crisis incidents render masked for anyone outside the restricted-read set — the report respects classification even on paper.",
-          simple: "Only leadership sees this page, and restricted items stay hidden even here.",
+          label: "Leadership gate",
+          value: "The page opens only for the CMO, Executives, the Corporate Comms Manager, and Platform Admins. All four may read Restricted crisis incidents, so the pack shows and prints those incidents in full.",
+          simple: "Only leadership sees this page, and leadership sees every incident on it.",
         },
       ],
     },
@@ -2736,7 +2752,7 @@ const boardPack: PageHelp = {
         {
           label: "Reporting without assembly",
           value: "The monthly scramble of screenshots and reconciled spreadsheets is replaced by one page that is always current — because it reads the graph, not a copy of it.",
-          tip: "Set the topbar scope before printing — the whole report recomputes to the slice you choose.",
+          tip: "Set the topbar scope before printing — the report recomputes to the slice you choose. Active crises and overdue approvals are always counted organization-wide.",
         },
         {
           label: "Evidence leadership can trust",
@@ -2750,7 +2766,7 @@ const boardPack: PageHelp = {
       items: [
         {
           label: "Total reach & conversions",
-          value: "Portfolio-level metric result rollups for the active scope — the outcome headline.",
+          value: "Portfolio-level metric result rollups for the active scope — the outcome headline. Total reach is the impressions recorded in scope over the weeks shown, the same figure as the Command center tile.",
           simple: "What everything in scope delivered.",
         },
         {
@@ -2766,7 +2782,7 @@ const boardPack: PageHelp = {
         },
         {
           label: "Risk watch",
-          value: "At-risk campaigns, active crisis incidents by severity, and pending approvals past SLA — the section leadership reads first.",
+          value: "At-risk campaigns in scope, plus active crisis incidents by severity and pending approvals past SLA across the whole organization — the section leadership reads first.",
           simple: "What could go wrong, ranked.",
         },
       ],
@@ -2775,7 +2791,7 @@ const boardPack: PageHelp = {
       id: "actions", title: "User actions allowed", subtitle: "What you can do on this page",
       icon: MousePointerClick, tone: TONES.violet,
       items: [
-        { label: "Scope the report", value: "Change brand, business unit, or region in the topbar to recompute every section." },
+        { label: "Scope the report", value: "Change brand, business unit, or region in the topbar to recompute the report for that slice. Active crisis incidents and pending approvals past SLA stay organization-wide." },
         { label: "Print or save as PDF", value: "One click produces a clean paginated document — app chrome hidden, sections kept whole." },
         { label: "Read the sections", value: "Walk executive summary, portfolio, performance, budget, and risk & governance in order." },
       ],
@@ -2785,7 +2801,7 @@ const boardPack: PageHelp = {
     {
       id: "overview", navLabel: "Overview", navIcon: FileSearch,
       phaseLabel: "Phase 1: Overview", phaseTitle: "Understand what the pack asserts",
-      phaseDescription: "The board pack is five numbered sections computed live for the active scope: an executive summary with the narrative and headline tiles, the portfolio by status and brand, KPI attainment per campaign, budget by business unit, and the risk watch. It is a read-only projection — fixing a number means fixing the record it derives from.",
+      phaseDescription: "The board pack is five numbered sections computed live for the active scope: an executive summary with the narrative and headline tiles, the portfolio by status and brand, KPI attainment per campaign, budget by business unit, and the risk watch, where active crises and overdue approvals are counted organization-wide. It is a read-only projection — fixing a number means fixing the record it derives from.",
       intro: { icon: Sparkles, text: "This page is the exam, not the homework. If a figure surprises you here, the investigation happens in the owning module — and the pack updates itself." },
       cards: [
         { icon: FileSearch, title: "Walk the sections", description: "Read the pack top to bottom the way leadership will: narrative first, then the tables that substantiate it, ending on risk.", checklist: [
@@ -2804,7 +2820,7 @@ const boardPack: PageHelp = {
           "Every red or amber campaign explained with a driver",
           "Budget outliers decomposed to their activities",
           "Overdue approvals chased or owned in the narrative",
-          "Masked restricted rows left masked — that is policy",
+          "Restricted incidents checked before sharing — the pack prints them in full",
         ]},
       ],
     },
@@ -2842,8 +2858,8 @@ const admin: PageHelp = {
       items: [
         {
           label: "Workflow designer",
-          value: "The versioned configuration surface for workflows and their stages — which lifecycle applies to which entity type and scope, where approval gates sit, and who reviews at each one. Placement is configurable; gate behavior is engine-owned.",
-          simple: "Where your organization decides how work flows and where sign-offs happen.",
+          value: "The versioned view of each workflow and its stages. A stage's SLA hours, assignee role and automation can be edited, and an edit is published as a new version. The stages, their order and what a workflow applies to are fixed.",
+          simple: "Where each stage's time limit, reviewer role and automation are set.",
         },
         {
           label: "Org structure",
@@ -2852,7 +2868,7 @@ const admin: PageHelp = {
         },
         {
           label: "Users & roles",
-          value: "The stakeholder directory — one identity per persona with role, business unit, region, and brand scope — and a sign-in-as action that switches the whole app to that person's view.",
+          value: "The stakeholder directory — each person with role, business unit, region, and brand scope — and a sign-in-as action that opens the whole app as that person's role, with the first person listed who holds it.",
           simple: "Who exists in the system and what slice each person sees.",
         },
         {
@@ -2868,7 +2884,7 @@ const admin: PageHelp = {
       items: [
         {
           label: "Configuration as data",
-          value: "Workflows, org shape, and role scopes are records the rest of the system reads — changing them here changes how every module gates, scopes, and routes work.",
+          value: "Workflows, org shape, and role scopes are records the rest of the system reads — this page shows them in one place, and a workflow edit is published as a new version.",
           tip: "Administration is Platform Admin-only; other roles see a switch-identity prompt instead of the tabs.",
         },
         {
@@ -2903,9 +2919,9 @@ const admin: PageHelp = {
       id: "actions", title: "User actions allowed", subtitle: "What you can do on this page",
       icon: MousePointerClick, tone: TONES.violet,
       items: [
-        { label: "Design workflows", value: "Configure versioned workflows and stages — lifecycles, gate placement, and reviewers per entity type." },
+        { label: "Design workflows", value: "Edit a stage's SLA hours, assignee role and automation, and publish the change as a new version." },
         { label: "Browse the org tree", value: "Read the organization, business units, brands with guardrails, and regions, with derived counts." },
-        { label: "Manage identities", value: "Review the stakeholder directory and switch identity via sign-in-as to verify any persona's view." },
+        { label: "Manage identities", value: "Review the stakeholder directory and use sign-in-as to open the app as a listed person's role." },
         { label: "Audit visibility", value: "Read the role-by-navigation matrix rendered from the live access rules." },
       ],
     },
@@ -2914,8 +2930,8 @@ const admin: PageHelp = {
     {
       id: "overview", navLabel: "Overview", navIcon: Settings,
       phaseLabel: "Phase 1: Overview", phaseTitle: "Understand the backbone",
-      phaseDescription: "Administration holds the three record sets everything else reads: workflow definitions that drive every lifecycle and gate, the org structure that scopes every filter and rollup, and the identity directory that determines what each person sees. Nothing here is cosmetic — every edit propagates.",
-      intro: { icon: Sparkles, text: "This page configures the rules other pages obey. Change deliberately: a workflow edit re-routes every future approval it touches." },
+      phaseDescription: "Administration holds the three record sets everything else reads: workflow definitions that drive every lifecycle and gate, the org structure that scopes every filter and rollup, and the identity directory that determines what each person sees. Of the three, only workflows can be edited here, and an edit is published as a new version.",
+      intro: { icon: Sparkles, text: "This page shows the rules other pages obey. Change deliberately: a workflow edit publishes a new version, and earlier versions stay as they were." },
       cards: [
         { icon: Settings, title: "Know the three tabs", description: "Workflows configure process, org structure describes shape, users & roles govern access. Read each before changing any — they interlock.", checklist: [
           "Signed in as Platform Admin",
@@ -2927,11 +2943,11 @@ const admin: PageHelp = {
     },
     {
       id: "workflows", navLabel: "Configure workflows", navIcon: Workflow,
-      phaseLabel: "Phase 2: Configure workflows", phaseTitle: "Place the gates, version the change",
-      phaseDescription: "The designer edits workflows as versioned definitions: stages, entry criteria, approval gates, and reviewer roles per entity type and scope. In-flight work pins the version it started on — edits apply to new entities, which is what makes workflow change safe to do in daylight.",
+      phaseLabel: "Phase 2: Configure workflows", phaseTitle: "Tune the stages, version the change",
+      phaseDescription: "The designer edits workflows as versioned definitions: each stage's SLA hours, assignee role and automation. The stages, their order and what a workflow applies to are fixed. Publishing adds a new version and leaves earlier ones unchanged — work keeps the workflow it was given, and a new campaign starts on the one shipped with the demo data.",
       cards: [
-        { icon: Workflow, title: "Edit with intent", description: "Every gate you add is future latency for a reason; every gate you remove is a control you chose to drop. Name the reason either way.", checklist: [
-          "Gate placement justified by a real risk",
+        { icon: Workflow, title: "Edit with intent", description: "Every hour you add to an SLA is someone's wait; every automation you remove is a check you chose to drop. Name the reason either way.", checklist: [
+          "Automation kept where a stage needs its check",
           "Reviewer roles matched to actual reviewers",
           "SLA hours realistic for the stage",
           "New version published, not an in-place mutation",
@@ -2941,14 +2957,14 @@ const admin: PageHelp = {
     {
       id: "org", navLabel: "Steward the org", navIcon: Building2,
       phaseLabel: "Phase 3: Steward the org & identities", phaseTitle: "Keep shape and access honest",
-      phaseDescription: "The org tree and directory are the scoping ground truth: brand guardrails bind policies, stakeholder scopes drive what every persona sees, and the visibility matrix shows the net effect. Verification is cheap — sign in as any persona and look.",
+      phaseDescription: "The org tree and directory are the scoping ground truth: brand guardrails bind policies, stakeholder scopes drive what every persona sees, and the visibility matrix shows the net effect. Verification is cheap — sign in as a listed person's role and look.",
       cards: [
         { icon: Building2, title: "Read the derived tree", description: "The counts on the tree are live: business units without campaigns and brands without content are structure the organization pays for but does not use.", checklist: [
           "Idle business units and brands questioned",
           "Brand guardrail policies reviewed per brand",
           "Regions list matched to operating reality",
         ]},
-        { icon: Users, title: "Verify access by walking it", description: "Use sign-in-as to see the app exactly as a persona sees it — the fastest audit of role scoping there is.", checklist: [
+        { icon: Users, title: "Verify access by walking it", description: "Use sign-in-as to see the app as a role sees it, with the first person listed who holds that role — the fastest audit of role scoping there is.", checklist: [
           "Each persona's view spot-checked after changes",
           "Matrix cross-checked against expectations",
           "Agency User view verified for allowlist scoping",
@@ -2956,7 +2972,7 @@ const admin: PageHelp = {
       ],
       bestPractices: { title: "Best practices", items: [
         "Version workflow changes; never mutate a definition under in-flight work.",
-        "Add gates for named risks, not for comfort — every gate is someone's wait.",
+        "Lengthen an SLA for a named reason, not for comfort — every hour is someone's wait.",
         "Audit the visibility matrix on cadence; access drifts quietly.",
         "Test role changes by signing in as the affected persona, not by reading the config.",
       ]},
@@ -3040,7 +3056,7 @@ const graph: PageHelp = {
         { label: "Pick any record", value: "Choose an entity type and search for a record across every collection in the graph." },
         { label: "Read both directions", value: "Review what the record references and what references it, grouped by entity type." },
         { label: "Preview impact", value: "Simulate asset expiry, campaign cancellation, or audience redefinition as traversal chains." },
-        { label: "Follow the links", value: "Jump from any linked record to its owning workspace." },
+        { label: "Follow the links", value: "A linked record opens its owning page where one exists and your role can open it: 17 of the 43 record types, mostly the list page rather than the record itself. The others show as plain text." },
       ],
     },
   ],
@@ -3064,7 +3080,7 @@ const graph: PageHelp = {
       phaseLabel: "Phase 2: Trace lineage", phaseTitle: "Answer why and who-uses-this",
       phaseDescription: "Lineage questions run in both directions: upstream through references (which brief, which strategy, which idea explains this record) and downstream through dependents (which communications, approvals, and results hang off it). A record with missing upstream links is unexplained work; one with no dependents may be abandoned.",
       cards: [
-        { icon: Network, title: "Walk the chain", description: "Follow links hop by hop — the explorer keeps every hop clickable, and workspace routes are one click away when you need the full record.", checklist: [
+        { icon: Network, title: "Walk the chain", description: "To go a hop further, choose the linked record in the type and record pickers — clicking a link never changes the selected record. A link leaves the explorer for the record's owning page, usually its list; a record with no page is plain text.", checklist: [
           "Upstream lineage traced to a strategy or idea",
           "Downstream dependents scanned for surprises",
           "Orphaned records flagged to their owners",
@@ -3124,8 +3140,8 @@ const lifecycle: PageHelp = {
           simple: "What the step must hand over, and who has to say yes before it moves on.",
         },
         {
-          label: "Governance spine",
-          value: "Workflow, approval gates, audit trail, role-based access, and the policy engine run beneath all eight stages rather than as a ninth one — which is why they sit above the stepper as a banner.",
+          label: "How work is controlled",
+          value: "Approvals, brand rules, the audit trail and role access apply to every stage rather than being a ninth one — which is why they sit above the stepper as a banner. \"My records\" narrows the page to the records you own or must act on.",
           simple: "The controls that apply to every stage, not just one of them.",
         },
       ],
@@ -3392,6 +3408,7 @@ export const pageHelpRegistry: PageHelp[] = [
   governance,
   admin,
   graph,
+  ...enterpriseHelp,
 ];
 
 export function getHelpForPath(pathname: string): PageHelp | undefined {

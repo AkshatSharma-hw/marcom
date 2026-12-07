@@ -10,9 +10,10 @@
     "lint": "eslint .",
     "typecheck": "tsc -b --force",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run --exclude 'src/test/access-sweep-*.test.tsx' && npm run test:sweep",
+    "test:sweep": "vitest run src/test/access-sweep --maxWorkers=1",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "E2E_PORT=8092 playwright test"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

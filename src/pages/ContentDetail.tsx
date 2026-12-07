@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { COMPANY_PACKS, activeDemoPackId } from "@/lib/demoPack";
+import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -15,7 +16,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";
 import type {
   AgentRun,
@@ -24,23 +25,45 @@ import type {
   Content,
   ContentProvenance,
   ContentVersion,
+  Notification,
   ProvenanceSource,
-  ReviewScores,
+  ReviewFinding,
 } from "@/data/types";
 import { originOf, versionOrigin } from "@/data/selectors/originSelectors";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
-import { useCollection } from "@/store/DataStore";
 import { aiService, asyncAIService, contentParagraphs } from "@/services/ai";
 import type { ContentVariant, CreativeBrief, ReviewInput } from "@/services/ai";
-import { useRole } from "@/lib/rbac";
+import { canSeeNav, useRole } from "@/lib/rbac";
+import {
+  CONTENT_EDIT_REFUSAL,
+  canEditContent as roleEditsContent,
+  versionSaveBlock,
+  versionSavedNotice,
+} from "@/lib/contentVersionSave";
+import {
+  acceptProposal,
+  aiDraftBlock,
+  currentVersionOf,
+  isProposed,
+  proposalBy,
+  proposalDecisionBlock,
+  proposalRejectedNotice,
+  rejectProposal,
+  versionAddedNotice,
+} from "@/lib/contentProposal";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
+import { useCollection } from "@/store/DataStore";
+import { canSubmit } from "@/data/enterprise/approvalGov";
 import { useScope } from "@/lib/scope";
 import { agencyScopeForRole } from "@/lib/agencyScope";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, plural } from "@/lib/format";
 import { lifecycleStageFor } from "@/lib/lifecycle";
+import { reviewPoliciesFor } from "@/lib/policySet";
+import { agencySubmitState, agencySubmittedNotices, agencyVersionCampaignNotice } from "@/lib/contentSubmit";
+import { MACHINE_TRANSCREATION_LABEL, localizationTargets, targetLocaleName } from "@/lib/contentLocalization";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_LOCALE,
-  TARGET_LOCALES,
   formatDateWithCalendarHint,
   isRtl,
   localeMeta,
@@ -58,11 +81,15 @@ import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
 import { AgentActivityRail } from "@/components/marcomm/AgentActivityRail";
+import { ContentPreviewCard } from "@/components/content/ContentPreviewCard";
+import { contentTypeShort } from "@/components/content/contentFormats";
+import { SectionHeading } from "@/components/platform/SectionHeading";
 import { BRAND_GUARDRAIL_RULE_SET } from "@/components/marcomm/AgentTrace";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -81,9 +108,33 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
+import { outsideScopeSentence, useOutsideScope } from "@/data/useOutsideScope";
+import { CLAIM_HOLDS_COLLECTION, HOLD_HINT, activeContentHold, holdLabel, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 
 /* Target locales (now including ar-SA) and the source locale both come from
    src/lib/i18n.ts, so the dialog and the locale grouping can never drift. */
+
+/**
+ * CONT-001. A disabled button takes no pointer events, so the reason it is disabled sits
+ * on a wrapper the pointer does reach. With no reason the button renders as it was.
+ */
+function WhyDisabled({
+  reason,
+  className,
+  children,
+}: {
+  reason?: string | null;
+  className?: string;
+  children: ReactNode;
+}) {
+  if (!reason) return <>{children}</>;
+  return (
+    <span title={reason} className={cn("inline-flex", className)}>
+      {children}
+    </span>
+  );
+}
 
 /** Next draft-fork version number: V1 → V1.1, V1.1 → V1.2, V2 → V2.1. */
 function nextDraftVersion(versions: ContentVersion[]): string {
@@ -110,13 +161,14 @@ function nextDraftVersion(versions: ContentVersion[]): string {
  * Locales whose script Poppins cannot render — Arabic and CJK — get a
  * placeholder written in that script, so the resulting version genuinely
  * exercises direction and font handling instead of showing right-aligned or
- * tofu-rendered English. Latin-script targets keep the tagged English draft,
- * which is honest about being untranslated.
+ * tofu-rendered English. CONT-007: other targets carry the current approved
+ * copy as it stands, with no prefix; the provenance label says it is a machine
+ * transcreation that needs local review.
  */
 function localizedPlaceholder(
   locale: string,
   sourceTitle: string,
-  draftBody: string,
+  sourceBody: string,
 ): string {
   switch (localeScript(locale)) {
     case "arabic":
@@ -124,7 +176,7 @@ function localizedPlaceholder(
     case "cjk":
       return `${locale} への翻訳ドラフト（シミュレーション）— 他のバージョンと同様に、標準の承認フローを通ります。原文：「${sourceTitle}」。`;
     default:
-      return `[Simulated transcreation to ${locale}] ${draftBody}`;
+      return sourceBody;
   }
 }
 
@@ -156,16 +208,18 @@ type QualityRunState =
       blocks: number;
       warns: number;
       checks: number;
-      scores: ReviewScores;
+      /* CONT-009: the checks that ran, each with its result. */
+      findings: ReviewFinding[];
+      versionNumber: string;
     }
   | { phase: "error"; runId: string; message: string };
 
 /** How each provenance source reads in the version history. */
 const PROVENANCE_LABEL: Record<ProvenanceSource, string> = {
-  "ai-draft": "AI draft",
+  "ai-draft": "AI assistant draft",
   variant: "AI variant",
   refinement: "AI refinement",
-  localization: "AI localization",
+  localization: MACHINE_TRANSCREATION_LABEL,
   manual: "Authored",
 };
 
@@ -221,6 +275,30 @@ function briefToText(title: string, brief: CreativeBrief): string {
     "Mandatories",
     ...brief.mandatories.map((m) => `- ${m}`),
   ].join("\n");
+}
+
+/** CONT-009: "readability-mechanics" reads "Readability mechanics". */
+function checkName(ruleId: string): string {
+  const words = ruleId.replace(/-/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const CHECK_RESULT: Record<ReviewFinding["severity"], string> = { pass: "Passed", warn: "Warning", block: "Blocks" };
+
+/** CONT-009: every check that ran, named, with its result and what it found. */
+function ReviewCheckList({ findings }: { findings: readonly ReviewFinding[] }) {
+  return (
+    <ul className="mt-1.5 space-y-0.5" data-testid="quality-review-checks">
+      {findings.map((f, i) => (
+        <li key={`${f.ruleId}-${i}`} className="text-muted-foreground">
+          <span className="font-medium text-foreground">{checkName(f.ruleId)}</span> ·{" "}
+          <span className={f.severity === "block" ? "text-destructive" : undefined}>{CHECK_RESULT[f.severity]}</span>
+          {" · "}
+          {f.message}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -287,14 +365,16 @@ function QualityRunLine({
               ? "Findings for a reviewer"
               : "All checks passed"}
         </StatusBadge>
+        <span className="font-medium" data-testid="quality-review-title">
+          Quality review of {state.versionNumber}
+        </span>
         <span className="tabular-nums text-muted-foreground">
           {state.blocks} block · {state.warns} warn · {state.checks} checks
         </span>
       </div>
-      <p className="mt-1 tabular-nums text-muted-foreground">
-        Tone {state.scores.toneScore} · readability {state.scores.readabilityScore} ·
-        compliance {state.scores.complianceScore} out of 100. Recorded as{" "}
-        {state.reviewId} by run {state.runId}.
+      <ReviewCheckList findings={state.findings} />
+      <p className="mt-1 text-[11px] tabular-nums text-muted-foreground/80">
+        Review {state.reviewId} · run {state.runId}
       </p>
     </div>
   );
@@ -308,7 +388,7 @@ function QualityRunLine({
  * older version survived a reload in the store with nothing on the page reading
  * it. This is that record, on the row it actually ran against.
  */
-function PersistedReviewLine({ review }: { review: AIReview }) {
+function PersistedReviewLine({ review, versionNumber }: { review: AIReview; versionNumber: string }) {
   const blocks = review.findings.filter((f) => f.severity === "block").length;
   const warns = review.findings.filter((f) => f.severity === "warn").length;
   return (
@@ -329,14 +409,14 @@ function PersistedReviewLine({ review }: { review: AIReview }) {
               ? "Findings for a reviewer"
               : "All checks passed"}
         </StatusBadge>
+        <span className="font-medium">Quality review of {versionNumber}</span>
         <span className="tabular-nums text-muted-foreground">
           {blocks} block · {warns} warn · {review.findings.length} checks
         </span>
       </div>
-      <p className="mt-1 tabular-nums text-muted-foreground">
-        Tone {review.scores.toneScore} · readability {review.scores.readabilityScore} ·
-        compliance {review.scores.complianceScore} out of 100. Recorded as {review.id} on{" "}
-        {fmtDate(review.ranAt)}.
+      <ReviewCheckList findings={review.findings} />
+      <p className="mt-1 text-[11px] tabular-nums text-muted-foreground/80">
+        Review {review.id} · {fmtDate(review.ranAt)}
       </p>
     </div>
   );
@@ -349,16 +429,19 @@ export default function ContentDetail() {
   // "contentVersions" id, so created drafts appear in db.contentVersions.
   const db = useLiveDB();
   const content = db.contents.find((c) => c.id === id);
-  const versionsCol = useCollection<ContentVersion>(
+  const versionsCol = useHeldCollection<ContentVersion>(
     "contentVersions",
     getSeedDB().contentVersions,
   );
-  const contentsCol = useCollection<Content>("contents", getSeedDB().contents);
-  const reviewsCol = useCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  const contentsCol = useHeldCollection<Content>("contents", getSeedDB().contents);
+  const reviewsCol = useHeldCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
   // The agent execution ledger — row-level reviews are recorded here, and the
   // activity rail reads the same collection back.
-  const runsCol = useCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
-  const { role } = useRole();
+  const runsCol = useHeldCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
+  const { role, userId, currentUser } = useRole();
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  const claimHolds = useCollection<ClaimHold>(CLAIM_HOLDS_COLLECTION, []);
+  const canRaiseApproval = canSubmit(role) && canSeeNav(role, "approvalgov");
   // The top bar's language scope. Locale lives on the versions, so it narrows
   // the version history rather than hiding the record itself — a content item
   // is one record whatever languages it is written in.
@@ -366,6 +449,12 @@ export default function ContentDetail() {
   // Agency users only see content on their agency's assigned campaigns
   // (blueprint hard scoping) — an out-of-scope id reads as not found.
   const agencyScope = agencyScopeForRole(db, role);
+  /* XC-003: an item outside the reader's brands and regions is not "missing". */
+  const outside = useOutsideScope("contents", id);
+  /* FR-X4.01. The on-ground roles read content. The matrix and these buttons agree. */
+  const canEditContent = roleEditsContent(role);
+  /* CONT-001. A disabled edit control says why on hover. */
+  const editRefusal = canEditContent ? undefined : CONTENT_EDIT_REFUSAL;
   const [localizeOpen, setLocalizeOpen] = useState(false);
   const [targetLocale, setTargetLocale] = useState<string>("");
   const [targetRegionId, setTargetRegionId] = useState<string>("");
@@ -383,6 +472,8 @@ export default function ContentDetail() {
   const [brief, setBrief] = useState<CreativeBrief | null>(null);
   // Row-level quality reviews, keyed by version id.
   const [qualityRuns, setQualityRuns] = useState<Record<string, QualityRunState>>({});
+  /* CONT-002. The proposal being rejected, while its reason dialog is open. */
+  const [rejecting, setRejecting] = useState<ContentVersion | null>(null);
 
   /* These three dialogs stay mounted, so closing one without submitting used to
      leave its form filled: reopening Refine showed the previous feedback text
@@ -416,9 +507,11 @@ export default function ContentDetail() {
       <div className="p-6">
         <EmptyState
           icon={FileText}
-          title="Content not found"
+          title={outside && !agencyScope ? "Content not available" : "Content not found"}
           hint={
-            agencyScope
+            outside && !agencyScope
+              ? outsideScopeSentence("content item", outside)
+              : agencyScope
               ? `No content item with id '${id ?? ""}' is visible to ${agencyScope.agencyName ?? "your agency"} — agency access is limited to content on assigned campaigns, so an unassigned item reads as missing.`
               : `No content item with id '${id ?? ""}' exists. It may have been discarded, or the link may be stale.`
           }
@@ -448,15 +541,16 @@ export default function ContentDetail() {
      the chip appears once a generated version is saved. */
   const contentOrigin = originOf(db, "Content", content.id);
   const contentBlocker = blockerFor(db, "Content", content.id, content.status);
+  const claimHold = activeContentHold(claimHolds.records, content);
 
   const versions = db.contentVersions
     .filter((v) => v.contentId === content.id)
     .slice()
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt, DEFAULT_LOCALE));
 
-  /** The version the check runs against — current pointer, else latest. */
-  const currentVersion =
-    versions.find((v) => v.id === content.currentVersionId) ?? versions[0];
+  /** The version the check runs against — current pointer, else the latest that is not
+   *  an open or rejected AI proposal (CONT-002: a proposal is never current by default). */
+  const currentVersion = currentVersionOf(content, versions);
 
   /* The version history honours the top bar's language scope. Only the list
      is narrowed: numbering, the current-version pointer, provenance lookups
@@ -476,6 +570,93 @@ export default function ContentDetail() {
     id: v.id,
     label: v.versionNumber,
   }));
+
+  /* CONT-001. Null when this person may save a version on this item now. */
+  const saveBlock = versionSaveBlock(role, content);
+  /* CONT-002. Null when this person may run the AI draft actions on this item. An agency
+     user only reaches this line for an item on its assigned campaigns. */
+  const aiBlock = aiDraftBlock(
+    role,
+    userId,
+    content,
+    campaign?.ownerStakeholderId,
+    Boolean(agencyScope),
+  );
+  const actor = { id: userId, name: currentUser.name };
+
+  /** CONT-002. Tell the owner when someone else adds a version to their item. */
+  const noticeVersionAdded = (versionNumber: string) => {
+    const notice = versionAddedNotice(content, versionNumber, actor);
+    /* CONT-004: an agency version also reaches the campaign owner. */
+    const campaignNotice = agencyScope
+      ? agencyVersionCampaignNotice({ content, versionNumber, actor, campaignOwnerId: campaign?.ownerStakeholderId })
+      : null;
+    for (const n of [notice, campaignNotice]) {
+      if (n && !notifications.records.some((r) => r.id === n.id)) notifications.createIn(n);
+    }
+  };
+
+  /* CONT-004: the agency hands an assigned draft back for review. */
+  const agencySubmit = agencySubmitState(role, content, Boolean(agencyScope));
+  const handleAgencySubmit = () => {
+    if (agencySubmit.block) {
+      toast.error("Not submitted", { description: agencySubmit.block });
+      return;
+    }
+    const submitted = versions[0] ?? currentVersion;
+    if (!submitted) return;
+    const now = DEMO_NOW_ISO;
+    contentsCol.updateIn(content.id, { status: "In Review", updatedAt: now });
+    const agencyId = db.stakeholders.find((s) => s.id === userId)?.agencyId;
+    const agencyName = db.agencies.find((a) => a.id === agencyId)?.name ?? currentUser.name;
+    for (const n of agencySubmittedNotices({
+      content,
+      versionNumber: submitted.versionNumber,
+      agencyName,
+      actorId: userId,
+      campaignOwnerId: campaign?.ownerStakeholderId,
+    })) {
+      if (!notifications.records.some((r) => r.id === n.id)) notifications.createIn(n);
+    }
+    toast.success(`${submitted.versionNumber} submitted for review`, {
+      description: "The content owner and the campaign owner have been told.",
+    });
+  };
+
+  /** CONT-002. A person accepts a proposal: it becomes current in its own language. */
+  const handleAcceptProposal = (version: ContentVersion) => {
+    const blocked = proposalDecisionBlock(role, content, version);
+    if (blocked) {
+      toast.error(`${version.versionNumber} not accepted`, { description: blocked });
+      return;
+    }
+    const decision = acceptProposal(version, currentVersion, userId);
+    versionsCol.updateIn(version.id, decision.version);
+    contentsCol.updateIn(content.id, decision.content);
+    toast.success(`${version.versionNumber} accepted`, {
+      description: decision.promoted
+        ? `${version.versionNumber} is now the current version. Route it for approval like any other draft.`
+        : `Accepted alongside the current ${currentVersion ? localeName(currentVersion.locale) : "source"} version, which stays current.`,
+    });
+  };
+
+  /** CONT-002. A person rejects a proposal, with a reason; the current version stays. */
+  const handleRejectProposal = (version: ContentVersion, reason: string) => {
+    setRejecting(null);
+    const blocked = proposalDecisionBlock(role, content, version);
+    if (blocked) {
+      toast.error(`${version.versionNumber} not rejected`, { description: blocked });
+      return;
+    }
+    versionsCol.updateIn(version.id, rejectProposal(version, userId, reason));
+    const notice = proposalRejectedNotice(content, version, actor, reason);
+    if (notice && !notifications.records.some((n) => n.id === notice.id)) {
+      notifications.createIn(notice);
+    }
+    toast.success(`${version.versionNumber} rejected`, {
+      description: `${currentVersion?.versionNumber ?? "The current version"} stays current.`,
+    });
+  };
 
   /**
    * Record a newly created version on the content record itself.
@@ -506,12 +687,21 @@ export default function ContentDetail() {
     return promote;
   };
 
+  /** CONT-002. A proposal leaves the current pointer alone; only the record's date moves. */
+  const recordProposal = (now: string): void => {
+    contentsCol.updateIn(content.id, { updatedAt: now });
+  };
+
   const handleGenerateDraft = () => {
+    if (aiBlock) {
+      toast.error("No draft generated", { description: aiBlock });
+      return;
+    }
     const draft = aiService.generateDraft(content, { db });
     const versionNumber = nextDraftVersion(versions);
-    const now = new Date().toISOString();
+    const now = DEMO_NOW_ISO;
     const locale = currentVersion?.locale ?? DEFAULT_LOCALE;
-    const newId = versionsCol.createIn({
+    versionsCol.createIn({
       contentId: content.id,
       versionNumber,
       locale,
@@ -523,13 +713,14 @@ export default function ContentDetail() {
         basis: `Draft of "${content.title}" composed from ${content.briefId ? `brief ${content.briefId}` : "the content record"} for ${brand?.name ?? content.brandId}.`,
         ...(currentVersion ? { derivedFromVersionId: currentVersion.id } : {}),
       },
+      proposal: proposalBy(userId),
       createdAt: now,
       updatedAt: now,
     });
-    recordNewVersion(newId, locale, now);
-    toast.success(`AI draft ${versionNumber} created`, {
-      description:
-        "Added to the version history as the current version — the refine and compliance actions now work on it. Route it for approval like any other draft.",
+    recordProposal(now);
+    noticeVersionAdded(versionNumber);
+    toast.success(`AI draft ${versionNumber} proposed`, {
+      description: `${currentVersion?.versionNumber ?? "Nothing"} stays current until a person clicks Accept as current on ${versionNumber}.`,
     });
   };
 
@@ -541,11 +732,8 @@ export default function ContentDetail() {
     return channel?.channelKind;
   };
 
-  const reviewPolicies = (() => {
-    const ids = new Set<string>(brand?.guardrailPolicyIds ?? []);
-    for (const p of db.policies) if (p.enforcement === "block") ids.add(p.id);
-    return db.policies.filter((p) => ids.has(p.id));
-  })();
+  /* CONT-003: the brand's own policy set; a rule written for other brands does not run. */
+  const reviewPolicies = reviewPoliciesFor(brand, db.policies);
 
   /** Every persisted review of this content item, newest first. */
   const reviewsForContent = db.aiReviews
@@ -568,7 +756,7 @@ export default function ContentDetail() {
 
   const handleRunReview = () => {
     if (!currentVersion || !brand) return;
-    const now = new Date().toISOString();
+    const now = DEMO_NOW_ISO;
     const input = reviewInputFor(currentVersion, now);
     if (!input) return;
     const result = aiService.reviewContent(input, reviewPolicies, { db });
@@ -716,7 +904,8 @@ export default function ContentDetail() {
           blocks,
           warns,
           checks: result.findings.length,
-          scores: result.scores,
+          findings: result.findings,
+          versionNumber: version.versionNumber,
         },
       }));
       toast.success(
@@ -750,6 +939,10 @@ export default function ContentDetail() {
     .sort((a, b) => a.id.localeCompare(b.id, DEFAULT_LOCALE));
 
   const handleGenerateVariants = () => {
+    if (!canEditContent) {
+      toast.error(CONTENT_EDIT_REFUSAL);
+      return;
+    }
     const generated = aiService.generateVariants(content, {
       db,
       personas: pickedPersonas,
@@ -771,8 +964,14 @@ export default function ContentDetail() {
 
   /** A variant becomes a real ContentVersion — same lifecycle as any draft. */
   const handleSaveVariant = (variant: ContentVariant) => {
+    /* CONT-001. Asked again here, so a stale button or a direct call cannot save. */
+    const blocked = versionSaveBlock(role, content);
+    if (blocked) {
+      toast.error(`${variant.label} not saved`, { description: blocked });
+      return;
+    }
     const versionNumber = nextDraftVersion(versions);
-    const now = new Date().toISOString();
+    const now = DEMO_NOW_ISO;
     const locale = currentVersion?.locale ?? DEFAULT_LOCALE;
     const newId = versionsCol.createIn({
       contentId: content.id,
@@ -792,6 +991,10 @@ export default function ContentDetail() {
       updatedAt: now,
     });
     recordNewVersion(newId, locale, now);
+    const notice = versionSavedNotice(content, versionNumber, { id: userId, name: currentUser.name });
+    if (notice && !notifications.records.some((n) => n.id === notice.id)) {
+      notifications.createIn(notice);
+    }
     toast.success(`${versionNumber} saved from the ${variant.label} variant`, {
       description: variant.withinConstraints
         ? "Added to the version history as the current version — route it for approval like any other draft."
@@ -806,11 +1009,15 @@ export default function ContentDetail() {
 
   const handleRefine = () => {
     if (!currentVersion) return;
+    if (aiBlock) {
+      toast.error("Nothing refined", { description: aiBlock });
+      return;
+    }
     const refined = aiService.refineDraft(currentVersion.body, feedback, preserved);
     const versionNumber = nextDraftVersion(versions);
-    const now = new Date().toISOString();
+    const now = DEMO_NOW_ISO;
     const refinedFrom = currentVersion;
-    const newId = versionsCol.createIn({
+    versionsCol.createIn({
       contentId: content.id,
       versionNumber,
       locale: currentVersion.locale,
@@ -825,13 +1032,15 @@ export default function ContentDetail() {
         feedback,
         preservedFragments: refined.preserved,
       },
+      proposal: proposalBy(userId),
       createdAt: now,
       updatedAt: now,
     });
-    recordNewVersion(newId, refinedFrom.locale, now);
+    recordProposal(now);
+    noticeVersionAdded(versionNumber);
     changeRefineOpen(false);
-    toast.success(`${versionNumber} created from ${refinedFrom.versionNumber}`, {
-      description: `${refined.changes.join(" ")} ${refined.preserved.length} approved fragment${refined.preserved.length === 1 ? "" : "s"} carried through verbatim. ${versionNumber} is now the current version.`,
+    toast.success(`${versionNumber} proposed from ${refinedFrom.versionNumber}`, {
+      description: `${refined.changes.join(" ")} ${refined.preserved.length} approved fragment${refined.preserved.length === 1 ? "" : "s"} carried through verbatim. ${refinedFrom.versionNumber} stays current until a person accepts ${versionNumber}.`,
     });
   };
 
@@ -944,10 +1153,15 @@ export default function ContentDetail() {
 
   const handleRequestLocalization = () => {
     if (!targetLocale || !targetRegionId) return;
-    const draft = aiService.generateDraft(content, { db });
+    if (aiBlock) {
+      toast.error("No localization drafted", { description: aiBlock });
+      return;
+    }
+    /* CONT-007: transcreate the current approved version, never an AI draft. */
+    if (!currentVersion) return;
     const versionNumber = nextDraftVersion(versions);
-    const now = new Date().toISOString();
-    const newId = versionsCol.createIn({
+    const now = DEMO_NOW_ISO;
+    versionsCol.createIn({
       contentId: content.id,
       versionNumber,
       locale: targetLocale,
@@ -957,24 +1171,24 @@ export default function ContentDetail() {
       // wrong face and tell us nothing about whether direction and font
       // handling actually work. French shares the Latin script, so its
       // placeholder only has to prove the locale plumbing, not the typography.
-      body: localizedPlaceholder(targetLocale, content.title, draft.body),
+      body: localizedPlaceholder(targetLocale, content.title, currentVersion.body),
       aiGenerated: true,
       provenance: {
         source: "localization",
         generator: GENERATOR,
-        basis: `Transcreation of "${content.title}" into ${localeName(targetLocale)} (${targetLocale}) for ${db.regions.find((r) => r.id === targetRegionId)?.name ?? targetRegionId}.`,
-        ...(currentVersion ? { derivedFromVersionId: currentVersion.id } : {}),
+        basis: `${MACHINE_TRANSCREATION_LABEL}: ${currentVersion.versionNumber} of "${content.title}" into ${targetLocaleName(targetLocale)} (${targetLocale}) for ${db.regions.find((r) => r.id === targetRegionId)?.name ?? targetRegionId}.`,
+        derivedFromVersionId: currentVersion.id,
       },
+      proposal: proposalBy(userId),
       createdAt: now,
       updatedAt: now,
     });
-    const promoted = recordNewVersion(newId, targetLocale, now);
-    const localeLabel = `${localeName(targetLocale)} (${targetLocale})`;
+    recordProposal(now);
+    noticeVersionAdded(versionNumber);
+    const localeLabel = `${targetLocaleName(targetLocale)} (${targetLocale})`;
     changeLocalizeOpen(false);
-    toast.success(`Localization draft ${versionNumber} created in ${localeLabel}`, {
-      description: promoted
-        ? "Set as the current version and routed through the standard workflow."
-        : `Added alongside the current ${currentVersion ? localeName(currentVersion.locale) : "source"} version, which stays current — the refine and compliance actions keep working on it. Routes through the standard workflow.`,
+    toast.success(`Localization draft ${versionNumber} proposed in ${localeLabel}`, {
+      description: `${currentVersion?.versionNumber ?? "Nothing"} stays current until a person clicks Accept as current on ${versionNumber}.`,
     });
   };
 
@@ -990,7 +1204,7 @@ export default function ContentDetail() {
         <PageHeader
           title={content.title}
           description={[
-            content.contentType,
+            contentTypeShort(content.contentType),
             brand?.name ?? content.brandId,
             campaign?.name,
           ]
@@ -1000,23 +1214,41 @@ export default function ContentDetail() {
             <div className="flex items-center gap-2">
               <StatusBadge status={content.status} />
               <OriginChip info={contentOrigin} />
-              <Button size="sm" variant="outline" onClick={handleGenerateDraft}>
-                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                Generate draft with AI
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleRunReview}
-                disabled={!currentVersion || !brand}
-              >
-                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                Run brand &amp; compliance check
-              </Button>
-              <Button size="sm" variant="outline" onClick={handleGenerateBrief}>
-                <ClipboardList className="mr-1.5 h-3.5 w-3.5" />
-                Creative brief
-              </Button>
+              <WhyDisabled reason={aiBlock ?? undefined}>
+                <Button size="sm" variant="outline" onClick={handleGenerateDraft} disabled={Boolean(aiBlock)}>
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                  Generate draft with AI
+                </Button>
+              </WhyDisabled>
+              <WhyDisabled reason={editRefusal}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleRunReview}
+                  disabled={!currentVersion || !brand || !canEditContent}
+                >
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                  Run brand &amp; compliance check
+                </Button>
+              </WhyDisabled>
+              <WhyDisabled reason={editRefusal}>
+                <Button size="sm" variant="outline" onClick={handleGenerateBrief} disabled={!canEditContent}>
+                  <ClipboardList className="mr-1.5 h-3.5 w-3.5" />
+                  Creative brief
+                </Button>
+              </WhyDisabled>
+              {agencySubmit.show && (
+                <WhyDisabled reason={agencySubmit.block ?? undefined}>
+                  <Button size="sm" onClick={handleAgencySubmit} disabled={Boolean(agencySubmit.block)}>
+                    Submit for review
+                  </Button>
+                </WhyDisabled>
+              )}
+              {canRaiseApproval && (
+                <Button asChild size="sm" variant="outline">
+                  <Link to={`/approval-governance?raise=${content.id}`}>Raise for approval</Link>
+                </Button>
+              )}
             </div>
           }
         />
@@ -1037,16 +1269,35 @@ export default function ContentDetail() {
         />
         {/* What is actually holding it up, and a link straight to it (item 9). */}
         <BlockerLine blocker={contentBlocker} className="mt-1" />
+        {/* CONT-010: held while this copy carries a withdrawn claim. */}
+        {claimHold && (
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-sm" data-testid="claim-hold">
+            <StatusBadge status="Blocked">{holdLabel(claimHold.claimId)}</StatusBadge>
+            <span className="text-muted-foreground">{HOLD_HINT}</span>
+          </p>
+        )}
       </div>
 
       {campaign && (
         <div className="text-sm text-muted-foreground">
           Linked campaign:{" "}
-          <Link to={`/campaigns/${campaign.id}`} className="text-primary hover:underline">
+          <Link to={`/campaigns/${campaign.id}`} className="text-info hover:underline">
             {campaign.name}
           </Link>
         </div>
       )}
+
+      {/* The piece in its channel's frame, beside the record's fields and its
+          place on the review route. Read-only: it draws what the cards below
+          already hold. */}
+      <ContentPreviewCard
+        db={db}
+        content={content}
+        brand={brand}
+        campaign={campaign}
+        versions={versions}
+        currentVersion={currentVersion}
+      />
 
       {latestReview && (
         <>
@@ -1075,12 +1326,10 @@ export default function ContentDetail() {
             </Alert>
           )}
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Brand &amp; compliance check
-                {currentVersion ? ` — ${currentVersion.versionNumber}` : ""}
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Brand &amp; compliance check {currentVersion ? ` — ${currentVersion.versionNumber}` : ""}</>}
+              className="pb-2"
+            />
             <CardContent className="pb-4">
               <ReviewFindings
                 review={latestReview}
@@ -1092,14 +1341,25 @@ export default function ContentDetail() {
         </>
       )}
 
+      <SectionHeading
+        icon={<Layers />}
+        title="Copy"
+        summary={`${plural(versions.length, "version")} · ${currentVersion ? `current ${currentVersion.versionNumber}` : "nothing drafted yet"}`}
+      />
+
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">Variants</CardTitle>
-          <Button size="sm" variant="outline" onClick={() => setVariantsOpen(true)}>
-            <Layers className="mr-1.5 h-3.5 w-3.5" />
-            Generate variants
-          </Button>
-        </CardHeader>
+        <CardHeading
+          title="Variants"
+          right={
+            <WhyDisabled reason={editRefusal}>
+              <Button size="sm" variant="outline" onClick={() => setVariantsOpen(true)} disabled={!canEditContent}>
+                <Layers className="mr-1.5 h-3.5 w-3.5" />
+                Generate variants
+              </Button>
+            </WhyDisabled>
+          }
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {variants.length === 0 ? (
             <EmptyState
@@ -1111,7 +1371,8 @@ export default function ContentDetail() {
                   : `Variants are generated on demand and never persisted, so this stays empty until you pick from the ${personaOptions.length} persona${personaOptions.length === 1 ? "" : "s"} and ${db.channels.length} channel${db.channels.length === 1 ? "" : "s"} available. Each variant states the hypothesis it carries and is checked against the channel's character limits before it reaches you.`
               }
               action={
-                personaOptions.length + db.channels.length > 0
+                /* CONT-001. A role that cannot save a variant is not invited to make one. */
+                canEditContent && personaOptions.length + db.channels.length > 0
                   ? { label: "Pick personas and channels", onClick: () => setVariantsOpen(true) }
                   : undefined
               }
@@ -1180,14 +1441,19 @@ export default function ContentDetail() {
                           ? `Sized against ${sizedAgainst.name}${variant.constraintId ? ` · ${variant.constraintId}` : ""}`
                           : "No channel constraint registered"}
                       </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="ml-auto"
-                        onClick={() => handleSaveVariant(variant)}
-                      >
-                        Save as version
-                      </Button>
+                      {canEditContent && (
+                        <WhyDisabled reason={saveBlock} className="ml-auto">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="ml-auto"
+                            disabled={saveBlock !== null}
+                            onClick={() => handleSaveVariant(variant)}
+                          >
+                            Save as version
+                          </Button>
+                        </WhyDisabled>
+                      )}
                     </div>
                   </div>
                 );
@@ -1197,34 +1463,41 @@ export default function ContentDetail() {
           <p className="mt-4 text-xs text-muted-foreground">
             Variants are generated copy, not versions — nothing enters the version
             history or the approval path until you save one.
+            {canEditContent && content.status === "In Review" &&
+              " Locked while in review: saving waits until the approver decides on the current version."}
           </p>
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle className="text-sm font-medium">Version history</CardTitle>
-            {/* The language scope is doing something here, so it says so
-                rather than leaving the list quietly short. */}
-            {localeId && (
+        <CardHeading
+          title="Version history"
+          // The language scope is doing something here, so it says so
+          // rather than leaving the list quietly short.
+          beside={
+            localeId && (
               <span className="text-xs text-muted-foreground">
                 {localeName(localeId)} only
                 {versionsHiddenByLocale > 0 &&
                   ` · ${versionsHiddenByLocale} in other languages hidden`}
               </span>
-            )}
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setRefineOpen(true)}
-            disabled={!currentVersion}
-          >
-            <Wand2 className="mr-1.5 h-3.5 w-3.5" />
-            Refine current version
-          </Button>
-        </CardHeader>
+            )
+          }
+          right={
+            <WhyDisabled reason={aiBlock ?? undefined}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setRefineOpen(true)}
+                disabled={!currentVersion || Boolean(aiBlock)}
+              >
+                <Wand2 className="mr-1.5 h-3.5 w-3.5" />
+                Refine current version
+              </Button>
+            </WhyDisabled>
+          }
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {versions.length === 0 ? (
             <EmptyState
@@ -1235,7 +1508,7 @@ export default function ContentDetail() {
                   ? `Nothing has been drafted for this content item. It works from the brief "${linkedBrief.title}", which is currently ${linkedBrief.status} — a draft composed from it enters here as V1 and routes through the standard approval workflow.`
                   : "Nothing has been drafted for this content item, and no brief is linked to it — a draft is composed from the content record and the brand's guidelines instead, entering here as V1."
               }
-              action={{ label: "Generate draft with AI", onClick: handleGenerateDraft }}
+              action={aiBlock ? undefined : { label: "Generate draft with AI", onClick: handleGenerateDraft }}
             />
           ) : visibleVersions.length === 0 ? (
             /* Nothing is missing — the language scope is hiding everything this
@@ -1245,10 +1518,11 @@ export default function ContentDetail() {
               icon={Languages}
               title={`No ${localeId ? localeName(localeId) : ""} versions of this content`}
               hint={`The top bar scopes this page to ${localeId ? localeName(localeId) : "one language"}, and every one of this item's ${versions.length} version${versions.length === 1 ? "" : "s"} is in another language (${[...new Set(versions.map((v) => localeName(v.locale)))].join(", ")}). Switch the language scope back to all languages to see them, or request localization to fork one into this language.`}
-              action={{
-                label: "Request localization",
-                onClick: () => setLocalizeOpen(true),
-              }}
+              action={
+                aiBlock
+                  ? undefined
+                  : { label: "Request localization", onClick: () => setLocalizeOpen(true) }
+              }
             />
           ) : (
             <div className="space-y-4">
@@ -1271,6 +1545,13 @@ export default function ContentDetail() {
                 // the chip tracks the chain rather than a second flag.
                 const vOrigin = versionOrigin(db, v.id);
                 const persistedReview = latestReviewByVersion.get(v.id);
+                /* CONT-002. Where this version's proposal stands, and who decided it. */
+                const proposal = v.proposal;
+                const proposed = isProposed(v);
+                const decisionBlock = proposed ? proposalDecisionBlock(role, content, v) : null;
+                const decider = proposal?.decidedByStakeholderId
+                  ? db.stakeholders.find((s) => s.id === proposal.decidedByStakeholderId)
+                  : undefined;
                 return (
                   <div key={v.id}>
                     {i > 0 && <Separator className="mb-4" />}
@@ -1284,9 +1565,36 @@ export default function ContentDetail() {
                         <span className="text-sm font-medium tabular-nums">
                           {v.versionNumber}
                         </span>
-                        <OriginChip info={vOrigin} />
+                        <OriginChip info={vOrigin} agentName="AI assistant" />
                         <LocaleChip locale={v.locale} />
                         {isCurrent && <Badge variant="secondary">Current</Badge>}
+                        {proposed && <Badge variant="outline">Proposed</Badge>}
+                        {proposal?.state === "Rejected" && <Badge variant="outline">Rejected</Badge>}
+                        {proposed && (
+                          <>
+                            <WhyDisabled reason={decisionBlock ?? undefined}>
+                              <Button
+                                size="sm"
+                                className="h-7 px-2 text-xs"
+                                disabled={Boolean(decisionBlock)}
+                                onClick={() => handleAcceptProposal(v)}
+                              >
+                                Accept as current
+                              </Button>
+                            </WhyDisabled>
+                            <WhyDisabled reason={decisionBlock ?? undefined}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-xs"
+                                disabled={Boolean(decisionBlock)}
+                                onClick={() => setRejecting(v)}
+                              >
+                                Reject
+                              </Button>
+                            </WhyDisabled>
+                          </>
+                        )}
                         {/* One badge carries the origin (FR-CS-12): which surface
                             produced this version, not merely that a machine did. */}
                         <Badge variant="outline" className="gap-1">
@@ -1312,20 +1620,29 @@ export default function ContentDetail() {
                         </span>
                         {/* Row-level agent action: the rule engine runs against
                             this version and the run lands on the ledger. */}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2 text-xs"
-                          disabled={qualityRuns[v.id]?.phase === "running"}
-                          onClick={() => void handleQualityReview(v)}
-                        >
-                          <Gauge className="mr-1.5 h-3.5 w-3.5" />
-                          {qualityRuns[v.id]?.phase === "running"
-                            ? "Running…"
-                            : "Run quality review"}
-                        </Button>
+                        <WhyDisabled reason={editRefusal}>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled={qualityRuns[v.id]?.phase === "running" || !canEditContent}
+                            onClick={() => void handleQualityReview(v)}
+                          >
+                            <Gauge className="mr-1.5 h-3.5 w-3.5" />
+                            {qualityRuns[v.id]?.phase === "running"
+                              ? "Running…"
+                              : "Run quality review"}
+                          </Button>
+                        </WhyDisabled>
                       </div>
 
+                      {proposal && proposal.state !== "Proposed" && proposal.decidedAt && (
+                        <p className="mt-1 text-xs text-muted-foreground" data-testid="proposal-decision">
+                          {proposal.state} by {decider?.name ?? proposal.decidedByStakeholderId} ·{" "}
+                          {fmtDate(proposal.decidedAt)}
+                          {proposal.reason ? `: ${proposal.reason}` : ""}
+                        </p>
+                      )}
                       <QualityRunLine
                         state={qualityRuns[v.id]}
                         onRetry={() => void handleQualityReview(v)}
@@ -1334,7 +1651,7 @@ export default function ContentDetail() {
                           version is on file — show the record rather than
                           leaving it unread on every surface. */}
                       {!qualityRuns[v.id] && persistedReview && (
-                        <PersistedReviewLine review={persistedReview} />
+                        <PersistedReviewLine review={persistedReview} versionNumber={v.versionNumber} />
                       )}
                       {/* Every version body renders through its own locale's
                           direction — the seeded ar-SA versions come out RTL. */}
@@ -1382,31 +1699,42 @@ export default function ContentDetail() {
         </CardContent>
       </Card>
 
+      <SectionHeading
+        icon={<Globe />}
+        title="Markets and languages"
+        summary={`${plural(localeGroups.length, "language")}${rtlLocaleGroups.length > 0 ? ` · ${rtlLocaleGroups.length} right-to-left` : ""}`}
+      />
+
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle className="text-sm font-medium">Localization</CardTitle>
-            {/* Deliberately not narrowed by the language scope: this panel's
-                whole job is to show which languages the item does and does not
-                cover, and one row is not coverage. */}
-            {localeId && (
+        <CardHeading
+          title="Localization"
+          // Deliberately not narrowed by the language scope: this panel's
+          // whole job is to show which languages the item does and does not
+          // cover, and one row is not coverage.
+          beside={
+            localeId && (
               <span className="text-xs text-muted-foreground">
                 All languages — coverage is the point of this panel
               </span>
-            )}
-          </div>
-          <Button size="sm" variant="outline" onClick={() => setLocalizeOpen(true)}>
-            <Globe className="mr-1.5 h-3.5 w-3.5" />
-            Request localization
-          </Button>
-        </CardHeader>
+            )
+          }
+          right={
+            <WhyDisabled reason={aiBlock ?? undefined}>
+              <Button size="sm" variant="outline" onClick={() => setLocalizeOpen(true)} disabled={Boolean(aiBlock)}>
+                <Globe className="mr-1.5 h-3.5 w-3.5" />
+                Request localization
+              </Button>
+            </WhyDisabled>
+          }
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {localeGroups.length === 0 ? (
             <EmptyState
               icon={Globe}
               title="No locales yet"
               hint="Localization forks an existing version into a target locale and region, so it needs a source version to work from. This content item has none yet — draft one first and the source locale will appear here."
-              action={{ label: "Generate draft with AI", onClick: handleGenerateDraft }}
+              action={aiBlock ? undefined : { label: "Generate draft with AI", onClick: handleGenerateDraft }}
             />
           ) : (
             <>
@@ -1661,8 +1989,9 @@ export default function ContentDetail() {
           <DialogHeader>
             <DialogTitle>Request localization</DialogTitle>
             <DialogDescription>
-              Creates an AI-transcreated draft fork for the target locale and region. It routes
-              through the standard approval workflow like any other version.
+              Creates a machine-transcreated draft of {currentVersion?.versionNumber ?? "the current version"} for
+              the target locale and region, for local review. It routes through the standard approval
+              workflow like any other version.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -1675,12 +2004,12 @@ export default function ContentDetail() {
                   <SelectValue placeholder="Select locale" />
                 </SelectTrigger>
                 <SelectContent>
-                  {TARGET_LOCALES.map((loc) => (
+                  {localizationTargets(db.regions, currentVersion?.locale, COMPANY_PACKS.includes(activeDemoPackId())).map((loc) => (
                     <SelectItem key={loc} value={loc}>
                       <span className="flex items-center gap-2">
                         <span className="tabular-nums">{loc}</span>
                         <span className="text-muted-foreground">
-                          {localeName(loc)}
+                          {targetLocaleName(loc)}
                         </span>
                         {isRtl(loc) && (
                           <span className="rounded-[3px] bg-muted px-1 text-[11px] text-muted-foreground">
@@ -1724,6 +2053,18 @@ export default function ContentDetail() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* CONT-002. Rejecting a proposal carries a reason (XC-004). */}
+      <DecisionConfirm
+        open={rejecting !== null}
+        verb="Reject"
+        object={rejecting?.versionNumber ?? ""}
+        consequence={`${rejecting?.versionNumber ?? "The proposal"} stays in the history as rejected, and ${currentVersion?.versionNumber ?? "the current version"} stays current.`}
+        reasonRequired
+        destructive
+        onConfirm={(reason) => rejecting && handleRejectProposal(rejecting, reason)}
+        onCancel={() => setRejecting(null)}
+      />
 
       {/* One history for the record: agent runs (recorded against this item and
           against its versions) alongside what people did to it. */}

@@ -12,6 +12,7 @@ import {
   totalPlannedVsCommitted,
 } from './budgetSelectors';
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { fmtCountShort } from "@/lib/format";
 
 export interface KpiAttainmentResult {
   kpiId: string;
@@ -38,9 +39,28 @@ export interface ChannelShare {
   share: number;
 }
 
+/** The one metric "Total reach" counts (XC-009). The weekly reach chart plots the same key. */
+export const IMPRESSIONS_METRIC_KEY = 'impressions';
+
+/** The weeks the impressions rows cover, company-wide: the period "Total reach" is stated for. */
+export interface ReachWindow {
+  /** First and last week (ISO Monday) holding an impressions row, or null when there is none. */
+  from: string | null;
+  to: string | null;
+  /** Weeks from `from` to `to`, both included; 0 when there is no row. */
+  weeks: number;
+}
+
 export interface KpiSummary {
-  /** Sum of reach-tier metric values (impressions) in scope. */
+  /**
+   * Sum of the impressions metric over the rows in scope, within `reachWindow` (XC-009).
+   * Only the impressions key counts, whatever tier a pack gives its reach KPIs, so a
+   * percentage such as consent coverage or share of voice is never summed into it.
+   */
   totalReach: number;
+  /** In-scope impressions rows behind `totalReach`. 0 means none is recorded in scope. */
+  reachRowCount: number;
+  reachWindow: ReachWindow;
   /** Mean of '%'-unit engagement metric values in scope, or null if none. */
   avgEngagementRate: number | null;
   /** Sum of conversion-tier metric values (preorders, registrations) in scope. */
@@ -107,8 +127,9 @@ function rowInScope(db: SeedDB, row: MetricResult, scope: Scope): boolean {
   return true;
 }
 
+/** A percentage, or a multiple such as media ROAS (PERF-003, "x"): averaged, never summed. */
 function isRateKpi(kpi: KPI): boolean {
-  return kpi.unit === '%';
+  return kpi.unit === '%' || kpi.unit === 'x';
 }
 
 /** True for metric keys whose values are rates (mean-aggregated, never summed). */
@@ -265,25 +286,44 @@ export function roiSummary(db: SeedDB, scope: Scope): RoiSummary {
   };
 }
 
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The weeks the company's impressions rows cover. Not narrowed by scope: it is the period shown. */
+function reachWindowOf(db: SeedDB): ReachWindow {
+  let from: string | null = null;
+  let to: string | null = null;
+  for (const row of db.metricResults) {
+    if (row.metricKey !== IMPRESSIONS_METRIC_KEY) continue;
+    if (from === null || row.period < from) from = row.period;
+    if (to === null || row.period > to) to = row.period;
+  }
+  if (from === null || to === null) return { from: null, to: null, weeks: 0 };
+  const weeks = Math.round((Date.parse(to) - Date.parse(from)) / WEEK_MS) + 1;
+  return { from, to, weeks: Number.isFinite(weeks) && weeks > 0 ? weeks : 1 };
+}
+
 /** Headline dashboard tiles — every figure derived from fact rows and budgets. */
 export function kpiSummary(db: SeedDB, scope: Scope): KpiSummary {
   const keysForTier = (tier: KPI['tier']): Set<string> =>
     new Set(db.kpis.filter((k) => k.tier === tier).map((k) => k.metricKey));
 
-  const reachKeys = keysForTier('reach');
   const conversionKeys = keysForTier('conversion');
   const engagementRateKeys = new Set(
     db.kpis.filter((k) => k.tier === 'engagement' && isRateKpi(k)).map((k) => k.metricKey),
   );
 
   let totalReach = 0;
+  let reachRowCount = 0;
   let conversions = 0;
   let engagementTotal = 0;
   let engagementCount = 0;
 
   for (const row of db.metricResults) {
     if (!rowInScope(db, row, scope)) continue;
-    if (reachKeys.has(row.metricKey)) totalReach += row.value;
+    if (row.metricKey === IMPRESSIONS_METRIC_KEY) {
+      totalReach += row.value;
+      reachRowCount += 1;
+    }
     if (conversionKeys.has(row.metricKey)) conversions += row.value;
     if (engagementRateKeys.has(row.metricKey)) {
       engagementTotal += row.value;
@@ -296,10 +336,35 @@ export function kpiSummary(db: SeedDB, scope: Scope): KpiSummary {
 
   return {
     totalReach,
+    reachRowCount,
+    reachWindow: reachWindowOf(db),
     avgEngagementRate: engagementCount > 0 ? engagementTotal / engagementCount : null,
     conversions,
     budgetUtilizationPct: plannedBudget > 0 ? (committed / plannedBudget) * 100 : 0,
   };
+}
+
+/** How "Total reach" reads on a tile and in a sentence: one wording on every page (XC-009). */
+export interface TotalReachText {
+  /** The tile's figure: '18.0M', or '—' when nothing is recorded in scope. */
+  value: string;
+  /** The line under the figure: 'impressions, last 10 weeks'. */
+  sub: string;
+  /** For a sentence: '18.0M impressions in the last 10 weeks', or null when nothing is recorded. */
+  phrase: string | null;
+}
+
+const lastWeeks = (weeks: number): string => (weeks === 1 ? 'last week' : `last ${weeks} weeks`);
+
+export function totalReachText(
+  summary: Pick<KpiSummary, 'totalReach' | 'reachRowCount' | 'reachWindow'>,
+): TotalReachText {
+  if (summary.reachRowCount === 0) {
+    return { value: '—', sub: 'No impressions recorded in your scope', phrase: null };
+  }
+  const figure = fmtCountShort(summary.totalReach);
+  const period = lastWeeks(summary.reachWindow.weeks);
+  return { value: figure, sub: `impressions, ${period}`, phrase: `${figure} impressions in the ${period}` };
 }
 
 /* ================================================================== */

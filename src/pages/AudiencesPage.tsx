@@ -19,13 +19,15 @@
  * persona's audience chip — is now a link to it.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   Check,
+  ChevronRight,
   Contact,
   Layers,
+  MailCheck,
   Plus,
   RefreshCw,
   Route,
@@ -65,14 +67,18 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { KpiTile } from "@/components/marcomm/KpiTile";
+import { Masked } from "@/components/marcomm/Masked";
 import { PageHeader } from "@/components/marcomm/PageHeader";
+import { SectionHeading } from "@/components/platform/SectionHeading";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
 
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import { segmentSize } from "@/data/selectors";
 import { originOf, proposedCount } from "@/data/selectors/originSelectors";
 import type {
@@ -83,8 +89,8 @@ import type {
   SuppressionEntry,
   SuppressionReason,
 } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
-import { fmtCompact, fmtDate } from "@/lib/format";
+import { fmtCompact, fmtDate, plural } from "@/lib/format";
+import { ruleText } from "@/lib/labels";
 import { useRole, type AppRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
@@ -100,12 +106,23 @@ import { DEFAULT_LOCALE } from "@/lib/i18n";
 /* Kind chip                                                           */
 /* ------------------------------------------------------------------ */
 
-/** Roles allowed to add suppression entries. */
+/**
+ * Roles allowed to add suppression entries. AUD-001: consumer opt-outs are added by consumer
+ * care, the MarTech / Marketing Automation Specialist and Claims Counsel (the DPO, for
+ * data-subject requests); the Internal Comms Manager only for employee audiences. XC-020: the
+ * Platform Admin reads them.
+ */
 const SUPPRESSION_EDITOR_ROLES: readonly AppRole[] = [
   "Legal/Compliance Reviewer",
+  "Customer Relationship Specialist",
+  "MarTech / Marketing Automation Specialist",
   "Internal Comms Manager",
-  "Platform Admin",
 ];
+/** AUD-001. These roles add suppressions to employee audiences only, never org-wide. */
+const EMPLOYEE_ONLY_SUPPRESSION_ROLES: readonly AppRole[] = ["Internal Comms Manager"];
+
+/** AUD-001. The pre-send check does not read the register yet, so no text says "excluded". */
+const SUPPRESSION_REGISTER_NOTE = "Suppressions are kept on a register. The pre-send check does not read it yet.";
 
 const SUPPRESSION_REASONS: SuppressionReason[] = [
   "opt-out",
@@ -204,7 +221,7 @@ function PreferredChannelChips({ db, kinds }: { db: SeedDB; kinds: ChannelKind[]
             <span
               key={`${kind}-${c.id}`}
               title={kind}
-              className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
+              className="inline-flex items-center gap-1 rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info"
             >
               {c.name}
             </span>
@@ -301,10 +318,10 @@ function PersonaCard({
 }) {
   const audience = db.audiences.find((a) => a.id === persona.audienceId);
 
-  const profileRows: Array<[label: string, value: string]> = [
+  const profileRows: Array<[label: string, value: ReactNode]> = [
     ["Demographics", persona.demographics],
     ["Behavioral", persona.behavioral],
-    ["Transactional", persona.transactional],
+    ["Transactional", <Masked key="transactional" field="persona.transactional" value={persona.transactional} />],
   ];
 
   const lowConsent = persona.consentedPct < LOW_CONSENT_PCT;
@@ -345,7 +362,7 @@ function PersonaCard({
               Cohort size
             </div>
             <div className="mt-0.5 text-sm font-medium tabular-nums">
-              {fmtCompact(persona.cohortSize)}
+              <Masked field="persona.cohort" value={fmtCompact(persona.cohortSize)} />
               <span className="ml-1 text-xs font-normal text-muted-foreground">profiles</span>
             </div>
           </div>
@@ -354,7 +371,9 @@ function PersonaCard({
               Consented
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium tabular-nums">{persona.consentedPct}%</span>
+              <span className="text-sm font-medium tabular-nums">
+                <Masked field="persona.cohort" value={`${persona.consentedPct}%`} />
+              </span>
               {lowConsent && <LowConsentChip />}
             </div>
           </div>
@@ -460,11 +479,14 @@ const ORG_WIDE = "__org__";
 
 function AddSuppressionDialog({
   db,
+  employeeOnly,
   open,
   onOpenChange,
   onAdd,
 }: {
   db: SeedDB;
+  /** AUD-001: only employee audiences, and no org-wide entry. */
+  employeeOnly: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdd: (draft: {
@@ -477,9 +499,11 @@ function AddSuppressionDialog({
   const [subjectKey, setSubjectKey] = useState("");
   const [reason, setReason] = useState<SuppressionReason>("opt-out");
   const [channel, setChannel] = useState<string>(ALL_CHANNELS);
-  const [audienceId, setAudienceId] = useState<string>(ORG_WIDE);
+  const audienceChoices = db.audiences.filter((a) => !employeeOnly || a.audienceKind === "employee");
+  const firstAudience = employeeOnly ? audienceChoices[0]?.id ?? "" : ORG_WIDE;
+  const [audienceId, setAudienceId] = useState<string>(firstAudience);
 
-  const canSubmit = subjectKey.trim().length > 0;
+  const canSubmit = subjectKey.trim().length > 0 && audienceId !== "";
 
   const submit = (): void => {
     if (!canSubmit) return;
@@ -492,7 +516,7 @@ function AddSuppressionDialog({
     setSubjectKey("");
     setReason("opt-out");
     setChannel(ALL_CHANNELS);
-    setAudienceId(ORG_WIDE);
+    setAudienceId(firstAudience);
     onOpenChange(false);
   };
 
@@ -556,14 +580,14 @@ function AddSuppressionDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>Scope audience (optional)</Label>
+            <Label>{employeeOnly ? "Employee audience" : "Scope audience (optional)"}</Label>
             <Select value={audienceId} onValueChange={setAudienceId}>
               <SelectTrigger>
                 <SelectValue placeholder="Scope" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ORG_WIDE}>Org-wide</SelectItem>
-                {db.audiences.map((a) => (
+                {!employeeOnly && <SelectItem value={ORG_WIDE}>Org-wide</SelectItem>}
+                {audienceChoices.map((a) => (
                   <SelectItem key={a.id} value={a.id}>
                     {a.name}
                   </SelectItem>
@@ -620,15 +644,15 @@ function AudiencesPageContent() {
 
   const db = useLiveDB();
   const { regionId, setScope } = useScope();
-  const { role } = useRole();
+  const { role, userId } = useRole();
 
-  const suppressions = useCollection<SuppressionEntry>(
+  const suppressions = useHeldCollection<SuppressionEntry>(
     "suppressionEntries",
     getSeedDB().suppressionEntries,
   );
   // Personas are writable: 'Refresh persona' bumps version + lastRefreshedAt,
   // so the tab reads them from the store rather than the frozen seed.
-  const personaStore = useCollection<CustomerPersona>(
+  const personaStore = useHeldCollection<CustomerPersona>(
     "customerPersonas",
     getSeedDB().customerPersonas,
   );
@@ -691,8 +715,9 @@ function AudiencesPageContent() {
     channelKind?: ChannelKind;
     audienceId?: string;
   }): void => {
-    const now = new Date().toISOString();
-    const addedBy = db.stakeholders.find((s) => s.role === role)?.id ?? "STK-001";
+    /* AUD-001: dated by the demo clock, like every other record. */
+    const now = DEMO_NOW_ISO;
+    const addedBy = db.stakeholders.find((s) => s.id === userId && s.role === role)?.id ?? db.stakeholders.find((s) => s.role === role)?.id ?? "STK-001";
     suppressions.createIn(
       {
         ...draft,
@@ -703,9 +728,7 @@ function AudiencesPageContent() {
       },
       "SUP-",
     );
-    toast.success("Suppression added", {
-      description: `${draft.subjectKey} is excluded from sends at the channel layer.`,
-    });
+    toast.success(`Suppression added: ${draft.subjectKey} is on the register. Sends do not check it yet.`);
   };
 
   /**
@@ -714,7 +737,7 @@ function AudiencesPageContent() {
    * left untouched — only the next scan can clear it.
    */
   const refreshPersona = (persona: CustomerPersona): void => {
-    const now = new Date().toISOString();
+    const now = DEMO_NOW_ISO;
     personaStore.updateIn(persona.id, {
       version: persona.version + 1,
       lastRefreshedAt: now,
@@ -740,6 +763,8 @@ function AudiencesPageContent() {
     audiences.map((a) => a.id),
   );
 
+  const lowConsentPairs = consentRows.filter((c) => c.optedInPct < LOW_CONSENT_PCT).length;
+
   const visibleAudiences = audiences.filter((a) => {
     if (originFilter === "all") return true;
     const isProposed = originOf(db, "Audience", a.id).origin === "agent";
@@ -762,13 +787,44 @@ function AudiencesPageContent() {
         description="Audience registry with composed segments and their summed segment population"
         actions={
           proposedAudiences > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+            <span className="inline-flex items-center gap-1 rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
               <Sparkles className="h-3 w-3" aria-hidden="true" />
               {proposedAudiences} proposed awaiting review
             </span>
           ) : undefined
         }
       />
+
+      {/* The headline row counts the same scoped lists the tabs draw, so each
+          figure matches its tab. Persona cohort size and consented share are
+          masked for some roles, so neither is summed here. */}
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="audiences-headline">
+        <KpiTile
+          label="Audiences in scope"
+          value={audiences.length}
+          icon={<UsersRound />}
+          sub={`of ${db.audiences.length} defined · ${regionId ? `targeting ${selectedRegionCode}` : "all regions"}`}
+        />
+        <KpiTile
+          label="Segments composed"
+          value={segments.length}
+          icon={<Layers />}
+          sub={`of ${db.segments.length} defined · ${plural(personas.length, "persona")} linked to these audiences`}
+        />
+        <KpiTile
+          label="Low-consent pairs"
+          value={lowConsentPairs}
+          tone={lowConsentPairs > 0 ? "warning" : "neutral"}
+          icon={<MailCheck />}
+          sub={`of ${consentRows.length} segment and channel pairs · below ${LOW_CONSENT_PCT}% opted in`}
+        />
+        <KpiTile
+          label="Suppression entries"
+          value={suppressionRows.length}
+          icon={<ShieldBan />}
+          sub={`${suppressionRows.filter((e) => !e.audienceId).length} org-wide · on the register`}
+        />
+      </div>
 
       <Tabs defaultValue="audiences">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -836,8 +892,9 @@ function AudiencesPageContent() {
               />
             )
           ) : (
+            <>
             <Card>
-              <CardContent className="p-0">
+              <CardContent className="overflow-x-auto p-0">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -846,6 +903,7 @@ function AudiencesPageContent() {
                       <TableHead className="w-40">Regions</TableHead>
                       <TableHead className="w-24 text-right">Segments</TableHead>
                       <TableHead className="w-28 text-right">Segment population</TableHead>
+                      <TableHead className="w-10"><span className="sr-only">Open audience</span></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -864,7 +922,7 @@ function AudiencesPageContent() {
                                   shared. */}
                               <Link
                                 to={`/audiences/${a.id}`}
-                                className="font-medium text-primary hover:underline"
+                                className="font-medium text-info hover:underline"
                               >
                                 {a.name}
                               </Link>
@@ -883,6 +941,15 @@ function AudiencesPageContent() {
                           <TableCell className="text-right text-sm tabular-nums">
                             {fmtCompact(audienceTotalSize(db, a))}
                           </TableCell>
+                          <TableCell className="w-10 text-right">
+                            <Link
+                              to={`/audiences/${a.id}`}
+                              aria-label={`Open the record of ${a.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                            </Link>
+                          </TableCell>
                         </TableRow>
                       );
                     })}
@@ -890,6 +957,10 @@ function AudiencesPageContent() {
                 </Table>
               </CardContent>
             </Card>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Showing {visibleAudiences.length} of {audiences.length}. Segment population is summed across an audience's segments and is not deduplicated.
+            </p>
+            </>
           )}
         </TabsContent>
 
@@ -916,7 +987,7 @@ function AudiencesPageContent() {
             )
           ) : (
             <Card>
-              <CardContent className="p-0">
+              <CardContent className="overflow-x-auto p-0">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -933,8 +1004,8 @@ function AudiencesPageContent() {
                         <TableRow key={s.id}>
                           <TableCell className="font-medium">{s.name}</TableCell>
                           <TableCell>
-                            <span className="break-all font-mono text-xs text-muted-foreground">
-                              {s.criteria}
+                            <span className="text-xs text-muted-foreground" title={s.criteria}>
+                              {ruleText(s.criteria, db)}
                             </span>
                           </TableCell>
                           <TableCell className="text-right text-sm tabular-nums">
@@ -1033,7 +1104,13 @@ function AudiencesPageContent() {
         <TabsContent value="consent" className="mt-4 space-y-4">
           {/* (a) Consent posture per segment/channel */}
           <div>
-            <h2 className="mb-2 text-sm font-medium">Consent by segment</h2>
+            <SectionHeading
+              className="mb-2"
+              icon={<MailCheck />}
+              title="Consent by segment"
+              tone={lowConsentPairs > 0 ? "warning" : "neutral"}
+              summary={`${plural(consentRows.length, "segment and channel pair")} · ${lowConsentPairs} below ${LOW_CONSENT_PCT}% · lowest first`}
+            />
             {consentRows.length === 0 ? (
               <EmptyState
                 icon={Layers}
@@ -1047,7 +1124,7 @@ function AudiencesPageContent() {
               />
             ) : (
               <Card>
-                <CardContent className="p-0">
+                <CardContent className="overflow-x-auto p-0">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1096,7 +1173,12 @@ function AudiencesPageContent() {
           {/* (b) Suppression list */}
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium">Suppression list</h2>
+              <SectionHeading
+                className="min-w-0 flex-1"
+                icon={<ShieldBan />}
+                title="Suppression list"
+                summary={`${plural(suppressionRows.length, "entry", "entries")} · ${suppressionRows.filter((e) => !e.audienceId).length} org-wide · newest first`}
+              />
               {canManageSuppressions && (
                 <Button size="sm" onClick={() => setAddOpen(true)}>
                   <Plus className="mr-1.5 h-4 w-4" />
@@ -1130,7 +1212,7 @@ function AudiencesPageContent() {
               )
             ) : (
               <Card>
-                <CardContent className="p-0">
+                <CardContent className="overflow-x-auto p-0">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -1191,8 +1273,7 @@ function AudiencesPageContent() {
             <CardContent className="flex items-start gap-3 p-4">
               <ShieldBan className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <p className="text-sm text-muted-foreground">
-                Suppression is enforced at send time by the channel layer — no
-                workflow approval can override it.
+                {SUPPRESSION_REGISTER_NOTE}
               </p>
             </CardContent>
           </Card>
@@ -1202,6 +1283,7 @@ function AudiencesPageContent() {
       {canManageSuppressions && addOpen && (
         <AddSuppressionDialog
           db={db}
+          employeeOnly={EMPLOYEE_ONLY_SUPPRESSION_ROLES.includes(role)}
           open={addOpen}
           onOpenChange={setAddOpen}
           onAdd={addSuppression}

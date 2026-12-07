@@ -11,8 +11,10 @@
  *    identity chips and two scope switchers stacked on one screen.
  *
  * `IS_MENU_VISIBLE` is the single switch between them. When false the routed
- * page content renders alone, with no sidebar, no mobile nav drawer, no topbar
- * and no help rail — the host is expected to frame it.
+ * page content renders with no sidebar, no mobile nav drawer, no topbar and no
+ * help rail — the host is expected to frame it. One thing of ours stays: a slim
+ * row of the scope filters (EmbeddedScopeBar), because brand, business unit,
+ * region and language are MarCom's own dimensions and no host supplies them.
  *
  * Resolution order:
  *   1. `VITE_IS_MENU_VISIBLE` when set — an explicit answer always wins.

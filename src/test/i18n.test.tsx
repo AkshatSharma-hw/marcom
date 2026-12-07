@@ -89,7 +89,7 @@ describe('locale table', () => {
     expect(localeName('xx-YY')).toBe('xx-YY');
   });
 
-  it('flags the two scripts Poppins cannot render, and only those', () => {
+  it('flags the two scripts Inter cannot render, and only those', () => {
     expect(localeScript('ar-SA')).toBe('arabic');
     expect(localeScript('ja-JP')).toBe('cjk');
     expect(isCjk('ja-JP')).toBe(true);

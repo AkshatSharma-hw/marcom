@@ -1,16 +1,51 @@
-import { Outlet, useLocation } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { lazy, Suspense, useState, useEffect } from "react";
 import { Menu } from "lucide-react";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { Topbar } from "@/components/layout/Topbar";
+import { AccessRemoved } from "@/components/access/AccessRemoved";
+import { ScopeGate } from "@/components/access/ScopeGate";
+import { ViewAsBar } from "@/components/access/ViewAs";
+import { EmbeddedScopeBar } from "@/components/layout/EmbeddedScopeBar";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
+import { RequireRole } from "@/components/marcomm/RequireRole";
 import { HelpRail } from "@/components/playbook/HelpRail";
 import { SynopsisPanel } from "@/components/playbook/SynopsisPanel";
 import { OperationsPlaybook } from "@/components/playbook/OperationsPlaybook";
 import { getHelpForPath } from "@/data/page-help";
 import { IS_MENU_VISIBLE } from "@/lib/appChrome";
+import { useAccessView } from "@/data/useLiveDB";
+import { canSeeNav, homeRouteOf, navKeyOfPath, useRole } from "@/lib/rbac";
+import { canOpenContentItem, contentIdOfPath, isPressStatement } from "@/lib/pressAccess";
+import { getSeedDB } from "@/data/seed";
+import type { Content } from "@/data/types";
+import { useCollection } from "@/store/DataStore";
+
+/* Background rules that must run on any page. Lazy, so they stay out of first paint. */
+const ShellWatchers = lazy(() => import("@/components/marcomm/ShellWatchers"));
+
+/**
+ * The route guard, once for every page. Not every route carries its own `RequireRole`,
+ * and the structure's roles are default deny, so a typed URL meets the same rule the
+ * menu uses. The command center is the shell's front door rather than a module, so a
+ * role that cannot open it goes to its own home instead of a refusal.
+ */
+export function GuardedPage() {
+  const { pathname } = useLocation();
+  const { role } = useRole();
+  const navKey = navKeyOfPath(pathname);
+  /* CONT-006: a press statement opens for the PR roles and not for the commercial ones. */
+  const contents = useCollection<Content>("contents", getSeedDB().contents).records;
+  const contentId = contentIdOfPath(pathname);
+  const contentType = contentId ? contents.find((c) => c.id === contentId)?.contentType : undefined;
+  if (navKey === "dashboard" && !canSeeNav(role, navKey)) return <Navigate to={homeRouteOf(role)} replace />;
+  if (navKey && isPressStatement(contentType)) {
+    return <RequireRole navKey={navKey} rule={(r) => canOpenContentItem(r, contentType)}><Outlet /></RequireRole>;
+  }
+  return navKey ? <RequireRole navKey={navKey}><Outlet /></RequireRole> : <Outlet />;
+}
 
 export function AppLayout() {
   const { pathname } = useLocation();
@@ -19,6 +54,7 @@ export function AppLayout() {
   const [playbookOpen, setPlaybookOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const isMobile = useIsMobile();
+  const { removed } = useAccessView();
 
   // Auto-close panels when route changes to a page without help registered
   useEffect(() => {
@@ -39,6 +75,9 @@ export function AppLayout() {
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background">
+      <Suspense fallback={null}>
+        <ShellWatchers />
+      </Suspense>
       {/* Chrome is omitted entirely when a host platform frames this module —
           see src/lib/appChrome.ts. Not hidden with CSS: the sidebar reads the
           role and the topbar the scope, and mounting them invisibly would keep
@@ -71,11 +110,16 @@ export function AppLayout() {
             </button>
           </Topbar>
         )}
+        {/* Framed by a host, the top bar is gone but the scope filters are
+            still MarCom's to offer: nothing in the host replaces them. */}
+        {!IS_MENU_VISIBLE && <EmbeddedScopeBar />}
+        <ViewAsBar />
+        <ScopeGate />
         <div className="flex-1 overflow-y-auto max-md:[&>*]:!p-4">
           {/* Route-level error isolation: a crash on one page never takes down
               the shell; keying by pathname lets navigation recover it. */}
           <ErrorBoundary key={pathname}>
-            <Outlet />
+            {removed ? <AccessRemoved /> : <GuardedPage />}
           </ErrorBoundary>
         </div>
       </main>

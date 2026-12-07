@@ -208,7 +208,18 @@ test.describe("approve flow", () => {
     // swept up the origin chip that shares it, so the extracted string stopped
     // matching the toast the moment a queued subject had agent provenance.
     const subject = (await firstRow.getByTestId("approval-subject").innerText()).trim();
-    await firstRow.getByRole("button", { name: "Approve", exact: true }).click();
+    // The button's accessible name is "Approve: <subject>", not "Approve": every
+    // row has an Approve button, and the subject is what tells a screen reader
+    // user which one they are on. Asking for the bare word matched nothing.
+    await firstRow.getByRole("button", { name: `Approve: ${subject}`, exact: true }).click();
+
+    // Approving is two steps: the row's button opens a dialog that records the
+    // decision against a version and takes a comment, which an approval may
+    // leave empty. Nothing is decided until the dialog is confirmed.
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(subject);
+    await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(dialog).toBeHidden();
 
     await expect(rows).toHaveCount(pendingCount - 1);
 

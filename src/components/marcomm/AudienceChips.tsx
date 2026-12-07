@@ -11,7 +11,7 @@ import type { AudienceKind, SuppressionReason } from "@/data/types";
 import { cn } from "@/lib/utils";
 
 const kindStyles: Record<AudienceKind, string> = {
-  customer: "bg-primary/10 text-primary border-primary/20",
+  customer: "bg-info/10 text-info border-info/20",
   employee: "bg-success/10 text-success border-success/20",
   investor: "bg-warning/10 text-warning border-warning/20",
   press: "bg-muted text-muted-foreground border-border",

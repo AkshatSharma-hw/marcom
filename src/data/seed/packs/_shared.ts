@@ -48,6 +48,7 @@ import { seedChannels, seedChannelConstraints } from '../communications';
 import { seedWorkflows, seedWorkflowStages } from '../governance';
 import { seedLifecycleStages, seedMarcomAgents } from '../module';
 import { seedPositioningFrameworks } from '../planning';
+import type { DemoPackId } from '@/lib/demoPack';
 
 /* ------------------------------------------------------------------ */
 /* Regions                                                             */
@@ -216,11 +217,13 @@ export const sharedPositioningFrameworks: readonly PositioningFramework[] = Obje
  * "expiring soon" the month after it is written, and the state coverage the
  * pack promises quietly disappears.
  *
- * The anchor is the app's demo clock, `TODAY` in
- * `src/data/selectors/campaignSelectors.ts`. It is duplicated here as a string
- * rather than imported so that the seed layer keeps no dependency on the
- * selector layer; `assertPackAnchor` below is the guard against the two
- * drifting apart, and every pack calls it at module load.
+ * The anchor is the demo clock of the four packs written against it (default,
+ * renewable, cloud, life sciences): their entry in `PACK_CLOCKS`, which is what
+ * `TODAY` in `src/data/selectors/campaignSelectors.ts` resolves to when one of
+ * them is active. A company pack runs on its own clock and writes its own dates,
+ * so this anchor does not move with it. It is kept as a string rather than read
+ * from the selector layer so the seed layer keeps no dependency on it;
+ * `packAnchorMismatch` below is the guard against the two drifting apart.
  */
 export const PACK_ANCHOR = '2026-08-13';
 
@@ -238,16 +241,32 @@ export function packAt(offset: number, hhmm = '09:00'): string {
 }
 
 /**
- * Fails loudly if a pack's anchor no longer matches the app's demo clock.
- * Called at pack module load. Without it the drift is silent and shows up as
- * a demo where nothing is "due this week" and no asset is expiring.
+ * The packs whose dates are offsets from `PACK_ANCHOR`. Named rather than derived from
+ * `PACK_CLOCKS`, so moving one of their clocks without the anchor is caught below
+ * instead of quietly dropping the pack from the check.
  */
-export function assertPackAnchor(today: string): void {
-  if (today !== PACK_ANCHOR) {
-    throw new Error(
-      `[packs/_shared] Pack anchor '${PACK_ANCHOR}' no longer matches the app clock '${today}'. Update PACK_ANCHOR in src/data/seed/packs/_shared.ts to match TODAY in src/data/selectors/campaignSelectors.ts — every pack date is an offset from it.`,
-    );
-  }
+export const ANCHORED_PACKS: readonly DemoPackId[] = Object.freeze(['default', 'renewable', 'cloud', 'lifesciences']);
+
+/**
+ * Why the app clock and the anchor disagree, or null when they do not.
+ *
+ * Only an anchored pack is checked. A company runs on its own clock, so while one is
+ * active `today` is its as-of date and differs from the anchor by design: the anchored
+ * packs are then not on screen, and a warning would fire on every company load.
+ */
+export function packAnchorMismatch(today: string, activePack: DemoPackId): string | null {
+  if (!ANCHORED_PACKS.includes(activePack) || today === PACK_ANCHOR) return null;
+  return `[packs/_shared] Pack anchor '${PACK_ANCHOR}' no longer matches the clock '${today}' of the '${activePack}' pack. Update PACK_ANCHOR in src/data/seed/packs/_shared.ts to match its entry in PACK_CLOCKS (src/lib/demoPack.ts): every date of the anchored packs is an offset from it.`;
+}
+
+/**
+ * Fails loudly if an anchored pack's clock no longer matches the anchor. Without it
+ * the drift is silent and shows up as a demo where nothing is "due this week" and no
+ * asset is expiring. Silent while a company is active.
+ */
+export function assertPackAnchor(today: string, activePack: DemoPackId): void {
+  const mismatch = packAnchorMismatch(today, activePack);
+  if (mismatch) throw new Error(mismatch);
 }
 
 /**

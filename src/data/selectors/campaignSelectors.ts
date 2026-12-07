@@ -17,9 +17,14 @@ import type {
 } from '../types';
 import { kpiAttainment } from './metricSelectors';
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { DEMO_TODAY } from "@/lib/demoClock";
 
-/** Anchor date for all schedule math — the demo's "today". */
-export const TODAY = '2026-08-13';
+/**
+ * Anchor date for all schedule math — the demo's "today". It is the active pack's
+ * as-of date (`PACK_CLOCKS` in `src/lib/demoPack.ts`), resolved once at load: the first
+ * four packs run on 2026-08-13, each company on its own data set's date.
+ */
+export const TODAY: string = DEMO_TODAY;
 
 /**
  * The demo clock as an *instant*, for anything comparing timestamps rather

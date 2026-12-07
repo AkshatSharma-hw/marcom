@@ -1,15 +1,35 @@
-import { useEffect, useState } from "react";
+import { OrgQueue } from "@/components/approvals/OrgQueue";
+import { WaitingCountContext } from "@/components/approvals/waitingCount";
+import { AssetReviewsWaiting } from "@/components/assets/AssetReviewsWaiting";
+import { PageRequestsWaiting } from "@/components/access/PageRequestsWaiting";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  Check,
+  AlarmClock,
+  ArrowUpCircle,
   CheckSquare,
   Filter,
   Gauge,
-  MessageSquareWarning,
+  Hourglass,
+  Inbox,
   ShieldAlert,
-  X,
 } from "lucide-react";
-import type { Approval } from "@/data/types";
+import { toast } from "sonner";
+import { resolveSubjectPreview } from "@/components/approvals/subjectPreview";
+import {
+  DecisionButtons,
+  DecisionDialog,
+  SourceChip,
+  TierCell,
+  type DecisionDialogContext,
+} from "@/components/approvalgov/shared";
+import { useExecutionDecisionKit } from "@/components/approvalgov/useExecutionDecision";
+import { useGovData } from "@/components/approvalgov/useGovData";
+import { VERB_OF, isMine, type QueueRow, type StepDecision } from "@/data/enterprise/approvalGov";
+import type { ApprovalDecision } from "@/data/enterprise/execution";
+import type { AIReview, Approval } from "@/data/types";
+import { getSeedDB } from "@/data/seed";
+import { useHeldCollection } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import {
   PENDING,
@@ -24,7 +44,10 @@ import { EmptyState } from "@/components/marcomm/EmptyState";
 import { KpiTile } from "@/components/marcomm/KpiTile";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { CountChip } from "@/components/platform/CountChip";
+import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
+import { approvalCounts, approvalCountsLine, openApprovals } from "@/data/selectors/approvalCounts";
 import { DEMO_NOW_MS, isPastOnDemoClock } from "@/data/selectors/campaignSelectors";
 import { originOf, type OriginInfo } from "@/data/selectors/originSelectors";
 import { cn } from "@/lib/utils";
@@ -55,6 +78,18 @@ const ORIGIN_FILTER_LABELS: Record<OriginFilter, string> = {
 };
 
 /**
+ * The cards above the queue. They narrow the same rows the origin filter does,
+ * by the two things an approver triages on: what is past its SLA, and what was
+ * escalated to them.
+ */
+type SlaFilter = "all" | "overdue" | "escalated";
+
+const SLA_FILTER_EMPTY: Record<Exclude<SlaFilter, "all">, string> = {
+  overdue: "Nothing in your queue is past its SLA",
+  escalated: "Nothing in your queue was escalated",
+};
+
+/**
  * Demo "now" — the shared instant every SLA surface measures against.
  *
  * This page used to anchor on midnight of the demo day while `blockerSelectors`
@@ -79,6 +114,26 @@ function isOverdue(a: Approval): boolean {
   return isPastOnDemoClock(a.slaDueAt);
 }
 
+/** An M7.1 approval overdue by the same test, and for the same number of days. */
+const executionDaysOverdue = (row: Pick<QueueRow, "dueAt">): number =>
+  Math.floor((DEMO_NOW_MS - Date.parse(row.dueAt)) / MS_PER_DAY);
+
+/** The decision being confirmed, whichever store its approval sits in. */
+interface PendingDecision {
+  title: string;
+  status: StepDecision;
+  /** Null for a subject with no versions. */
+  versionLabel: string | null;
+  /** APPR-001: the preview, claims, findings and blocking facts the dialog shows. */
+  context: DecisionDialogContext;
+  confirm: (comment: string) => string | null;
+}
+
+/** My queue holds both kinds of approval, in one order. */
+type QueueEntry =
+  | { kind: "approval"; dueAt: string; approval: Approval }
+  | { kind: "execution"; dueAt: string; row: QueueRow };
+
 function median(values: number[]): number {
   if (values.length === 0) return 0;
   const sorted = values.slice().sort((x, y) => x - y);
@@ -88,24 +143,121 @@ function median(values: number[]): number {
 
 export default function ApprovalsInbox() {
   const { role, currentUser } = useRole();
-  const { db, stakeholder, approvals, subjectTitle, approverName, stageName, ownsSubject, decide } =
-    useApprovalDecisions();
+  const {
+    db,
+    stakeholder,
+    approvals,
+    subjectTitle,
+    approverName,
+    stageName,
+    ownsSubject,
+    escalatedToMe,
+    versionOf,
+    decisionContextOf,
+    decide,
+  } = useApprovalDecisions();
+  // Approvals raised on /execution live in their own collection. They are read
+  // live and shown here, so an approver has one queue, not two.
+  const gov = useGovData();
+  const executionKit = useExecutionDecisionKit();
+  /* Review findings are a runtime collection, read through the store like the record page does. */
+  const reviews = useHeldCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  const [deciding, setDeciding] = useState<PendingDecision | null>(null);
   // `?focus=<approvalId>` is where BlockerLine deep-links from: the named
   // blocker on another screen lands on the exact approval holding the record up.
   const [searchParams] = useSearchParams();
   const focusId = searchParams.get("focus");
   const [tab, setTab] = useState("my-queue");
+  /* APPR-005: what the cards above the queue hold (from your team, plans, claims, budgets,
+     assets), so the empty state and the header agree with them. */
+  const [cardCounts, setCardCounts] = useState<Record<string, number>>({});
+  const reportCard = useCallback(
+    (key: string, count: number) => setCardCounts((c) => (c[key] === count ? c : { ...c, [key]: count })),
+    [],
+  );
+  const cardItems = Object.values(cardCounts).reduce((sum, n) => sum + n, 0);
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
+  const [slaFilter, setSlaFilter] = useState<SlaFilter>("all");
 
   const queue = approvals.records
     .filter(
       (a) =>
         stakeholder !== undefined &&
-        a.approverStakeholderId === stakeholder.id &&
+        (a.approverStakeholderId === stakeholder.id || escalatedToMe(a)) &&
         PENDING.includes(a.status),
     )
     .slice()
     .sort((a, b) => a.slaDueAt.localeCompare(b.slaDueAt, DEFAULT_LOCALE));
+
+  const executionOpen = gov.queue.filter((r) => r.source === "Execution" && r.open);
+  const myExecution = executionOpen.filter((r) => isMine(r, stakeholder?.id ?? ""));
+  const queueCount = queue.length + myExecution.length;
+  /* XC-007: the counts the Command center, Governance and the Board pack show, from the
+     same three stores this page reads. */
+  const counts = approvalCounts(
+    openApprovals({
+      approvals: approvals.records,
+      executionApprovals: gov.executionApprovals.records,
+      escalations: gov.escalations.records,
+    }),
+    stakeholder?.id ?? "",
+  );
+
+  /**
+   * APPR-001: the findings the last brand and compliance check recorded on a content
+   * subject. Null where the subject is not content, so the dialog draws no list.
+   */
+  const contentFindings = (a: Approval): string[] | undefined => {
+    const contentId =
+      a.subjectEntity === "Content"
+        ? a.subjectId
+        : a.subjectEntity === "ContentVersion"
+          ? db.contentVersions.find((v) => v.id === a.subjectId)?.contentId
+          : undefined;
+    if (!contentId) return undefined;
+    const latest = reviews.records
+      .filter((r) => r.subjectId === contentId)
+      .reduce<AIReview | undefined>((best, r) => (!best || r.ranAt > best.ranAt ? r : best), undefined);
+    return (latest?.findings ?? [])
+      .filter((f) => f.severity !== "pass")
+      .map((f) => `${f.severity === "block" ? "Blocks" : "Warns"}: ${f.message}`);
+  };
+
+  /** Asks for the comment first. A refusal keeps the dialog open with what was typed. */
+  const pickApproval = (a: Approval, status: StepDecision) =>
+    setDeciding({
+      title: subjectTitle(a.subjectEntity, a.subjectId),
+      status,
+      versionLabel: versionOf(a)?.label ?? null,
+      context: {
+        ...decisionContextOf(a),
+        preview: resolveSubjectPreview(db, a, role),
+        ...(a.subjectEntity === "Asset" ? executionKit.assetContext(a.subjectId) : { findings: contentFindings(a) }),
+      },
+      confirm: (comment) =>
+        decide(a, status, VERB_OF[status], comment) ? null : "This decision was not saved.",
+    });
+
+  const pickExecution = (row: QueueRow, status: StepDecision) =>
+    setDeciding({
+      title: row.title,
+      status,
+      versionLabel: gov.versionOf(row.subjectEntity, row.subjectId)?.label ?? null,
+      context: {
+        ...executionKit.contextOf(row),
+        preview: resolveSubjectPreview(db, { subjectEntity: "Asset", subjectId: row.subjectId }, role),
+      },
+      confirm: (comment) => {
+        const result = executionKit.decide(row, status as ApprovalDecision, comment);
+        if (result.ok === false) {
+          return Object.values(result.errors)[0] ?? "This decision was not saved.";
+        }
+        toast.success(`${VERB_OF[status]} '${row.title}'`, {
+          description: `${row.id} · decision recorded`,
+        });
+        return null;
+      },
+    });
 
   /** Origin of the approval's *subject* — that is the thing a person reviews. */
   const subjectOrigin = (approval: Approval): OriginInfo =>
@@ -119,15 +271,36 @@ export default function ApprovalsInbox() {
   const subjectBlocker = (approval: Approval) =>
     blockerFor(db, approval.subjectEntity, approval.subjectId);
 
-  const proposedInQueue = queue.filter(
-    (a) => subjectOrigin(a).origin === "agent",
-  ).length;
+  const rowOrigin = (row: QueueRow): OriginInfo => originOf(db, row.subjectEntity, row.subjectId);
 
-  const visibleQueue = queue.filter((a) => {
+  const proposedInQueue =
+    queue.filter((a) => subjectOrigin(a).origin === "agent").length +
+    myExecution.filter((r) => rowOrigin(r).origin === "agent").length;
+
+  const passesOrigin = (origin: OriginInfo): boolean => {
     if (originFilter === "all") return true;
-    const proposed = subjectOrigin(a).origin === "agent";
+    const proposed = origin.origin === "agent";
     return originFilter === "proposed" ? proposed : !proposed;
-  });
+  };
+
+  /* The same two tests the SLA board applies, so a card here and a tile there
+     can never disagree about one approval. */
+  const entryOverdue = (entry: QueueEntry): boolean =>
+    entry.kind === "approval" ? isOverdue(entry.approval) : isPastOnDemoClock(entry.row.dueAt);
+  const entryEscalated = (entry: QueueEntry): boolean =>
+    (entry.kind === "approval" ? entry.approval.status : entry.row.status) === "Escalated";
+  const passesSla = (entry: QueueEntry): boolean =>
+    slaFilter === "all" || (slaFilter === "overdue" ? entryOverdue(entry) : entryEscalated(entry));
+
+  const originEntries: QueueEntry[] = [
+    ...queue
+      .filter((a) => passesOrigin(subjectOrigin(a)))
+      .map((approval): QueueEntry => ({ kind: "approval", dueAt: approval.slaDueAt, approval })),
+    ...myExecution
+      .filter((r) => passesOrigin(rowOrigin(r)))
+      .map((row): QueueEntry => ({ kind: "execution", dueAt: row.dueAt, row })),
+  ].sort((a, b) => a.dueAt.localeCompare(b.dueAt, DEFAULT_LOCALE));
+  const visibleEntries = originEntries.filter(passesSla);
 
   // ── SLA board (org-wide, live off the same collection) ──
   const showSlaBoard = SLA_BOARD_ROLES.includes(role);
@@ -137,19 +310,26 @@ export default function ApprovalsInbox() {
     .slice()
     .sort((a, b) => a.slaDueAt.localeCompare(b.slaDueAt, DEFAULT_LOCALE));
 
-  const overdueCount = pendingAll.filter(isOverdue).length;
-  const escalatedCount = pendingAll.filter((a) => a.status === "Escalated").length;
-  const medianWaitDays = median(
-    pendingAll.map((a) => (DEMO_NOW_MS - Date.parse(a.createdAt)) / MS_PER_DAY),
-  );
+  const openAll = counts.openOnYourBrands.length;
+  const overdueCount = counts.pastSla.length;
+  const escalatedCount =
+    pendingAll.filter((a) => a.status === "Escalated").length +
+    executionOpen.filter((r) => r.status === "Escalated").length;
+  const medianWaitDays = median([
+    ...pendingAll.map((a) => (DEMO_NOW_MS - Date.parse(a.createdAt)) / MS_PER_DAY),
+    ...executionOpen.map((r) => (DEMO_NOW_MS - Date.parse(r.requestedAt)) / MS_PER_DAY),
+  ]);
 
   // ── Deep-link focus ──
   const focusedApproval = focusId
     ? (approvals.records.find((a) => a.id === focusId) ?? null)
     : null;
-  const focusInQueue = focusedApproval !== null && queue.some((a) => a.id === focusId);
+  const focusInQueue =
+    (focusedApproval !== null && queue.some((a) => a.id === focusId)) ||
+    myExecution.some((r) => r.id === focusId);
   const focusInSlaBoard =
-    focusedApproval !== null && pendingAll.some((a) => a.id === focusId);
+    (focusedApproval !== null && pendingAll.some((a) => a.id === focusId)) ||
+    executionOpen.some((r) => r.id === focusId);
 
   // A blocker link may point at an approval that belongs to someone else's
   // queue; when the SLA board can show it, open that tab instead of leaving the
@@ -194,11 +374,14 @@ export default function ApprovalsInbox() {
         focusedApproval.approverStakeholderId === stakeholder.id));
 
   const workload = Array.from(
-    pendingAll.reduce((acc, a) => {
-      const entry = acc.get(a.approverStakeholderId) ?? { open: 0, overdue: 0 };
+    [
+      ...pendingAll.map((a) => ({ approverId: a.approverStakeholderId, late: isOverdue(a) })),
+      ...executionOpen.map((r) => ({ approverId: r.approverStakeholderId, late: isPastOnDemoClock(r.dueAt) })),
+    ].reduce((acc, { approverId, late }) => {
+      const entry = acc.get(approverId) ?? { open: 0, overdue: 0 };
       entry.open += 1;
-      if (isOverdue(a)) entry.overdue += 1;
-      return acc.set(a.approverStakeholderId, entry);
+      if (late) entry.overdue += 1;
+      return acc.set(approverId, entry);
     }, new Map<string, { open: number; overdue: number }>()),
   ).sort((a, b) => b[1].open - a[1].open);
 
@@ -215,19 +398,21 @@ export default function ApprovalsInbox() {
   );
 
   const myQueue =
-    queue.length === 0 ? (
+    queueCount === 0 ? (
       <EmptyState
         icon={CheckSquare}
-        title="No approvals waiting"
+        title={cardItems > 0 ? "No other approvals assigned to you" : "No approvals waiting"}
         hint={
-          stakeholder === undefined
+          cardItems > 0
+            ? `The ${cardItems === 1 ? "item" : `${cardItems} items`} above ${cardItems === 1 ? "is" : "are"} waiting on you; nothing else is assigned to ${stakeholder?.name ?? "you"}.`
+            : stakeholder === undefined
             ? `No seeded stakeholder holds the ${role} role, so no approval queue can be resolved for this identity. Sign in as a role that has one.`
-            : pendingAll.length > 0
-              ? `Nothing is assigned to ${stakeholder.name}. ${pendingAll.length} ${pendingAll.length === 1 ? "approval is" : "approvals are"} open across the org, each waiting on a different approver.`
-              : "Nothing is assigned to you, and no approval anywhere in the org is still open. New requests appear here as they are raised."
+            : openAll > 0
+              ? `Nothing is assigned to ${stakeholder.name}. ${openAll} ${openAll === 1 ? "approval is" : "approvals are"} open on your brands, each waiting on a different approver.`
+              : "Nothing is assigned to you, and no approval on your brands is still open. New requests appear here as they are raised."
         }
         action={
-          showSlaBoard && pendingAll.length > 0
+          showSlaBoard && openAll > 0
             ? { label: "View SLA board", onClick: () => setTab("sla-board") }
             : undefined
         }
@@ -238,22 +423,51 @@ export default function ApprovalsInbox() {
           Segregation of duties: an approval whose subject you own or authored is
           locked for you — another approver must decide it.
         </p>
+        <StatusFilterCards
+          label="Filter your queue by SLA position"
+          value={slaFilter}
+          onChange={(next) => setSlaFilter(next)}
+          options={[
+            { value: "all", label: "All pending", count: originEntries.length, icon: <Inbox /> },
+            {
+              value: "overdue",
+              label: "Past SLA",
+              count: originEntries.filter(entryOverdue).length,
+              tone: "destructive",
+              icon: <AlarmClock />,
+            },
+            {
+              value: "escalated",
+              label: "Escalated",
+              count: originEntries.filter(entryEscalated).length,
+              tone: "warning",
+              icon: <ArrowUpCircle />,
+            },
+          ]}
+        />
         <div className="flex flex-wrap items-center gap-2">
           <Filter className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
           <span className="text-xs text-muted-foreground">Origin</span>
           {originFilterControl}
           <span className="text-xs text-muted-foreground">
-            {visibleQueue.length} of {queue.length} shown
+            {visibleEntries.length} of {queueCount} shown
           </span>
         </div>
-        {visibleQueue.length === 0 ? (
+        {visibleEntries.length === 0 && slaFilter !== "all" && originEntries.length > 0 ? (
+          <EmptyState
+            icon={Filter}
+            title={SLA_FILTER_EMPTY[slaFilter]}
+            hint={`${originEntries.length} ${originEntries.length === 1 ? "approval is" : "approvals are"} in this view, and none matches this card. Each card counts the same SLA dates and statuses the rows show.`}
+            action={{ label: "Show all pending", onClick: () => setSlaFilter("all") }}
+          />
+        ) : visibleEntries.length === 0 ? (
           <EmptyState
             icon={Filter}
             title={`No ${ORIGIN_FILTER_LABELS[originFilter].toLowerCase()} items in your queue`}
             hint={
               originFilter === "proposed"
-                ? `None of your ${queue.length} open ${queue.length === 1 ? "approval" : "approvals"} has a subject an agent produced — origin is read from the subject's provenance, so this stays empty until an agent-produced record reaches you.`
-                : `Every one of your ${queue.length} open ${queue.length === 1 ? "approval" : "approvals"} has an agent-produced subject.`
+                ? `None of your ${queueCount} open ${queueCount === 1 ? "approval" : "approvals"} has a subject an agent produced — origin is read from the subject's provenance, so this stays empty until an agent-produced record reaches you.`
+                : `Every one of your ${queueCount} open ${queueCount === 1 ? "approval" : "approvals"} has an agent-produced subject.`
             }
             action={{ label: "Show all", onClick: () => setOriginFilter("all") }}
           />
@@ -271,7 +485,49 @@ export default function ApprovalsInbox() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visibleQueue.map((a) => {
+                {visibleEntries.map((entry) => {
+                  if (entry.kind === "execution") {
+                    const { row } = entry;
+                    return (
+                      <TableRow
+                        key={row.id}
+                        id={`approval-${row.id}`}
+                        className={cn(row.id === focusId && "bg-accent")}
+                      >
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link
+                              to={row.href}
+                              className="font-medium text-info hover:underline"
+                              data-testid="approval-subject"
+                            >
+                              {row.title}
+                            </Link>
+                            <SourceChip source={row.source} />
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs text-muted-foreground">{row.id}</div>
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {row.subjectEntity}
+                          <TierCell row={row} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm tabular-nums">
+                          {fmtDate(row.dueAt)}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={row.status} />
+                        </TableCell>
+                        <TableCell>
+                          <DecisionButtons
+                            title={row.title}
+                            approveAndRejectOnly
+                            onPick={(status) => pickExecution(row, status)}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  }
+                  const a = entry.approval;
                   const locked = ownsSubject(a);
                   const origin = subjectOrigin(a);
                   return (
@@ -293,14 +549,14 @@ export default function ApprovalsInbox() {
                               that shares this row. */}
                           <Link
                             to={`/approvals/${a.id}`}
-                            className="font-medium text-primary hover:underline"
+                            className="font-medium text-info hover:underline"
                             data-testid="approval-subject"
                           >
                             {subjectTitle(a.subjectEntity, a.subjectId)}
                           </Link>
                           <OriginChip info={origin} />
                         </div>
-                        <div className="mt-0.5 text-xs text-muted-foreground">{a.id}</div>
+                        <div className="mt-0.5 font-mono text-xs text-muted-foreground">{a.id}</div>
                       </TableCell>
                       <TableCell className="text-sm">{a.subjectEntity}</TableCell>
                       <TableCell className="whitespace-nowrap text-sm tabular-nums">
@@ -314,40 +570,11 @@ export default function ApprovalsInbox() {
                         />
                       </TableCell>
                       <TableCell>
-                        <div className="flex justify-end gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            disabled={locked}
-                            onClick={() => decide(a, "Approved", "Approved")}
-                          >
-                            <Check className="mr-1 h-3.5 w-3.5" />
-                            Approve
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            disabled={locked}
-                            onClick={() =>
-                              decide(a, "Changes Requested", "Requested changes on")
-                            }
-                          >
-                            <MessageSquareWarning className="mr-1 h-3.5 w-3.5" />
-                            Request changes
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                            disabled={locked}
-                            onClick={() => decide(a, "Rejected", "Rejected")}
-                          >
-                            <X className="mr-1 h-3.5 w-3.5" />
-                            Reject
-                          </Button>
-                        </div>
+                        <DecisionButtons
+                          title={subjectTitle(a.subjectEntity, a.subjectId)}
+                          disabled={locked}
+                          onPick={(status) => pickApproval(a, status)}
+                        />
                         {locked && (
                           <div className="mt-1.5 flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
                             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
@@ -368,26 +595,40 @@ export default function ApprovalsInbox() {
 
   const slaBoard = (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiTile label="Open approvals" value={pendingAll.length} sub="Org-wide, pending decision" />
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiTile
+          label="Open approvals"
+          value={openAll}
+          sub="Org-wide, pending decision"
+          icon={<Inbox />}
+          count={`${workload.length} ${workload.length === 1 ? "approver" : "approvers"}`}
+        />
         <KpiTile
           label="Overdue"
-          value={
-            <span className={overdueCount > 0 ? "text-rose-500" : undefined}>
-              {overdueCount}
-            </span>
-          }
+          value={overdueCount}
+          tone={overdueCount > 0 ? "destructive" : "neutral"}
+          alert={overdueCount > 0}
           sub="Past SLA due date"
+          icon={<AlarmClock />}
+          count={`of ${openAll} open`}
         />
-        <KpiTile label="Escalated" value={escalatedCount} sub="Raised past the assigned stage" />
+        <KpiTile
+          label="Escalated"
+          value={escalatedCount}
+          tone={escalatedCount > 0 ? "warning" : "neutral"}
+          sub="Raised past the assigned stage"
+          icon={<ArrowUpCircle />}
+          count={`of ${openAll} open`}
+        />
         <KpiTile
           label="Median days waiting"
           value={medianWaitDays.toFixed(1)}
           sub="Since approval was requested"
+          icon={<Hourglass />}
         />
       </div>
 
-      {pendingAll.length === 0 ? (
+      {openAll === 0 ? (
         <EmptyState
           icon={Gauge}
           title="No open approvals"
@@ -397,6 +638,17 @@ export default function ApprovalsInbox() {
         <>
           <Card>
             <CardContent className="p-0">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">Awaiting a decision</div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Every pending approval in the org, earliest SLA due date first. Select a subject to open its record.
+                  </p>
+                </div>
+                <CountChip>
+                  {overdueCount} of {openAll} past SLA
+                </CountChip>
+              </div>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -425,13 +677,13 @@ export default function ApprovalsInbox() {
                           <div className="flex flex-wrap items-center gap-2">
                             <Link
                               to={`/approvals/${a.id}`}
-                              className="font-medium text-primary hover:underline"
+                              className="font-medium text-info hover:underline"
                             >
                               {subjectTitle(a.subjectEntity, a.subjectId)}
                             </Link>
                             <OriginChip info={origin} />
                           </div>
-                          <div className="mt-0.5 text-xs text-muted-foreground">{a.id}</div>
+                          <div className="mt-0.5 font-mono text-xs text-muted-foreground">{a.id}</div>
                         </TableCell>
                         <TableCell className="text-sm">
                           {approverName(a.approverStakeholderId)}
@@ -442,13 +694,50 @@ export default function ApprovalsInbox() {
                         </TableCell>
                         <TableCell className="text-right text-sm tabular-nums">
                           {overdueBy > 0 ? (
-                            <span className="font-medium text-rose-500">{overdueBy}</span>
+                            <span className="font-medium text-destructive">{overdueBy}</span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
                         </TableCell>
                         <TableCell>
                           <StatusBadge status={a.status} />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {executionOpen.map((r) => {
+                    const overdueBy = executionDaysOverdue(r);
+                    return (
+                      <TableRow
+                        key={r.id}
+                        id={`approval-${r.id}`}
+                        className={cn(r.id === focusId && "bg-accent")}
+                      >
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link to={r.href} className="font-medium text-info hover:underline">
+                              {r.title}
+                            </Link>
+                            <SourceChip source={r.source} />
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs text-muted-foreground">{r.id}</div>
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {approverName(r.approverStakeholderId)}
+                        </TableCell>
+                        <TableCell className="text-sm">{r.route}</TableCell>
+                        <TableCell className="whitespace-nowrap text-sm tabular-nums">
+                          {fmtDate(r.dueAt)}
+                        </TableCell>
+                        <TableCell className="text-right text-sm tabular-nums">
+                          {overdueBy > 0 ? (
+                            <span className="font-medium text-destructive">{overdueBy}</span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={r.status} />
                         </TableCell>
                       </TableRow>
                     );
@@ -460,8 +749,16 @@ export default function ApprovalsInbox() {
 
           <Card>
             <CardContent className="p-0">
-              <div className="border-b px-4 py-3 text-sm font-medium">
-                Workload by approver
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">Workload by approver</div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Open approvals held by each approver, and how many of them are past SLA.
+                  </p>
+                </div>
+                <CountChip>
+                  {workload.length} {workload.length === 1 ? "approver" : "approvers"}
+                </CountChip>
               </div>
               <Table>
                 <TableHeader>
@@ -482,7 +779,7 @@ export default function ApprovalsInbox() {
                       </TableCell>
                       <TableCell className="text-right text-sm tabular-nums">
                         {counts.overdue > 0 ? (
-                          <span className="font-medium text-rose-500">{counts.overdue}</span>
+                          <span className="font-medium text-destructive">{counts.overdue}</span>
                         ) : (
                           <span className="text-muted-foreground">0</span>
                         )}
@@ -502,10 +799,10 @@ export default function ApprovalsInbox() {
     <div className="space-y-4 p-6">
       <PageHeader
         title="Approvals"
-        description={`Items waiting on ${currentUser.name} (${role})`}
+        description={`Items waiting on ${currentUser.name} (${role}) · ${approvalCountsLine(counts)}${cardItems > 0 ? ` · ${cardItems} more waiting on you below` : ""}`}
         actions={
           proposedInQueue > 0 ? (
-            <span className="inline-flex items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+            <span className="inline-flex items-center rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
               {proposedInQueue} proposed awaiting review
             </span>
           ) : undefined
@@ -518,12 +815,24 @@ export default function ApprovalsInbox() {
           {focusRecordReachable && focusedApproval && (
             <Button asChild size="sm" variant="outline" className="h-6 px-2 text-xs">
               <Link to={`/approvals/${focusedApproval.id}`}>
-                Open {focusedApproval.id}
+                {/* XC-012: the button names the item; its id stays secondary. */}
+                Open {subjectTitle(focusedApproval.subjectEntity, focusedApproval.subjectId)}{" "}
+                <span className="font-mono text-[10px] text-muted-foreground">{focusedApproval.id}</span>
               </Link>
             </Button>
           )}
         </div>
       )}
+
+      <WaitingCountContext.Provider value={reportCard}>
+        <OrgQueue />
+
+        {/* WF-004: asset approvals waiting on this person, decided in Asset operations. */}
+        <AssetReviewsWaiting />
+
+        {/* XC-017: page-access requests waiting on the Platform Admin. */}
+        <PageRequestsWaiting />
+      </WaitingCountContext.Provider>
 
       {showSlaBoard ? (
         <Tabs value={tab} onValueChange={setTab}>
@@ -540,6 +849,17 @@ export default function ApprovalsInbox() {
         </Tabs>
       ) : (
         myQueue
+      )}
+
+      {deciding && (
+        <DecisionDialog
+          title={deciding.title}
+          status={deciding.status}
+          versionLabel={deciding.versionLabel}
+          context={deciding.context}
+          onConfirm={deciding.confirm}
+          onClose={() => setDeciding(null)}
+        />
       )}
     </div>
   );

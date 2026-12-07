@@ -40,8 +40,8 @@ import { runsForRecord } from "@/data/selectors/agentRunSelectors";
 import { linksTo } from "@/data/selectors/graphSelectors";
 import { originOf } from "@/data/selectors/originSelectors";
 import { getSeedDB } from "@/data/seed";
-import { useLiveDBWith } from "@/data/useLiveDB";
-import { useAuditTrail, useCollection } from "@/store/DataStore";
+import { useLiveDBWith, useHeldCollection } from "@/data/useLiveDB";
+import { useAuditTrail } from "@/store/DataStore";
 import { useRole } from "@/lib/rbac";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import type { AgentRun, EntityName, SeedDB } from "@/data/types";
@@ -95,7 +95,7 @@ export function AgentActivityRail({
 }: AgentActivityRailProps) {
   // Runs live in the store under "agentRuns" so a run started from a surface in
   // the app is on the same timeline as the seeded ledger.
-  const runsCol = useCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
+  const runsCol = useHeldCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
   const overrides = useMemo(() => ({ agentRuns: runsCol.records }), [runsCol.records]);
   const db = useLiveDBWith(overrides);
   const runtimeAudit = useAuditTrail();

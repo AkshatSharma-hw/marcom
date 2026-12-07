@@ -372,6 +372,7 @@ const COMMUNICATION_STATUSES: Record<CommunicationStatus, null> = {
   Completed: null,
   Archived: null,
   Killed: null,
+  Withdrawn: null,
 };
 const APPROVAL_STATUSES: Record<ApprovalStatus, null> = {
   Requested: null,

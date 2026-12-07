@@ -29,6 +29,15 @@
  *     actually returned, and links to each of them. An action is never
  *     reported as prose alone, and a run that produced nothing is recorded as
  *     failed rather than dressed up.
+ *
+ * It is GOVERNED by the X2 AI context layer (src/data/enterprise/aiContext.ts):
+ *
+ *   - the router reads only the live source list, and answers as this identity,
+ *     inside the brands it holds and the active scope;
+ *   - an answer with no source says so, and a low-confidence answer shows a flag
+ *     and is logged for the model owner;
+ *   - an answer that touches claims or budget goes to the review queue, and its
+ *     copy action stays disabled until a person has approved that exact text.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -38,7 +47,9 @@ import {
   ArrowUpRight,
   Bot,
   ChevronDown,
+  ClipboardCopy,
   FileText,
+  Flag,
   Info,
   MessageSquare,
   Send,
@@ -57,7 +68,41 @@ import {
 } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/marcomm/EmptyState";
-import { useLiveDBWith } from "@/data/useLiveDB";
+import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import {
+  AI_CONTEXT_COLLECTIONS,
+  NO_SOURCE_HINT,
+  NO_SOURCE_LABEL,
+  allowedSourceIds,
+  assistantAccess,
+  badgeStatus,
+  brandReachable,
+  campaignReachable,
+  copyState,
+  offersCopy,
+  findFlag,
+  findReview,
+  flagDraft,
+  flagPrompt,
+  getAiContextSeed,
+  getAssistantKnowledge,
+  hasNoSource,
+  isFlagged,
+  reachLabel,
+  reviewDraft,
+  reviewTopics,
+  sourceProfile,
+  type AssistantKnowledge,
+  type ContextSource,
+  type CopyState,
+  type FlaggedAnswer,
+  type OutputReview,
+} from "@/data/enterprise/aiContext";
+import { BRAND_COLLECTIONS, getBrandMarketSeed, type Claim, type GuardrailRule } from "@/data/enterprise/brandMarket";
+import { LEARNING_COLLECTIONS, getLearningSeed, type Playbook } from "@/data/enterprise/learning";
+import { SCORECARD_COLLECTIONS, getScorecardSeed, type GovernedKpi } from "@/data/enterprise/scorecard";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import { useLiveDBWith, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";
 import type {
   AgentRun,
@@ -65,11 +110,14 @@ import type {
   Content,
   ContentVersion,
 } from "@/data/types";
-import { nextId, useCollection } from "@/store/DataStore";
+import { nextId } from "@/store/DataStore";
 import { aiService } from "@/services/ai";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useRole } from "@/lib/rbac";
+import { canReachPath, useRole } from "@/lib/rbac";
+import { useScope } from "@/lib/scope";
+import { useBudgetBook } from "@/components/finance/useBudgetBook";
+import { campaignAllocation, campaignBurn, campaignCommitted, scopeTotal } from "@/data/enterprise/budgetBook";
 import { cn } from "@/lib/utils";
 import {
   buildActionReceipt,
@@ -78,6 +126,7 @@ import {
   routeIntent,
   startersFor,
   type CopilotActionPlan,
+  type CopilotBudgetFigures,
   type CopilotActionReceipt,
   type CopilotAnswer,
   type CopilotConfidence,
@@ -93,7 +142,7 @@ const GENERATOR = "simulated-ai · deterministic";
 const CONFIDENCE_STYLES: Record<CopilotConfidence, string> = {
   high: "border-success/20 bg-success/10 text-success",
   medium: "border-warning/20 bg-warning/10 text-warning",
-  low: "border-border bg-muted text-muted-foreground",
+  low: "border-warning/20 bg-warning/10 text-warning",
 };
 
 interface UserTurn {
@@ -140,15 +189,25 @@ function nextDraftVersion(versions: ContentVersion[]): string {
 function AgentBubble({
   answer,
   ran,
+  review,
+  copy,
+  canOpen,
   onNavigate,
   onRun,
+  onCopy,
 }: {
   answer: CopilotAnswer;
   /** True once this turn's action has been executed — it runs once. */
   ran: boolean;
+  /** The queue record for this exact text, when it needed one. */
+  review: OutputReview | undefined;
+  copy: CopyState;
+  /** Whether the signed-in role can open a route. */
+  canOpen: (to: string) => boolean;
   /** Suggested-action navigation. The rail stays open behind the route change. */
   onNavigate: (to: string) => void;
   onRun: (plan: CopilotActionPlan) => void;
+  onCopy: () => void;
 }) {
   const [explainOpen, setExplainOpen] = useState(false);
   const ActionIcon = answer.action?.kind === "compliance-review" ? ShieldAlert : Wand2;
@@ -179,7 +238,23 @@ function AgentBubble({
           <span className="inline-flex items-center rounded-full border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
             {answer.intent}
           </span>
+          {hasNoSource(answer) && (
+            <span
+              className="inline-flex items-center rounded-full border border-dashed bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+              title={NO_SOURCE_HINT}
+            >
+              {NO_SOURCE_LABEL}
+            </span>
+          )}
         </div>
+
+        {/* FR-X2.04: the flag and the prompt sit with the answer, not in a tooltip. */}
+        {isFlagged(answer) && (
+          <p className="flex items-start gap-1.5 rounded-md border border-warning/20 bg-warning/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-warning">
+            <Flag className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{flagPrompt(answer)} Logged for the model owner.</span>
+          </p>
+        )}
 
         {/* An action is offered with its consequences stated first: what it
             writes, and where those records land. */}
@@ -215,6 +290,24 @@ function AgentBubble({
             <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
               Sources
             </p>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              Read from{" "}
+              {answer.sources.map((id, i) => {
+                const source = sourceProfile(id);
+                return (
+                  <span key={id}>
+                    {i > 0 && ", "}
+                    {canOpen(source.route) ? (
+                      <Link to={source.route} className="text-info underline-offset-2 hover:underline">
+                        {source.name}
+                      </Link>
+                    ) : (
+                      source.name
+                    )}
+                  </span>
+                );
+              })}
+            </p>
             <div className="flex flex-wrap gap-1.5">
               {answer.citations.map((citation, i) =>
                 citation.to ? (
@@ -238,6 +331,41 @@ function AgentBubble({
               )}
             </div>
           </div>
+        )}
+
+        {/* FR-X2.03: the button is the gate. An output that touches claims or budget
+            stays disabled until a person approves this exact text. AIC-007: a refusal or
+            an answer no source backs is never offered for an asset. */}
+        {offersCopy(answer) && (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-[11px]"
+              disabled={!copy.allowed}
+              onClick={onCopy}
+            >
+              <ClipboardCopy className="mr-1.5 h-3 w-3 shrink-0" aria-hidden="true" />
+              Copy into asset
+            </Button>
+            {review && <StatusBadge status={badgeStatus(review.status)}>{review.status}</StatusBadge>}
+          </div>
+          {copy.reason && (
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {copy.reason}
+              {review?.status === "Awaiting review" && canOpen("/ai-context") && (
+                <>
+                  {" "}
+                  <Link to="/ai-context?tab=review" className="text-info underline-offset-2 hover:underline">
+                    Open the review queue
+                  </Link>
+                </>
+              )}
+            </p>
+          )}
+        </div>
         )}
 
         <Collapsible open={explainOpen} onOpenChange={setExplainOpen}>
@@ -286,6 +414,7 @@ function AgentBubble({
 
 export function CopilotPanel() {
   const { role, currentUser } = useRole();
+  const { brandId, businessUnitId, regionId } = useScope();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const isMobile = useIsMobile();
@@ -293,9 +422,31 @@ export function CopilotPanel() {
   // Write handles for the collections an action touches. Same collection ids
   // the content studio and governance surfaces use, so a record written here
   // is the same record they render.
-  const versionsCol = useCollection<ContentVersion>("contentVersions", getSeedDB().contentVersions);
-  const reviewsCol = useCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
-  const runsCol = useCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
+  const versionsCol = useHeldCollection<ContentVersion>("contentVersions", getSeedDB().contentVersions);
+  const reviewsCol = useHeldCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  const runsCol = useHeldCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
+
+  // X2: the live list and the queues. A change on the AI context page reaches the
+  // next question, and an approval there enables the copy button here.
+  const contextSeed = getAiContextSeed();
+  const sourcesCol = useHeldCollection<ContextSource>(AI_CONTEXT_COLLECTIONS.sources, contextSeed.sources);
+  const outputReviewsCol = useHeldCollection<OutputReview>(AI_CONTEXT_COLLECTIONS.reviews, contextSeed.reviews);
+  const flagsCol = useHeldCollection<FlaggedAnswer>(AI_CONTEXT_COLLECTIONS.flags, contextSeed.flags);
+  // What the owning modules edit is what the assistant reads, not the shipped seed.
+  const claimsCol = useHeldCollection<Claim>(BRAND_COLLECTIONS.claims, getBrandMarketSeed().claims);
+  const rulesCol = useHeldCollection<GuardrailRule>(BRAND_COLLECTIONS.rules, getBrandMarketSeed().rules);
+  const dictionaryCol = useHeldCollection<GovernedKpi>(SCORECARD_COLLECTIONS.dictionary, getScorecardSeed().dictionary);
+  const playbooksCol = useHeldCollection<Playbook>(LEARNING_COLLECTIONS.playbooks, getLearningSeed().playbooks);
+  const knowledge = useMemo<AssistantKnowledge>(
+    () => ({
+      ...getAssistantKnowledge(),
+      claims: claimsCol.records,
+      rules: rulesCol.records,
+      kpis: dictionaryCol.records,
+      playbooks: playbooksCol.records,
+    }),
+    [claimsCol.records, rulesCol.records, dictionaryCol.records, playbooksCol.records],
+  );
 
   // `useLiveDB` does not yet carry agentRuns as a live collection, so the
   // ledger is layered on here — otherwise the rail would write runs it could
@@ -310,26 +461,53 @@ export function CopilotPanel() {
   const nextTurnId = useRef(0);
   const logRef = useRef<HTMLDivElement>(null);
 
+  // A conversation belongs to the identity that had it. One role's answers must
+  // not stay on screen, or feed a follow-up, once another has signed in.
+  useEffect(() => {
+    setTurns([]);
+    setRanTurnIds([]);
+  }, [role]);
+
   /** The route the asker is on — parsed by the router, not by this component. */
   const page = useMemo(() => pageContextForPath(pathname), [pathname]);
 
   /** Readable label for the record on the page, when there is one. */
-  const pageRecordLabel = useMemo(() => {
-    if (page.entity === "Campaign") {
-      return db.campaigns.find((c) => c.id === page.id)?.name;
-    }
-    if (page.entity === "Content") {
-      return db.contents.find((c) => c.id === page.id)?.title;
-    }
-    return undefined;
-  }, [db.campaigns, db.contents, page]);
-
   // The signed-in identity maps to the seed stakeholder holding that role —
   // the same join the approvals inbox uses, so "pending on me" agrees with it.
   const stakeholderId = useMemo(
     () => db.stakeholders.find((s) => s.role === role)?.id,
     [db.stakeholders, role],
   );
+
+  const scope = useMemo(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
+  /* XC-007: the money the copilot quotes is the budget book's, for the same scope the
+     Command center and /budget read, so the three agree. Data only. */
+  const { book, limits } = useBudgetBook();
+  const budget = useMemo<CopilotBudgetFigures>(() => {
+    const units = db.businessUnits.filter((bu) => !businessUnitId || bu.id === businessUnitId).map((bu) => bu.id);
+    const total = scopeTotal(book, { ...scope, ...limits }, units);
+    return {
+      planned: total.planned,
+      committed: total.committed,
+      committedOf: (campaignId) => (campaignAllocation(book, campaignId) === null ? null : campaignCommitted(book, campaignId)),
+      burnOf: (campaignId) => campaignBurn(book, campaignId),
+    };
+  }, [book, limits, db.businessUnits, businessUnitId, scope]);
+  const access = useMemo(() => assistantAccess(db, role, stakeholderId, scope), [db, role, stakeholderId, scope]);
+
+  const pageRecordLabel = useMemo(() => {
+    if (page.entity === "Campaign") {
+      const campaign = db.campaigns.find((c) => c.id === page.id);
+      if (!campaign || !campaignReachable(access, campaign)) return undefined;
+      return campaign.classification === "Restricted" && !access.restrictedVisible ? "Restricted campaign" : campaign.name;
+    }
+    if (page.entity === "Content") {
+      const content = db.contents.find((c) => c.id === page.id);
+      if (!content || !brandReachable(access, content.brandId)) return undefined;
+      return content.classification === "Restricted" && !access.restrictedVisible ? "Restricted content" : content.title;
+    }
+    return undefined;
+  }, [access, db.campaigns, db.contents, page]);
 
   const appendAgentTurn = useCallback((answer: CopilotAnswer) => {
     setTurns((prev) =>
@@ -361,14 +539,44 @@ export function CopilotPanel() {
         priorExplanation: lastAgent?.answer.explanation,
         priorConfidence: lastAgent?.answer.confidence,
         priorCitations: lastAgent?.answer.citations,
+        priorSources: lastAgent?.answer.sources,
+        allowedSourceIds: allowedSourceIds(sourcesCol.records),
+        scope,
+        knowledge,
+        budget,
       });
+
+      // FR-X2.03 and FR-X2.04. One record per exact text, however often it is asked.
+      if (reviewTopics(answer.sources).length > 0 && !findReview(outputReviewsCol.records, answer, access.stakeholderId)) {
+        outputReviewsCol.createIn(reviewDraft(text, answer, access, DEMO_NOW_ISO, db.stakeholders), "AOR-");
+      }
+      if (isFlagged(answer) && !findFlag(flagsCol.records, text, answer, access.stakeholderId)) {
+        flagsCol.createIn(flagDraft(text, answer, access), "AFL-");
+      }
 
       const userTurn: UserTurn = { kind: "user", id: nextTurnId.current++, text };
       const agentTurn: AgentTurn = { kind: "agent", id: nextTurnId.current++, answer };
       setTurns((prev) => [...prev, userTurn, agentTurn].slice(-MAX_TURNS));
       setDraft("");
     },
-    [db, page, role, stakeholderId, turns],
+    [access, budget, db, flagsCol, knowledge, outputReviewsCol, page, role, scope, sourcesCol.records, stakeholderId, turns],
+  );
+
+  /** Re-checks the gate rather than trusting that the button was enabled. */
+  const copyOutput = useCallback(
+    async (answer: CopilotAnswer) => {
+      const review = findReview(outputReviewsCol.records, answer, access.stakeholderId);
+      if (!copyState(answer, review).allowed) return;
+      try {
+        await navigator.clipboard.writeText(answer.answer);
+      } catch {
+        toast.error("Could not reach the clipboard", { description: "Nothing was copied." });
+        return;
+      }
+      if (review) outputReviewsCol.updateIn(review.id, { copiedAt: DEMO_NOW_ISO });
+      toast.success("Copied. Paste it into the asset.");
+    },
+    [access.stakeholderId, outputReviewsCol],
   );
 
   /* -- Action execution ---------------------------------------------- */
@@ -618,7 +826,7 @@ export function CopilotPanel() {
     (turnId: number, plan: CopilotActionPlan) => {
       if (ranTurnIds.includes(turnId)) return;
       const content = db.contents.find((c) => c.id === plan.subjectId);
-      const now = new Date().toISOString();
+      const now = DEMO_NOW_ISO;
 
       const receipt: CopilotActionReceipt = !content
         ? {
@@ -728,8 +936,8 @@ export function CopilotPanel() {
                   Ask MarCom
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Answering as {currentUser.name} · {role}. Answers cover the
-                  whole workspace, not the topbar scope filter.
+                  Answering as {currentUser.name} · {role}.{" "}
+                  {reachLabel(access, db.brands)}
                 </p>
                 {/* Page awareness, stated rather than implied. */}
                 <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-muted-foreground">
@@ -786,8 +994,12 @@ export function CopilotPanel() {
                       key={turn.id}
                       answer={turn.answer}
                       ran={ranTurnIds.includes(turn.id)}
+                      review={findReview(outputReviewsCol.records, turn.answer, access.stakeholderId)}
+                      copy={copyState(turn.answer, findReview(outputReviewsCol.records, turn.answer, access.stakeholderId))}
+                      canOpen={(to) => canReachPath(role, to)}
                       onNavigate={goTo}
                       onRun={(plan) => runPlan(turn.id, plan)}
+                      onCopy={() => void copyOutput(turn.answer)}
                     />
                   ),
                 )
@@ -850,9 +1062,9 @@ export function CopilotPanel() {
             </form>
 
             <p className="shrink-0 px-4 pb-4 text-[11px] leading-relaxed text-muted-foreground">
-              The copilot answers from this workspace's data only — it never
-              invents records. Anything it writes is a draft, carries its
-              provenance, and is booked in the agent ledger.
+              The copilot answers only from the sources on its list, and only
+              what you may see — it never invents records. Anything it writes is
+              a draft, carries its provenance, and is booked in the agent ledger.
             </p>
           </aside>,
           document.body,

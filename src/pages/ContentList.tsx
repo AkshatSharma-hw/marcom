@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, Download, FileText, SearchX, X } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, SearchX, X } from "lucide-react";
 import { useLiveDB } from "@/data/useLiveDB";
 import type { Content, ContentStatus } from "@/data/types";
 import { originOf, proposedCount } from "@/data/selectors/originSelectors";
@@ -8,10 +8,13 @@ import { blockerFor, blockerSummary } from "@/data/selectors/blockerSelectors";
 import { useScope } from "@/lib/scope";
 import { useRole } from "@/lib/rbac";
 import { agencyScopeForRole } from "@/lib/agencyScope";
-import { exportCsv } from "@/lib/csv";
+import { ExportButton } from "@/components/marcomm/ExportButton";
 import { useSavedViews } from "@/hooks/useSavedViews";
 import { PageHeader } from "@/components/marcomm/PageHeader";
-import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { StatusBadge, statusTone } from "@/components/marcomm/StatusBadge";
+import { contentFormat, contentTypeLabel, contentTypeShort } from "@/components/content/contentFormats";
+import { DesignThumb } from "@/components/platform/DesignPreview";
+import { StatusFilterCards, type FilterTone } from "@/components/platform/StatusFilterCards";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
@@ -38,6 +41,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { DEFAULT_LOCALE, localeName } from "@/lib/i18n";
+import { fmtDate } from "@/lib/format";
+import { brandLabel } from "@/data/enterprise/accessUsers";
+import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
+import { CLAIM_HOLDS_COLLECTION, HOLD_HINT, activeContentHold, holdLabel, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
+import { useCollection } from "@/store/DataStore";
 
 const CONTENT_STATUSES: ContentStatus[] = [
   "Draft",
@@ -49,6 +57,19 @@ const CONTENT_STATUSES: ContentStatus[] = [
   "Archived",
   "Discarded",
 ];
+
+/**
+ * The statuses a piece passes through while someone is still working on it, which
+ * is what the cards above the list count. The three end states stay in the Status
+ * menu: they are places content rests, not a queue anyone works.
+ */
+const QUEUE_STATUSES: ContentStatus[] = ["Draft", "In Review", "Rework", "Approved", "Published"];
+
+/** The card's bar takes the status pill's colour, so the two never disagree. */
+const filterTone = (status: string): FilterTone => {
+  const tone = statusTone(status);
+  return tone === "muted" ? "neutral" : tone;
+};
 
 /**
  * Proposed vs authored (UI change instructions item 1). Origin is derived from
@@ -76,6 +97,9 @@ export default function ContentList() {
   const db = useLiveDB();
   const { brandId, businessUnitId, regionId, localeId } = useScope();
   const { role } = useRole();
+  const redact = useRestrictedRedactor();
+  /* CONT-010: copy carrying a withdrawn claim is held until it changes. */
+  const holds = useCollection<ClaimHold>(CLAIM_HOLDS_COLLECTION, []).records;
   // Agency users only see content on their agency's assigned campaigns
   // (blueprint hard scoping) — applied before the topbar scope filter.
   const agencyScope = agencyScopeForRole(db, role);
@@ -120,8 +144,10 @@ export default function ContentList() {
 
   const search = filters.search.trim().toLowerCase();
   const originFilter: OriginFilter = filters.origin ?? "all";
-  const filtered = contents.filter((c) => {
-    if (filters.statuses.length > 0 && !filters.statuses.includes(c.status)) return false;
+  /* Search and origin first, status last: the status cards count what each
+     would show with the other two filters as they stand, so a card's number is
+     the number of rows a click on it produces. */
+  const beforeStatus = contents.filter((c) => {
     if (search !== "" && !c.title.toLowerCase().includes(search)) return false;
     if (originFilter !== "all") {
       const isProposed = originOf(db, "Content", c.id).origin === "agent";
@@ -129,6 +155,28 @@ export default function ContentList() {
     }
     return true;
   });
+  const filtered = beforeStatus.filter(
+    (c) => filters.statuses.length === 0 || filters.statuses.includes(c.status),
+  );
+
+  /* The cards are a one-status shortcut onto the same filter the Status menu
+     sets. A multi-status choice made in the menu matches no single card, so
+     none is marked chosen rather than one being marked wrongly. */
+  const statusCard =
+    filters.statuses.length === 0
+      ? "all"
+      : filters.statuses.length === 1
+        ? filters.statuses[0]
+        : "several";
+  const statusCards = [
+    { value: "all", label: "All in scope", count: beforeStatus.length, tone: "neutral" as FilterTone },
+    ...QUEUE_STATUSES.map((status) => ({
+      value: status as string,
+      label: status,
+      count: beforeStatus.filter((c) => c.status === status).length,
+      tone: filterTone(status),
+    })),
+  ];
 
   /** Agent-proposed rows still awaiting a reviewer, across everything in scope. */
   const proposed = proposedCount(
@@ -137,7 +185,7 @@ export default function ContentList() {
     contents.map((c) => c.id),
   );
 
-  const brandName = (id: string): string => db.brands.find((b) => b.id === id)?.name ?? id;
+  const brandName = (id: string): string => brandLabel(db.brands, id);
   /* Counts the versions the language scope actually admits, so the number in
      the row can never contradict the filter that selected the row. */
   const versionCount = (contentId: string): number =>
@@ -179,18 +227,14 @@ export default function ContentList() {
       : undefined,
   ].filter((label): label is string => Boolean(label));
 
-  const handleExport = (): void => {
-    exportCsv(
-      "content.csv",
-      filtered.map((c) => ({
-        Title: c.title,
-        Type: c.contentType,
-        Brand: brandName(c.brandId),
-        Versions: versionCount(c.id),
-        Status: c.status,
-      })),
-    );
-  };
+  const exportRows = () =>
+    filtered.map((c) => ({
+      Title: c.title,
+      Type: contentTypeShort(c.contentType),
+      Brand: brandName(c.brandId),
+      Versions: versionCount(c.id),
+      Status: c.status,
+    }));
 
   return (
     <div className="space-y-4 p-6">
@@ -322,15 +366,7 @@ export default function ContentList() {
                 </div>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExport}
-              disabled={filtered.length === 0}
-            >
-              <Download className="mr-1 h-3.5 w-3.5" />
-              Export CSV
-            </Button>
+            <ExportButton filename="content.csv" rows={exportRows} disabled={filtered.length === 0} />
           </>
         }
       />
@@ -349,6 +385,17 @@ export default function ContentList() {
           Language scope {localeName(localeId)} — listing content that holds at least
           one version in this language; version counts cover this language only.
         </p>
+      )}
+
+      {contents.length > 0 && (
+        <StatusFilterCards
+          label="Filter content by status"
+          options={statusCards}
+          value={statusCard}
+          onChange={(value) =>
+            setFilters((prev) => ({ ...prev, statuses: value === "all" ? [] : [value] }))
+          }
+        />
       )}
 
       {contents.length === 0 ? (
@@ -384,30 +431,52 @@ export default function ContentList() {
                   <TableHead className="w-24">Type</TableHead>
                   <TableHead className="w-36">Brand</TableHead>
                   <TableHead className="w-24 text-right">Versions</TableHead>
+                  <TableHead className="w-32">Updated</TableHead>
                   <TableHead className="w-64">Status</TableHead>
+                  <TableHead className="w-10">
+                    <span className="sr-only">Open</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((c) => {
                   const origin = originOf(db, "Content", c.id);
                   const blocker = blockerFor(db, "Content", c.id, c.status);
+                  const hold = activeContentHold(holds, c);
                   return (
                     <TableRow key={c.id} className={proposedRowClass(origin.origin)}>
                       <TableCell>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Link
-                            to={`/content/${c.id}`}
-                            className="font-medium text-primary hover:underline"
-                          >
-                            {c.title}
-                          </Link>
-                          <OriginChip info={origin} />
+                        <div className="flex items-center gap-3">
+                          {/* Same artwork as the preview on the record, so the
+                              row and the page it opens look like one piece. */}
+                          <DesignThumb
+                            format={contentFormat(c.contentType)}
+                            seed={c.id}
+                            className="aspect-auto h-10 w-16 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                to={`/content/${c.id}`}
+                                className="font-medium text-info hover:underline"
+                              >
+                                {c.title}
+                              </Link>
+                              <OriginChip info={origin} />
+                            </div>
+                            <div className="mt-0.5 font-mono text-xs text-muted-foreground">{c.id}</div>
+                          </div>
                         </div>
                       </TableCell>
-                      <TableCell className="text-sm">{c.contentType}</TableCell>
+                      <TableCell className="text-sm" title={contentTypeLabel(c.contentType)}>
+                        {contentTypeShort(c.contentType)}
+                      </TableCell>
                       <TableCell className="text-sm">{brandName(c.brandId)}</TableCell>
                       <TableCell className="text-right text-sm tabular-nums">
                         {versionCount(c.id)}
+                      </TableCell>
+                      <TableCell className="text-sm tabular-nums text-muted-foreground">
+                        {fmtDate(c.updatedAt)}
                       </TableCell>
                       <TableCell>
                         {/* A definite width, not `max-w-full`: a percentage
@@ -418,20 +487,37 @@ export default function ContentList() {
                             declares. */}
                         <div className="flex min-w-0 flex-col items-start gap-1">
                           <StatusBadge status={c.status} />
+                          {hold && (
+                            <span title={HOLD_HINT} data-testid="claim-hold">
+                              <StatusBadge status="Blocked">{holdLabel(hold.claimId)}</StatusBadge>
+                            </span>
+                          )}
                           {blocker && (
                             // Bounding the width makes long blockers ellipsise,
                             // so the full line has to stay readable somewhere.
-                            <span className="block max-w-56" title={blockerSummary(blocker)}>
+                            <span className="block max-w-56" title={redact(blockerSummary(blocker))}>
                               <BlockerLine blocker={blocker} className="max-w-full" />
                             </span>
                           )}
                         </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Link
+                          to={`/content/${c.id}`}
+                          aria-label={`Open ${c.id}`}
+                          className="inline-flex rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                        </Link>
                       </TableCell>
                     </TableRow>
                   );
                 })}
               </TableBody>
             </Table>
+            <p className="border-t px-4 py-2 text-xs tabular-nums text-muted-foreground">
+              Showing {filtered.length} of {contents.length} in scope, newest update first
+            </p>
           </CardContent>
         </Card>
       )}

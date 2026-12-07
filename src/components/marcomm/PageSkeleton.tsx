@@ -9,7 +9,7 @@ interface PageSkeletonProps {
 
 export function PageSkeleton({ rows = 6, className }: PageSkeletonProps) {
   return (
-    <div className={cn("space-y-4 p-6", className)}>
+    <div className={cn("space-y-4 p-6", className)} data-testid="page-skeleton" aria-busy="true">
       <div className="space-y-2">
         <Skeleton className="h-6 w-48" />
         <Skeleton className="h-4 w-72" />

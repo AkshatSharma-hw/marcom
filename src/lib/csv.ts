@@ -1,6 +1,12 @@
-/** Builds a CSV from rows (keys become column headers) and triggers a download. */
-export function exportCsv(filename: string, rows: Record<string, unknown>[]): void {
-  if (rows.length === 0) return;
+import { toast } from "sonner";
+
+/**
+ * Builds a CSV from rows (keys become column headers) and triggers a download.
+ * XC-005: says so once, with the row count ("connector-codes.csv downloaded (12 rows)"),
+ * and returns the count.
+ */
+export function exportCsv(filename: string, rows: Record<string, unknown>[], note?: string): number {
+  if (rows.length === 0) return 0;
 
   const headers = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
 
@@ -21,4 +27,7 @@ export function exportCsv(filename: string, rows: Record<string, unknown>[]): vo
   anchor.download = filename;
   anchor.click();
   URL.revokeObjectURL(url);
+  const count = `${rows.length.toLocaleString("en-US")} ${rows.length === 1 ? "row" : "rows"}`;
+  toast.success(`${filename} downloaded (${note ? `${count}, ${note}` : count})`);
+  return rows.length;
 }

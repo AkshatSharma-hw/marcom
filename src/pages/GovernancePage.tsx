@@ -8,7 +8,10 @@
  *    sends, crisis workflow variant note) and a role-gated "Declare incident"
  *    dialog. Declaring with the send-freeze option (blueprint §45) pauses the
  *    brand's Scheduled/Live communications and drops their queued channel
- *    executions back to draft — every mutation lands in the audit trail.
+ *    executions back to draft, after a confirm that lists them — every mutation
+ *    lands in the audit trail. Who may declare, the war room and the freeze are
+ *    rules in src/data/enterprise/crisis.ts (GOV-001). A war-room member outside
+ *    the governance roles sees only the incidents they sit in.
  *    A consolidated "Brand risk" card (assets expiring ≤30d, contents in
  *    Rework, overdue approvals, active incidents) sits under the incidents.
  *  - Policies: policy cards with enforcement + which workflows carry AI gates.
@@ -30,10 +33,11 @@
  * CMO, Executive, Legal/Compliance Reviewer, or Platform Admin.
  */
 
-import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useMemo, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
+  ChevronRight,
   FileSignature,
   FileText,
   Gavel,
@@ -50,10 +54,34 @@ import {
 import { toast } from "sonner";
 
 import { getSeedDB } from "@/data/seed";
-import { TODAY, isPastOnDemoClock } from "@/data/selectors";
-import { useLiveDB } from "@/data/useLiveDB";
+import { TODAY } from "@/data/selectors";
+import type { OpenApproval } from "@/data/selectors/approvalCounts";
+import { useOpenApprovals } from "@/components/approvals/useOpenApprovals";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import {
+  brandIdForCommunication,
+  canMoveIncident,
+  canOfferDeclare,
+  clearanceFor,
+  clearanceState,
+  declarationNotices,
+  declareConfirmTitle,
+  declareRefusal,
+  incidentStepPatch,
+  incidentStepRefusal,
+  resolvedNotices,
+  type IncidentStep,
+  freezePatches,
+  freezeSummary,
+  sendsToFreeze,
+  warRoomFor,
+  warRoomIncidentsOf,
+  warRoomNotices,
+} from "@/data/enterprise/crisis";
+import { useLiveDB, useHeldCollection, useAccessView } from "@/data/useLiveDB";
 import type {
   AIReview,
+  Notification,
   Approval,
   Asset,
   Campaign,
@@ -65,15 +93,24 @@ import type {
   Policy,
   SeedDB,
 } from "@/data/types";
-import { useCollection, useAuditTrail, type AuditEntry } from "@/store/DataStore";
-import { useRole, type AppRole } from "@/lib/rbac";
+import { useAuditRecords, useAuditTrail, useCollection, type AuditEntry } from "@/store/DataStore";
+import { canReachPath, canSeeNav, useRole, type AppRole } from "@/lib/rbac";
+import { incidentMasked, subjectFor } from "@/lib/restricted";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { cn } from "@/lib/utils";
 
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { KpiTile } from "@/components/marcomm/KpiTile";
+import { HoldingStatementCard } from "@/components/governance/HoldingStatementCard";
+import { IncidentFeed } from "@/components/governance/IncidentFeed";
+import { IncidentStages } from "@/components/governance/IncidentStages";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -103,6 +140,20 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
+import { auditSentence } from "@/lib/labels";
+import { brandLabel } from "@/data/enterprise/accessUsers";
+import {
+  WAIVER_OWNER_LINE,
+  nudgeNotice,
+  overduePlainLine,
+  overdueTargetPath,
+  systemActorOf,
+  waiverCampaignsFor,
+  waiverDueAt,
+  waiverNotice,
+  waitingOnId,
+} from "@/data/enterprise/governanceChase";
 
 /* ------------------------------------------------------------------ */
 /* ABAC — restricted-title masking (blueprint rule)                    */
@@ -116,21 +167,14 @@ const RESTRICTED_READ_ROLES = [
   "Platform Admin",
 ] as const;
 
-const DECLARE_ROLES = ["Corporate Comms Manager", "CMO", "Platform Admin"] as const;
-
 const MASKED_TITLE = "Restricted incident";
 
 /* ------------------------------------------------------------------ */
 /* Exception / waiver flow — WF-004 (WFS-014 → WFS-015)                */
 /* ------------------------------------------------------------------ */
 
-/** Roles allowed to request a policy waiver (blueprint exception flow). */
-const WAIVER_REQUEST_ROLES = [
-  "Campaign Manager",
-  "CMO",
-  "Legal/Compliance Reviewer",
-  "Platform Admin",
-] as const;
+/* GOV-004, XC-020: who may raise a waiver is `canRaiseWaiver` in governanceChase.ts:
+   the campaign's owner, its brand's Brand Manager, or the CMO. */
 
 /* ------------------------------------------------------------------ */
 /* GR-07 / FR-BG-18 — legal failures are never waivable by marketing    */
@@ -138,8 +182,8 @@ const WAIVER_REQUEST_ROLES = [
 
 /**
  * Marketing roles: they own the work, so they can never sign off an exception
- * to a legal or regulatory finding on it. Legal/Compliance Reviewer and
- * Platform Admin are the only identities that may waive one.
+ * to a legal or regulatory finding on it. The Legal/Compliance Reviewer is the
+ * only identity that may waive one; the Platform Admin requests no waiver (XC-020).
  */
 const MARKETING_ROLES: readonly AppRole[] = [
   "Campaign Manager",
@@ -268,7 +312,7 @@ function EnforcementChip({ enforcement }: { enforcement: Policy["enforcement"] }
 
 function KindChip({ kind }: { kind: Policy["policyKind"] }) {
   return (
-    <span className="inline-flex items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium capitalize text-primary">
+    <span className="inline-flex items-center rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium capitalize text-info">
       {kind}
     </span>
   );
@@ -277,6 +321,16 @@ function KindChip({ kind }: { kind: Policy["policyKind"] }) {
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
 /* ------------------------------------------------------------------ */
+
+/** The asterisk on a required field. Hidden from assistive tech, which reads `required`. */
+function RequiredMark() {
+  return (
+    <span className="text-destructive" aria-hidden="true">
+      {" "}
+      *
+    </span>
+  );
+}
 
 function fmtDateTime(iso: string): string {
   const d = new Date(iso);
@@ -289,38 +343,6 @@ function fmtDateTime(iso: string): string {
     minute: "2-digit",
     timeZone: "UTC",
   });
-}
-
-/**
- * Brand lineage of a communication (blueprint §45 crisis send-freeze):
- * campaign activity → campaign → brand; otherwise the linked content's brand;
- * otherwise the content version referenced by any of its channel executions.
- */
-function brandIdForCommunication(
-  db: SeedDB,
-  comm: Communication,
-  executions: ChannelExecution[],
-): string | undefined {
-  if (comm.campaignActivityId) {
-    const activity = db.campaignActivities.find((a) => a.id === comm.campaignActivityId);
-    const campaign = activity
-      ? db.campaigns.find((c) => c.id === activity.campaignId)
-      : undefined;
-    if (campaign) return campaign.brandId;
-  }
-  if (comm.contentId) {
-    const content = db.contents.find((c) => c.id === comm.contentId);
-    if (content) return content.brandId;
-  }
-  for (const x of executions) {
-    if (x.communicationId !== comm.id || !x.contentVersionId) continue;
-    const version = db.contentVersions.find((v) => v.id === x.contentVersionId);
-    const content = version
-      ? db.contents.find((c) => c.id === version.contentId)
-      : undefined;
-    if (content) return content.brandId;
-  }
-  return undefined;
 }
 
 function WarRoomAvatars({ db, stakeholderIds }: { db: SeedDB; stakeholderIds: string[] }) {
@@ -361,7 +383,7 @@ function IncidentCard({
 }) {
   const masked = titleFor(incident) === MASKED_TITLE;
   const brands = incident.affectedBrandIds
-    .map((id) => db.brands.find((b) => b.id === id)?.name ?? id)
+    .map((id) => brandLabel(db.brands, id))
     .join(", ");
   const regions = incident.affectedRegionIds
     .map((id) => db.regions.find((r) => r.id === id)?.code ?? id)
@@ -406,7 +428,7 @@ function IncidentCard({
               </span>
             </div>
             <div className="mt-0.5 text-xs text-muted-foreground">
-              {incident.id} · declared {fmtDateTime(incident.declaredAt)}
+              <span className="font-mono">{incident.id}</span> · declared {fmtDateTime(incident.declaredAt)}
             </div>
           </div>
           <SeverityChip severity={incident.severity} />
@@ -425,7 +447,7 @@ function IncidentCard({
             <Link
               to={`/content/${incident.holdingStatementContentId}`}
               onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
             >
               <FileText className="h-3.5 w-3.5" />
               {holdingStatement?.title ?? "Holding statement"}
@@ -446,19 +468,32 @@ function IncidentDetail({
   frozenSends,
   runtimeAudit,
   currentActorName,
+  actorOf,
+  canReadRestricted,
+  stepActions,
+  clearanceStateOf,
 }: {
   db: SeedDB;
   incident: CrisisIncident;
+  /** GOV-002 (WF-006). "Move to Resolved" and "Start post-mortem", for the lead and the CMO. */
+  stepActions?: ReactNode;
+  /** WF-006. Where each frozen send stands with Claims Counsel. */
+  clearanceStateOf?: (c: Communication) => string;
   titleFor: (i: CrisisIncident) => string;
+  /** Whether the viewer may read Restricted records, for the statement preview. */
+  canReadRestricted: boolean;
   /** Paused communications for this incident's brands — live from the store. */
   frozenSends: Communication[];
   /** The store's durable trail, so a just-declared incident has a history. */
   runtimeAudit: AuditEntry[];
   /** Signed-in identity — the actor behind every runtime entry. */
   currentActorName: string;
+  /** GOV-005. Who a runtime entry is credited to: the person recorded, or the system for a sweep. */
+  actorOf?: (e: AuditEntry) => string;
 }) {
-  /* Timeline from the incident's AuditRecords, oldest → newest (newest last),
-     merged with what the app has recorded against the same record. Reading the
+  const redact = useRestrictedRedactor();
+  /* Timeline from the incident's AuditRecords, newest first as the platform's
+     activity feeds read, merged with what the app has recorded against the same record. Reading the
      seed alone meant an incident you had just declared reported "no audit
      events recorded yet" while the Audit tab three clicks away listed the
      create. Those runtime entries are persisted with the record data, so the
@@ -482,9 +517,9 @@ function IncidentDetail({
         at: new Date(e.ts).toISOString(),
         detail: e.label,
         action: e.action,
-        actorName: currentActorName,
+        actorName: actorOf?.(e) ?? currentActorName,
       })),
-  ].sort((a, b) => a.at.localeCompare(b.at, DEFAULT_LOCALE));
+  ].sort((a, b) => b.at.localeCompare(a.at, DEFAULT_LOCALE));
 
   // ABAC: a masked title means the viewer has no read access to the record —
   // the summary, timeline, and roster must not leak either.
@@ -496,77 +531,109 @@ function IncidentDetail({
           <p className="text-sm font-medium">Restricted incident</p>
           <p className="max-w-md text-xs text-muted-foreground">
             Details are visible only to the crisis war room and governance roles.
-            Every access to restricted records is written to the audit trail.
           </p>
         </CardContent>
       </Card>
     );
   }
 
+  /* Past this point the viewer may read the incident. The statement is its own
+     record with its own classification, so it is checked again before its copy
+     is drawn. */
+  const statement = incident.holdingStatementContentId
+    ? db.contents.find((c) => c.id === incident.holdingStatementContentId)
+    : undefined;
+  const statementReadable =
+    statement !== undefined && (statement.classification !== "Restricted" || canReadRestricted);
+
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
+    <div className="grid gap-3 lg:grid-cols-3">
       {/* Summary + timeline */}
       <Card className="lg:col-span-2">
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Siren className="h-4 w-4 text-destructive" />
-            {titleFor(incident)}
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title={
+            /* GOV-006: a long title clamps to two lines; the whole of it is on hover. */
+            <span className="line-clamp-2 break-words" title={titleFor(incident)} data-testid="incident-detail-title">
+              {titleFor(incident)}
+            </span>
+          }
+          icon={<Siren />}
+          tone="destructive"
+          description={
+            <>
+              <span className="font-mono">{incident.id}</span> · {incident.classification} · declared{" "}
+              {fmtDateTime(incident.declaredAt)}
+            </>
+          }
+          className="pb-2"
+        />
         <CardContent className="space-y-5">
           <p className="text-sm text-muted-foreground">{incident.summary}</p>
 
           <div>
             <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              Incident timeline
+              Response stage
             </h3>
+            <IncidentStages incident={incident} formatAt={fmtDateTime} className="mt-3" />
+            {incident.resolutionNote && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">Resolution:</span> {incident.resolutionNote}
+              </p>
+            )}
+            {stepActions && <div className="mt-3 flex flex-wrap gap-2">{stepActions}</div>}
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                Incident timeline
+              </h3>
+              {timeline.length > 0 && (
+                <CountChip>
+                  {timeline.length} {timeline.length === 1 ? "event" : "events"}, newest first
+                </CountChip>
+              )}
+            </div>
             {timeline.length === 0 ? (
               <p className="mt-2 text-xs text-muted-foreground">
                 No audit events recorded for this incident yet.
               </p>
             ) : (
-              <ol className="mt-3 space-y-0">
-                {timeline.map((r, idx) => {
-                  const last = idx === timeline.length - 1;
-                  return (
-                    <li key={r.id} className="relative flex gap-3 pb-4 last:pb-0">
-                      {!last && (
-                        <span
-                          aria-hidden
-                          className="absolute left-[5px] top-4 h-full w-px bg-border"
-                        />
-                      )}
-                      <span
-                        className={cn(
-                          "mt-1.5 h-[11px] w-[11px] shrink-0 rounded-full border-2 border-background ring-1",
-                          last ? "bg-destructive ring-destructive/40" : "bg-primary ring-border",
-                        )}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-sm">
-                          <span className="font-medium">{r.actorName}</span>{" "}
-                          <span className="text-muted-foreground">· {r.action}</span>
-                        </div>
-                        <p className="mt-0.5 text-sm text-muted-foreground">{r.detail}</p>
-                        <div className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-                          {fmtDateTime(r.at)}
-                        </div>
-                      </div>
-                    </li>
-                  );
+              <IncidentFeed
+                label="Incident timeline, newest first"
+                entries={timeline.map((r) => {
+                  /* XC-012: "Incident declared by …", not the stored diff. */
+                  const line = auditSentence({ ...r, entityType: "CrisisIncident", entityId: incident.id }, db);
+                  return {
+                    id: r.id,
+                    time: fmtDateTime(r.at),
+                    action: r.action,
+                    title: line.what,
+                    actor: r.actorName,
+                    detail: line.sentence,
+                  };
                 })}
-              </ol>
+              />
             )}
           </div>
         </CardContent>
       </Card>
 
-      {/* War room + crisis variant note */}
+      {/* War room, and the note on how approvals run during an incident */}
       <div className="space-y-4">
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">War room roster</CardTitle>
-          </CardHeader>
+          <CardHeading
+            title="War room roster"
+            right={
+              <>
+                <CountChip className="shrink-0">
+                  {incident.warRoomStakeholderIds.length}{" "}
+                  {incident.warRoomStakeholderIds.length === 1 ? "member" : "members"}
+                </CountChip>
+              </>
+            }
+            className="pb-2"
+          />
           <CardContent className="space-y-2">
             {incident.warRoomStakeholderIds.map((id) => {
               const s = db.stakeholders.find((st) => st.id === id);
@@ -584,6 +651,7 @@ function IncidentDetail({
                       title={s?.role ?? "Stakeholder"}
                     >
                       {s?.role ?? "Stakeholder"}
+                      {id === incident.leadStakeholderId ? " · Lead" : ""}
                     </div>
                   </div>
                 </div>
@@ -592,13 +660,22 @@ function IncidentDetail({
           </CardContent>
         </Card>
 
+        {statement && statementReadable && (
+          <HoldingStatementCard
+            content={statement}
+            version={db.contentVersions.find((v) => v.id === statement.currentVersionId)}
+            brandName={brandLabel(db.brands, statement.brandId)}
+          />
+        )}
+
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Pause className="h-4 w-4 text-warning" />
-              Frozen sends
-            </CardTitle>
-          </CardHeader>
+          <CardHeading
+            title="Frozen sends"
+            icon={<Pause />}
+            tone="warning"
+            right={<CountChip className="shrink-0">{frozenSends.length} paused</CountChip>}
+            className="pb-2"
+          />
           <CardContent className="space-y-2">
             {frozenSends.length === 0 ? (
               <p className="text-xs text-muted-foreground">
@@ -608,18 +685,19 @@ function IncidentDetail({
               frozenSends.map((c) => (
                 <Link
                   key={c.id}
-                  to="/communications"
-                  className="block rounded-md border p-2 transition-colors hover:border-primary/40"
+                  to={`/communications/${c.id}`}
+                  className="block rounded-md border p-2 transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-medium" title={c.subject}>
-                      {c.subject}
+                    <span className="truncate text-sm font-medium" title={redact(c.subject)}>
+                      {redact(c.subject)}
                     </span>
                     <StatusBadge status={c.status} />
                   </div>
                   <div className="mt-0.5 text-xs text-muted-foreground">
-                    {c.id}
+                    <span className="font-mono">{c.id}</span>
                     {c.scheduledAt ? ` · was scheduled ${fmtDateTime(c.scheduledAt)}` : ""}
+                    {clearanceStateOf ? ` · ${clearanceStateOf(c)}` : ""}
                   </div>
                 </Link>
               ))
@@ -631,9 +709,9 @@ function IncidentDetail({
           <CardContent className="flex gap-2.5 p-4">
             <Zap className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             <p className="text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">Crisis variant:</span>{" "}
-              approvals run parallel and time-boxed (30 min SLA), decisions
-              pre-delegated to the crisis lead
+              <span className="font-medium text-foreground">Approvals:</span>{" "}
+              they keep their usual reviewers and deadlines during an incident.
+              Declaring an incident opens the war room and can freeze sends.
             </p>
           </CardContent>
         </Card>
@@ -648,34 +726,53 @@ function IncidentDetail({
 
 const SEVERITIES: CrisisSeverity[] = ["Critical", "High", "Medium", "Low"];
 
+interface DeclareDraft {
+  title: string;
+  severity: CrisisSeverity;
+  brandId: string;
+  regionId: string;
+  summary: string;
+  freezeSends: boolean;
+}
+
+/** GOV-006. Incident titles are reused in alerts and notices, so they stay short. */
+const INCIDENT_TITLE_MAX = 120;
+
 function DeclareIncidentDialog({
   db,
   open,
   onOpenChange,
   declarerName,
+  refusalFor,
+  freezeFor,
   onDeclare,
 }: {
   db: SeedDB;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   declarerName: string;
-  onDeclare: (draft: {
-    title: string;
-    severity: CrisisSeverity;
-    brandId: string;
-    regionId: string;
-    summary: string;
-    freezeSends: boolean;
-  }) => void;
+  /** GOV-001. Why the signed-in person may not declare for this brand and region, or null. */
+  refusalFor: (brandId: string, regionId: string) => string | null;
+  /** GOV-001. The sends a freeze would pause for the brand, as the confirm lists them. */
+  freezeFor: (brandId: string) => { count: number; summary: string; title: (incident: string) => string };
+  onDeclare: (draft: DeclareDraft, note: string) => void;
 }) {
   const [title, setTitle] = useState("");
+  /* GOV-006: set when a keystroke would run past the limit; the extra characters are refused. */
+  const [titleTooLong, setTitleTooLong] = useState(false);
   const [severity, setSeverity] = useState<CrisisSeverity>("High");
-  const [brandId, setBrandId] = useState<string>(db.brands[0]?.id ?? "");
-  const [regionId, setRegionId] = useState<string>(db.regions[0]?.id ?? "");
+  // GOV-001: no default brand or region. Both are chosen, never assumed.
+  const [brandId, setBrandId] = useState<string>("");
+  const [regionId, setRegionId] = useState<string>("");
   const [summary, setSummary] = useState("");
   const [freezeSends, setFreezeSends] = useState(true);
+  const [confirming, setConfirming] = useState(false);
 
-  const canSubmit = title.trim().length > 0 && summary.trim().length > 0;
+  const filled =
+    title.trim().length > 0 && summary.trim().length > 0 && brandId !== "" && regionId !== "";
+  const refusal = brandId && regionId ? refusalFor(brandId, regionId) : null;
+  const canSubmit = filled && refusal === null;
+  const freeze = freezeFor(brandId);
 
   /**
    * The dialog stays mounted between opens, so closing it must clear the draft —
@@ -684,9 +781,13 @@ function DeclareIncidentDialog({
    */
   const reset = (): void => {
     setTitle("");
+    setTitleTooLong(false);
     setSummary("");
     setSeverity("High");
+    setBrandId("");
+    setRegionId("");
     setFreezeSends(true);
+    setConfirming(false);
   };
 
   const changeOpen = (next: boolean): void => {
@@ -694,126 +795,189 @@ function DeclareIncidentDialog({
     onOpenChange(next);
   };
 
-  const submit = (): void => {
-    if (!canSubmit) return;
-    onDeclare({
-      title: title.trim(),
-      severity,
-      brandId,
-      regionId,
-      summary: summary.trim(),
-      freezeSends,
-    });
+  const declare = (note: string): void => {
+    onDeclare(
+      { title: title.trim(), severity, brandId, regionId, summary: summary.trim(), freezeSends },
+      note,
+    );
     changeOpen(false);
   };
 
+  /* A declaration that pauses sends is confirmed first, with the sends named. */
+  const submit = (): void => {
+    if (!canSubmit) return;
+    if (freezeSends && freeze.count > 0) setConfirming(true);
+    else declare("");
+  };
+
+  const brandName = db.brands.find((b) => b.id === brandId)?.name ?? "";
+
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Declare incident</DialogTitle>
-          <DialogDescription>
-            Opens an Active crisis with {declarerName} in the war room. The crisis
-            approval variant (parallel, time-boxed, pre-delegated) applies to
-            everything created under it.
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Dialog open={open && !confirming} onOpenChange={changeOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Declare incident</DialogTitle>
+            <DialogDescription>
+              Opens an Active crisis with {declarerName} in the war room, led by the
+              Corporate Communications Lead. The incident is classified Restricted, and
+              approvals keep their usual reviewers and deadlines.
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="space-y-4 py-1">
-          <div className="space-y-1.5">
-            <Label htmlFor="cri-title">Title</Label>
-            <Input
-              id="cri-title"
-              value={title}
-              placeholder="e.g. Product recall press leak"
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
+          <div className="space-y-4 py-1">
             <div className="space-y-1.5">
-              <Label>Severity</Label>
-              <Select value={severity} onValueChange={(v) => setSeverity(v as CrisisSeverity)}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Severity" />
-                </SelectTrigger>
-                <SelectContent>
-                  {SEVERITIES.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {s}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label htmlFor="cri-title">
+                Title<RequiredMark />
+              </Label>
+              <Input
+                id="cri-title"
+                autoFocus
+                required
+                value={title}
+                maxLength={INCIDENT_TITLE_MAX}
+                aria-describedby="cri-title-count"
+                placeholder="e.g. Product recall press leak"
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setTitleTooLong(next.length > INCIDENT_TITLE_MAX);
+                  setTitle(next.slice(0, INCIDENT_TITLE_MAX));
+                }}
+              />
+              <div className="flex justify-between gap-2 text-xs">
+                <span className="text-destructive" role={titleTooLong ? "alert" : undefined}>
+                  {titleTooLong ? `Keep the title under ${INCIDENT_TITLE_MAX} characters` : ""}
+                </span>
+                <span id="cri-title-count" className="tabular-nums text-muted-foreground">
+                  {title.length} / {INCIDENT_TITLE_MAX}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="cri-severity">Severity</Label>
+                <Select value={severity} onValueChange={(v) => setSeverity(v as CrisisSeverity)}>
+                  <SelectTrigger id="cri-severity">
+                    <SelectValue placeholder="Severity" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SEVERITIES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {s}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="cri-brand">
+                  Brand<RequiredMark />
+                </Label>
+                <Select value={brandId} onValueChange={setBrandId}>
+                  <SelectTrigger id="cri-brand" aria-required="true">
+                    <SelectValue placeholder="Choose" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {db.brands.map((b) => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {b.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="cri-region">
+                  Region<RequiredMark />
+                </Label>
+                <Select value={regionId} onValueChange={setRegionId}>
+                  <SelectTrigger id="cri-region" aria-required="true">
+                    <SelectValue placeholder="Choose" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {db.regions.map((r) => (
+                      <SelectItem key={r.id} value={r.id}>
+                        {r.code}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
 
             <div className="space-y-1.5">
-              <Label>Brand</Label>
-              <Select value={brandId} onValueChange={setBrandId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Brand" />
-                </SelectTrigger>
-                <SelectContent>
-                  {db.brands.map((b) => (
-                    <SelectItem key={b.id} value={b.id}>
-                      {b.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label htmlFor="cri-summary">
+                Summary<RequiredMark />
+              </Label>
+              <Textarea
+                id="cri-summary"
+                required
+                value={summary}
+                rows={3}
+                placeholder="What happened, where, and what is exposed?"
+                onChange={(e) => setSummary(e.target.value)}
+              />
             </div>
 
-            <div className="space-y-1.5">
-              <Label>Region</Label>
-              <Select value={regionId} onValueChange={setRegionId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Region" />
-                </SelectTrigger>
-                <SelectContent>
-                  {db.regions.map((r) => (
-                    <SelectItem key={r.id} value={r.id}>
-                      {r.code}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="cri-freeze"
+                  checked={freezeSends}
+                  onCheckedChange={(v) => setFreezeSends(v === true)}
+                />
+                <Label htmlFor="cri-freeze" className="text-sm font-normal">
+                  Freeze this brand&apos;s in-flight sends (recommended)
+                </Label>
+              </div>
+              {freezeSends && brandId !== "" && (
+                <p className="pl-6 text-xs text-muted-foreground">
+                  {freeze.count === 0
+                    ? `${brandName} has no in-flight sends to pause.`
+                    : `${freeze.count} in-flight ${freeze.count === 1 ? "send" : "sends"} for ${brandName} will be paused. You confirm the list next.`}
+                </p>
+              )}
             </div>
+
+            {refusal ? (
+              <p className="text-xs text-destructive" role="alert">
+                {refusal}
+              </p>
+            ) : (
+              !filled && (
+                <p className="text-xs text-muted-foreground">
+                  A title, a brand, a region and a summary are needed before the incident can be declared.
+                </p>
+              )
+            )}
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="cri-summary">Summary</Label>
-            <Textarea
-              id="cri-summary"
-              value={summary}
-              rows={3}
-              placeholder="What happened, where, and what is exposed?"
-              onChange={(e) => setSummary(e.target.value)}
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id="cri-freeze"
-              checked={freezeSends}
-              onCheckedChange={(v) => setFreezeSends(v === true)}
-            />
-            <Label htmlFor="cri-freeze" className="text-sm font-normal">
-              Freeze this brand&apos;s in-flight sends (recommended)
-            </Label>
-          </div>
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={() => changeOpen(false)}>
-            Cancel
-          </Button>
-          <Button variant="destructive" onClick={submit} disabled={!canSubmit}>
-            <Siren className="mr-1.5 h-4 w-4" />
-            Declare incident
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => changeOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={submit} disabled={!canSubmit}>
+              <Siren className="mr-1.5 h-4 w-4" />
+              Declare incident
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <DecisionConfirm
+        open={open && confirming}
+        verb="Declare"
+        object={title.trim() || "incident"}
+        title={freeze.title(title.trim() || "incident")}
+        consequence={`${freeze.summary}. The war room is notified.`}
+        reasonRequired={false}
+        destructive
+        onConfirm={declare}
+        onCancel={() => setConfirming(false)}
+      />
+    </>
   );
 }
 
@@ -842,66 +1006,83 @@ function aiGateWorkflowsFor(
 }
 
 function PoliciesTab({ db, policies }: { db: SeedDB; policies: Policy[] }) {
+  const blocking = policies.filter((p) => p.enforcement === "block").length;
+  if (policies.length === 0) {
+    return (
+      <EmptyState
+        icon={Scale}
+        title="No policies"
+        hint="Policies are the guard-rails approvals are checked against."
+      />
+    );
+  }
   return (
-    <div className="grid gap-4 md:grid-cols-2">
-      {policies.map((p) => {
-        const gates = aiGateWorkflowsFor(db, p.policyKind);
-        return (
-          <Card key={p.id}>
-            <CardContent className="space-y-3 p-4">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-medium">{p.name}</div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">{p.id}</div>
+    <div className="space-y-4">
+      <SectionHeading
+        icon={<Scale />}
+        title="Policy guard-rails"
+        summary={`${policies.length} ${policies.length === 1 ? "policy" : "policies"} · ${blocking} block approval · ${policies.length - blocking} warn`}
+      />
+      <div className="grid gap-4 md:grid-cols-2">
+        {policies.map((p) => {
+          const gates = aiGateWorkflowsFor(db, p.policyKind);
+          return (
+            <Card key={p.id}>
+              <CardContent className="space-y-3 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium">{p.name}</div>
+                    <div className="mt-0.5 font-mono text-xs text-muted-foreground">{p.id}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <KindChip kind={p.policyKind} />
+                    <EnforcementChip enforcement={p.enforcement} />
+                  </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <KindChip kind={p.policyKind} />
-                  <EnforcementChip enforcement={p.enforcement} />
+
+                <p className="rounded-md border bg-muted/40 p-2.5 text-sm text-muted-foreground">
+                  {p.ruleText}
+                </p>
+
+                <div>
+                  <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    AI gates referencing this policy
+                  </h3>
+                  {gates.length === 0 ? (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      No workflow AI gate references this policy kind.
+                    </p>
+                  ) : (
+                    <ul className="mt-1.5 space-y-1">
+                      {gates.map((g) => (
+                        <li
+                          key={`${g.name}-${g.stage}`}
+                          className="flex items-center gap-1.5 text-sm"
+                        >
+                          <Zap className="h-3.5 w-3.5 shrink-0 text-primary" />
+                          <span className="font-medium">{g.name}</span>
+                          <span className="text-xs text-muted-foreground">· {g.stage}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {/* The mapping is real — these workflows do carry a gate for this
+                      policy kind. What does not exist is any path from a stage
+                      transition to the review: it runs only when a person presses
+                      the button on a record. Reading "enforced" beside a workflow
+                      name told a compliance officer the opposite. */}
+                  {gates.length > 0 && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Gates are run from the record by a reviewer. Reaching the stage
+                      does not trigger the check on its own.
+                    </p>
+                  )}
                 </div>
-              </div>
-
-              <p className="rounded-md border bg-muted/40 p-2.5 text-sm text-muted-foreground">
-                {p.ruleText}
-              </p>
-
-              <div>
-                <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  AI gates referencing this policy
-                </h3>
-                {gates.length === 0 ? (
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    No workflow AI gate references this policy kind.
-                  </p>
-                ) : (
-                  <ul className="mt-1.5 space-y-1">
-                    {gates.map((g) => (
-                      <li
-                        key={`${g.name}-${g.stage}`}
-                        className="flex items-center gap-1.5 text-sm"
-                      >
-                        <Zap className="h-3.5 w-3.5 shrink-0 text-primary" />
-                        <span className="font-medium">{g.name}</span>
-                        <span className="text-xs text-muted-foreground">· {g.stage}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {/* The mapping is real — these workflows do carry a gate for this
-                    policy kind. What does not exist is any path from a stage
-                    transition to the review: it runs only when a person presses
-                    the button on a record. Reading "enforced" beside a workflow
-                    name told a compliance officer the opposite. */}
-                {gates.length > 0 && (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Gates are run from the record by a reviewer. Reaching the stage
-                    does not trigger the check on its own.
-                  </p>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-        );
-      })}
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -1100,19 +1281,27 @@ function buildOverrideRows({
 }
 
 function OverrideLog({ rows }: { rows: OverrideRow[] }) {
+  const redact = useRestrictedRedactor();
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Gavel className="h-4 w-4 text-warning" />
-          Override log
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Every decision where an approver went against an AI finding or waived a
-          policy — captured and reportable, derived from approvals and the AI
-          review runs rather than authored by hand.
-        </p>
-      </CardHeader>
+      <CardHeading
+        title="Override log"
+        icon={<Gavel />}
+        tone="warning"
+        description={
+          <>
+            Every decision where an approver went against an AI finding or waived a
+            policy — captured and reportable, derived from approvals and the AI
+            review runs rather than authored by hand.
+          </>
+        }
+        right={
+          <CountChip className="shrink-0">
+            {rows.length} {rows.length === 1 ? "override" : "overrides"}
+          </CountChip>
+        }
+        className="pb-2"
+      />
       <CardContent className={rows.length === 0 ? undefined : "p-0"}>
         {rows.length === 0 ? (
           <p className="text-sm text-muted-foreground">
@@ -1148,9 +1337,9 @@ function OverrideLog({ rows }: { rows: OverrideRow[] }) {
                       </span>
                     )}
                   </TableCell>
-                  <TableCell className="text-sm font-medium">{r.subject}</TableCell>
+                  <TableCell className="text-sm font-medium">{redact(r.subject)}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">
-                    {r.detail}
+                    {redact(r.detail)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -1166,13 +1355,17 @@ function AuditTrailTab({
   db,
   runtimeAudit,
   currentActorName,
+  actorOf,
   overrides,
 }: {
   db: SeedDB;
   runtimeAudit: AuditEntry[];
   currentActorName: string;
+  /** GOV-005. Who a runtime entry is credited to: the person recorded, or the system for a sweep. */
+  actorOf?: (e: AuditEntry) => string;
   overrides: OverrideRow[];
 }) {
+  const redact = useRestrictedRedactor();
   const [entityFilter, setEntityFilter] = useState<string>("all");
 
   const rows = useMemo<AuditRow[]>(() => {
@@ -1188,11 +1381,11 @@ function AuditTrailTab({
       detail: r.detail,
       source: "seed",
     }));
-    // Runtime mutations were performed in the app by the signed-in identity.
+    // GOV-005: runtime entries name the person the trail recorded; a sweep's entries read "System".
     const runtimeRows: AuditRow[] = runtimeAudit.map((e) => ({
       id: e.id,
       at: new Date(e.ts).toISOString(),
-      actorName: currentActorName,
+      actorName: actorOf?.(e) ?? currentActorName,
       action: `${e.collection}.${e.action}`,
       entityType: entityForCollection(e.collection),
       entityId: e.recordId,
@@ -1200,15 +1393,28 @@ function AuditTrailTab({
       source: "runtime",
     }));
     return [...seedRows, ...runtimeRows].sort((a, b) => b.at.localeCompare(a.at, DEFAULT_LOCALE));
-  }, [db, runtimeAudit, currentActorName]);
+  }, [db, runtimeAudit, currentActorName, actorOf]);
 
   const entityTypes = useMemo(
     () => Array.from(new Set(rows.map((r) => r.entityType))).sort(),
     [rows],
   );
 
+  /* GOV-004 gives one-brand readers governance view: an event about another brand's record
+     (its id names the brand or a campaign of it) is left out for them, as the record is. */
+  const view = useAccessView();
+  const inScope = useMemo(() => {
+    if (view.brandIds === null) return () => true;
+    /* The db here is already the reader's view, so a brand or campaign id it does not hold is another brand's. */
+    const heldBrands = new Set(view.brandIds);
+    const shownCampaigns = new Set(db.campaigns.filter((c) => heldBrands.has(c.brandId)).map((c) => c.id));
+    const known = (id: string) => (id.startsWith("BRD-") ? heldBrands.has(id) : shownCampaigns.has(id));
+    const idPattern = /(?:BRD|CMP)-[A-Z0-9]+/g;
+    return (r: AuditRow) => [r.entityId, r.detail].every((text) => (text ?? "").match(idPattern)?.every(known) ?? true);
+  }, [view, db.campaigns]);
+  const visible = rows.filter(inScope);
   const filtered =
-    entityFilter === "all" ? rows : rows.filter((r) => r.entityType === entityFilter);
+    entityFilter === "all" ? visible : visible.filter((r) => r.entityType === entityFilter);
 
   return (
     <div className="space-y-4">
@@ -1216,7 +1422,7 @@ function AuditTrailTab({
 
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground">
-          {filtered.length} of {rows.length} events · seed history merged with
+          {filtered.length} of {visible.length} events · seed history merged with
           the durable runtime trail
         </p>
         <Select value={entityFilter} onValueChange={setEntityFilter}>
@@ -1254,22 +1460,26 @@ function AuditTrailTab({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((r) => (
+                {filtered.map((r) => {
+                  /* XC-012: what happened, to which record by name, as one sentence. */
+                  const line = auditSentence(r, db);
+                  return (
                   <TableRow key={`${r.source}-${r.id}`}>
                     <TableCell className="whitespace-nowrap text-sm tabular-nums">
                       {fmtDateTime(r.at)}
                     </TableCell>
                     <TableCell className="text-sm">{r.actorName}</TableCell>
+                    <TableCell className="text-sm">{line.what}</TableCell>
                     <TableCell className="text-sm">
-                      <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{r.action}</code>
+                      <span className="font-medium">{redact(line.record && line.record !== r.entityId ? line.record : r.entityType)}</span>
+                      <span className="font-mono text-xs text-muted-foreground"> · {redact(r.entityId)}</span>
                     </TableCell>
-                    <TableCell className="text-sm">
-                      <span className="font-medium">{r.entityType}</span>
-                      <span className="text-xs text-muted-foreground"> · {r.entityId}</span>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">{r.detail}</TableCell>
+                    {/* Audit detail is free text written when the event happened,
+                        and it names the record: "Crisis CRI-001 (<title>) declared". */}
+                    <TableCell className="text-sm text-muted-foreground">{redact(line.sentence)}</TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </CardContent>
@@ -1358,11 +1568,11 @@ function RequestWaiverDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-1">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label>Campaign</Label>
+              <Label htmlFor="waiver-campaign">Campaign</Label>
               <Select value={campaignId} onValueChange={setCampaignId}>
-                <SelectTrigger>
+                <SelectTrigger id="waiver-campaign">
                   <SelectValue placeholder="Campaign" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1376,9 +1586,9 @@ function RequestWaiverDialog({
             </div>
 
             <div className="space-y-1.5">
-              <Label>Policy to waive</Label>
+              <Label htmlFor="waiver-policy">Policy to waive</Label>
               <Select value={policyId} onValueChange={setPolicyId}>
-                <SelectTrigger>
+                <SelectTrigger id="waiver-policy">
                   <SelectValue placeholder="Policy" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1396,14 +1606,23 @@ function RequestWaiverDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="waiver-justification">Justification</Label>
+            <Label htmlFor="waiver-justification">
+              Justification<RequiredMark />
+            </Label>
             <Textarea
               id="waiver-justification"
+              autoFocus
+              required
               value={justification}
               rows={4}
               placeholder="Why this campaign needs an exception, the scope, and the mitigation in place"
               onChange={(e) => setJustification(e.target.value)}
             />
+            {!complete && (
+              <p className="text-xs text-muted-foreground">
+                A justification is needed before the request can be sent.
+              </p>
+            )}
           </div>
 
           {blocked && (
@@ -1459,10 +1678,12 @@ function WaiverTable({
 }) {
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-base">{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="p-0">
+      <CardHeading
+        title={<>{title}</>}
+        description="Newest first. A campaign name opens the campaign."
+        className="pb-2"
+      />
+      <CardContent className="overflow-x-auto p-0">
         <Table>
           <TableHeader>
             <TableRow>
@@ -1489,7 +1710,7 @@ function WaiverTable({
                     {campaign ? (
                       <Link
                         to={`/campaigns/${campaign.id}`}
-                        className="font-medium hover:underline"
+                        className="font-medium text-info hover:underline"
                       >
                         {campaign.name}
                       </Link>
@@ -1499,13 +1720,13 @@ function WaiverTable({
                           `${a.subjectEntity} ${a.subjectId}`}
                       </span>
                     )}
-                    <div className="text-xs text-muted-foreground">{a.id}</div>
+                    <div className="font-mono text-xs text-muted-foreground">{a.id}</div>
                   </TableCell>
                   <TableCell className="text-sm">
                     {policy ? (
                       <>
                         {policy.name}
-                        <div className="text-xs text-muted-foreground">{policy.id}</div>
+                        <div className="font-mono text-xs text-muted-foreground">{policy.id}</div>
                       </>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -1543,25 +1764,38 @@ interface RiskRow {
   /** Deep link target; rows without one use onSelect instead. */
   to?: string;
   onSelect?: () => void;
+  /** GOV-004. "Nudge approver" beside an overdue approval the reader can open. */
+  onNudge?: () => void;
+  /** XC-016. A row the reader cannot open reads as plain text. */
+  plain?: boolean;
 }
 
 function BrandRiskCard({
   assets,
   contents,
-  approvals,
+  overdue,
   incidents,
   titleFor,
   subjectTitleFor,
   onSelectIncident,
+  canOpen,
+  personName,
+  onNudge,
 }: {
   assets: Asset[];
   contents: Content[];
-  approvals: Approval[];
+  /** XC-007: open approvals past SLA, counted as the Board pack and Command center count them. */
+  overdue: OpenApproval[];
   incidents: CrisisIncident[];
   titleFor: (i: CrisisIncident) => string;
   /** Names an approval's subject; every other row here shows a title, not an id. */
   subjectTitleFor: (entity: string, id: string) => string;
   onSelectIncident: (id: string) => void;
+  /** GOV-004, XC-016. Whether the reader can open a path; a row they cannot is plain text. */
+  canOpen: (path: string) => boolean;
+  personName: (id: string) => string;
+  /** GOV-004. Remind the person an overdue approval waits on. */
+  onNudge: (approval: OpenApproval, item: string) => void;
 }) {
   const rows: RiskRow[] = [
     // Assets whose usage rights lapse inside the warning horizon (Asset Library rule).
@@ -1591,21 +1825,26 @@ function BrandRiskCard({
         to: `/content/${c.id}`,
       })),
     // Open approvals already past their SLA on the demo clock.
-    ...approvals
-      .filter(
-        (a) => OPEN_APPROVAL_STATUSES.includes(a.status) && isPastOnDemoClock(a.slaDueAt),
-      )
-      .map((a) => ({
-        key: `approval-${a.id}`,
-        icon: Hourglass,
-        category: "Overdue approval",
-        label: subjectTitleFor(a.subjectEntity, a.subjectId),
-        detail: `${a.id} · SLA was ${fmtDateTime(a.slaDueAt)}`,
-        // These are org-wide, so the row is usually somebody else's queue item:
-        // ?focus lands the inbox on the exact approval (or says whose it is)
-        // instead of dropping the reader on their own unrelated queue.
-        to: `/approvals?focus=${a.id}`,
-      })),
+    ...overdue.map((a): RiskRow => {
+      const item = subjectTitleFor(a.subjectEntity, a.subjectId);
+      // These are org-wide, so the row is usually somebody else's queue item:
+      // ?focus lands the inbox on the exact approval (or says whose it is)
+      // instead of dropping the reader on their own unrelated queue. A
+      // campaign-asset approval is decided on /execution.
+      const to = overdueTargetPath(a);
+      const base = { key: `approval-${a.id}`, icon: Hourglass, category: "Overdue approval" };
+      // GOV-004, XC-016: a reader who cannot open the approval reads who it waits on.
+      if (!canOpen(to)) {
+        return { ...base, label: overduePlainLine(item, personName(waitingOnId(a)), a.dueAt), detail: "", plain: true };
+      }
+      return {
+        ...base,
+        label: item,
+        detail: `${a.id} · SLA was ${fmtDateTime(a.dueAt)}`,
+        to,
+        onNudge: () => onNudge(a, item),
+      };
+    }),
     // Crises still open right now.
     ...incidents
       .filter((i) => i.status === "Active")
@@ -1621,15 +1860,13 @@ function BrandRiskCard({
 
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldAlert className="h-4 w-4 text-warning" />
-          Brand risk
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Monitored by the Brand Execution Agent
-        </p>
-      </CardHeader>
+      <CardHeading
+        title="Brand risk"
+        icon={<ShieldAlert />}
+        tone="warning"
+        description="Monitored by the Brand Execution Agent"
+        className="pb-2"
+      />
       <CardContent className="space-y-1.5">
         {rows.length === 0 ? (
           <p className="text-xs text-muted-foreground">
@@ -1643,18 +1880,50 @@ function BrandRiskCard({
               <>
                 <Icon className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm" title={`${row.label} · ${row.detail}`}>
-                    <span className="font-medium">{row.label}</span>{" "}
-                    <span className="text-muted-foreground">· {row.detail}</span>
+                  <span className="block truncate text-sm" title={row.detail ? `${row.label} · ${row.detail}` : row.label}>
+                    <span className="font-medium">{row.label}</span>
+                    {row.detail && <span className="text-muted-foreground"> · {row.detail}</span>}
                   </span>
                   <span className="block text-xs uppercase tracking-wide text-muted-foreground">
                     {row.category}
                   </span>
                 </span>
+                {!row.plain && (
+                  <ChevronRight
+                    className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                )}
               </>
             );
             const rowClass =
-              "flex w-full items-start gap-2.5 rounded-md border p-2 text-left transition-colors hover:border-primary/40";
+              "flex w-full items-start gap-2.5 rounded-md border p-2 text-left transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+            if (row.plain) {
+              return (
+                <div key={row.key} className="flex w-full items-start gap-2.5 rounded-md border p-2" data-testid="overdue-plain">
+                  {body}
+                </div>
+              );
+            }
+            if (row.to && row.onNudge) {
+              const nudge = row.onNudge;
+              return (
+                <div key={row.key} className="flex items-start gap-1.5">
+                  <Link to={row.to} className={cn(rowClass, "min-w-0 flex-1")}>
+                    {body}
+                  </Link>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    aria-label={`Nudge approver of ${row.label}`}
+                    onClick={nudge}
+                  >
+                    Nudge approver
+                  </Button>
+                </div>
+              );
+            }
             return row.to ? (
               <Link key={row.key} to={row.to} className={rowClass}>
                 {body}
@@ -1679,34 +1948,60 @@ export default function GovernancePage() {
   /* Live, not frozen: this page reads workflow stages, audit records and
      subject titles that other surfaces write at runtime. */
   const db = useLiveDB();
-  const { role, currentUser } = useRole();
+  const { role, currentUser, userId } = useRole();
   const runtimeAudit = useAuditTrail();
-  const incidents = useCollection<CrisisIncident>("crisisIncidents", getSeedDB().crisisIncidents);
-  const communications = useCollection<Communication>("communications", getSeedDB().communications);
-  const channelExecutions = useCollection<ChannelExecution>(
+  const runtimeRecords = useAuditRecords();
+  const incidents = useHeldCollection<CrisisIncident>("crisisIncidents", getSeedDB().crisisIncidents);
+  // Not held: the war room's bell items go to people whatever they hold.
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  const communications = useHeldCollection<Communication>("communications", getSeedDB().communications);
+  const channelExecutions = useHeldCollection<ChannelExecution>(
     "channelExecutions",
     getSeedDB().channelExecutions,
   );
   // Same collection ids as the approvals inbox / asset library / content admin,
   // so waivers land in the shared inbox and risk signals track live records.
-  const approvals = useCollection<Approval>("approvals", getSeedDB().approvals);
-  const assets = useCollection<Asset>("assets", getSeedDB().assets);
-  const contents = useCollection<Content>("contents", getSeedDB().contents);
-  const campaigns = useCollection<Campaign>("campaigns", getSeedDB().campaigns);
+  const approvals = useHeldCollection<Approval>("approvals", getSeedDB().approvals);
+  const { counts: openApprovalCounts } = useOpenApprovals(undefined);
+  const assets = useHeldCollection<Asset>("assets", getSeedDB().assets);
+  const contents = useHeldCollection<Content>("contents", getSeedDB().contents);
+  const campaigns = useHeldCollection<Campaign>("campaigns", getSeedDB().campaigns);
   // Same collection id ContentDetail writes its compliance runs to — the
   // override log reads them live (the seed collection is empty by design).
-  const aiReviews = useCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  const aiReviews = useHeldCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // A bell item opens its incident: /governance?incident=CRI-003.
+  const [searchParams] = useSearchParams();
+  const [selectedId, setSelectedId] = useState<string | null>(searchParams.get("incident"));
   const [declareOpen, setDeclareOpen] = useState(false);
   const [waiverOpen, setWaiverOpen] = useState(false);
+  const [stepping, setStepping] = useState<{ incident: CrisisIncident; step: IncidentStep } | null>(null);
 
-  // Signed-in demo identity → seed stakeholder (same join as the approvals inbox).
-  const stakeholder = db.stakeholders.find((s) => s.role === role);
+  // Signed-in demo identity → stakeholder: the signed-in person, else their role's first.
+  const stakeholder =
+    db.stakeholders.find((s) => s.id === userId && s.role === role) ??
+    db.stakeholders.find((s) => s.role === role);
 
   const canReadRestricted = (RESTRICTED_READ_ROLES as readonly string[]).includes(role);
-  const canDeclare = (DECLARE_ROLES as readonly string[]).includes(role);
-  const canRequestWaiver = (WAIVER_REQUEST_ROLES as readonly string[]).includes(role);
+  /* GOV-001, XC-RESTRICT: someone outside the governance roles reaches this page only
+     through a war-room seat, and sees only the incidents they sit in. */
+  const fullAccess = canSeeNav(role, "governance");
+  const canDeclare = fullAccess && canOfferDeclare(role);
+  /* GOV-004: the campaigns this person answers for; no campaign, no "Request waiver". */
+  const waiverCampaigns = waiverCampaignsFor(stakeholder, campaigns.records);
+  const canRequestWaiver = waiverCampaigns.length > 0;
+
+  /* GOV-005: a runtime entry names the person the trail recorded; a sweep's reads "System". */
+  const actorIds = useMemo(
+    () => new Map(runtimeRecords.map((r) => [r.id, r.actorStakeholderId])),
+    [runtimeRecords],
+  );
+  const runtimeActorOf = (e: AuditEntry): string => {
+    const system = systemActorOf(e);
+    if (system) return system;
+    const id = actorIds.get(e.id);
+    return db.stakeholders.find((s) => s.id === id)?.name ?? currentUser.name;
+  };
 
   // WF-004 routing — WFS-014 waivers go to the Brand Manager stakeholder.
   const brandManager = db.stakeholders.find((s) => s.role === "Brand Manager");
@@ -1745,6 +2040,11 @@ export default function GovernancePage() {
     policyId: string;
     justification: string;
   }): void => {
+    const campaign = waiverCampaigns.find((c) => c.id === draft.campaignId);
+    if (!campaign) {
+      toast.error("Waiver not requested", { description: WAIVER_OWNER_LINE });
+      return;
+    }
     // GR-07 / FR-BG-18 — enforced here as well as on the disabled button, so the
     // rule holds however the submit is reached.
     const policyKind = db.policies.find((p) => p.id === draft.policyId)?.policyKind;
@@ -1752,27 +2052,39 @@ export default function GovernancePage() {
       toast.error("Waiver blocked", { description: LEGAL_WAIVER_BLOCK_NOTICE });
       return;
     }
-    const now = new Date();
-    const iso = now.toISOString();
+    /* GOV-004, XC-014: dated by the demo clock, and the approver is told. */
+    const iso = DEMO_NOW_ISO;
     const stage = db.workflowStages.find((s) => s.id === WAIVER_STAGE_ID);
+    const approverId = brandManager?.id ?? "STK-005";
+    const slaDueAt = waiverDueAt(stage?.slaHours ?? 24, iso);
     const id = approvals.createIn(
       {
         subjectEntity: "Campaign",
         subjectId: draft.campaignId,
         workflowStageId: WAIVER_STAGE_ID,
-        approverStakeholderId: brandManager?.id ?? "STK-005",
+        approverStakeholderId: approverId,
         status: "In Review",
-        slaDueAt: new Date(
-          now.getTime() + (stage?.slaHours ?? 24) * 60 * 60 * 1000,
-        ).toISOString(),
+        slaDueAt,
         comment: waiverComment(draft.policyId, draft.justification),
         createdAt: iso,
         updatedAt: iso,
       },
       "APR-",
     );
-    const campaignName =
-      campaigns.records.find((c) => c.id === draft.campaignId)?.name ?? draft.campaignId;
+    const campaignName = campaign.name;
+    if (id) {
+      notifications.createIn(
+        waiverNotice({
+          approvalId: id,
+          approverId,
+          campaignName,
+          policyName: db.policies.find((p) => p.id === draft.policyId)?.name ?? draft.policyId,
+          requesterName: stakeholder?.name ?? currentUser.name,
+          dueAt: slaDueAt,
+          at: iso,
+        }),
+      );
+    }
     toast.success("Waiver request submitted — exception approval workflow started", {
       description: `${id} · ${campaignName} · routed to ${
         brandManager?.name ?? "the Brand Manager"
@@ -1790,19 +2102,23 @@ export default function GovernancePage() {
     policyId: string;
     justification: string;
   }): void => {
-    const now = new Date();
-    const iso = now.toISOString();
+    // GOV-004: the same owners raise it as a waiver, dated by the demo clock, and Legal is told.
+    if (!waiverCampaigns.some((c) => c.id === draft.campaignId)) {
+      toast.error("Legal review not requested", { description: WAIVER_OWNER_LINE });
+      return;
+    }
+    const iso = DEMO_NOW_ISO;
     const stage = db.workflowStages.find((s) => s.id === LEGAL_REVIEW_STAGE_ID);
+    const legalId = legalReviewer?.id ?? "STK-008";
+    const slaDueAt = waiverDueAt(stage?.slaHours ?? 48, iso);
     const id = approvals.createIn(
       {
         subjectEntity: "Campaign",
         subjectId: draft.campaignId,
         workflowStageId: LEGAL_REVIEW_STAGE_ID,
-        approverStakeholderId: legalReviewer?.id ?? "STK-008",
+        approverStakeholderId: legalId,
         status: "Requested",
-        slaDueAt: new Date(
-          now.getTime() + (stage?.slaHours ?? 48) * 60 * 60 * 1000,
-        ).toISOString(),
+        slaDueAt,
         comment: legalReviewComment(draft.policyId, draft.justification),
         createdAt: iso,
         updatedAt: iso,
@@ -1813,11 +2129,38 @@ export default function GovernancePage() {
       campaigns.records.find((c) => c.id === draft.campaignId)?.name ?? draft.campaignId;
     const policyName =
       db.policies.find((p) => p.id === draft.policyId)?.name ?? draft.policyId;
+    if (id) {
+      notifications.createIn(
+        waiverNotice({
+          approvalId: id,
+          approverId: legalId,
+          campaignName,
+          policyName,
+          requesterName: stakeholder?.name ?? currentUser.name,
+          dueAt: slaDueAt,
+          at: iso,
+          kind: "Legal review",
+        }),
+      );
+    }
     toast.success("Routed to Legal/Compliance — no waiver granted", {
       description: `${id} · ${campaignName} · ${policyName} review assigned to ${
         legalReviewer?.name ?? "the Legal/Compliance Reviewer"
       }`,
     });
+  };
+
+  /** GOV-004. "Reminder from <name>: <item> is overdue", to the person the approval waits on. */
+  const nudgeApprover = (approval: OpenApproval, item: string): void => {
+    const notice = nudgeNotice({
+      approval,
+      item,
+      fromName: stakeholder?.name ?? currentUser.name,
+      existingIds: new Set(notifications.records.map((n) => n.id)),
+    });
+    notifications.createIn(notice);
+    const to = db.stakeholders.find((s) => s.id === notice.recipientStakeholderId)?.name ?? "the approver";
+    toast.success(`Reminder sent to ${to}`, { description: notice.message });
   };
 
   // GR-11 — derived override log for the audit tab.
@@ -1832,11 +2175,9 @@ export default function GovernancePage() {
   });
 
   const titleFor = (incident: CrisisIncident): string =>
-    incident.classification === "Restricted" && !canReadRestricted
-      ? MASKED_TITLE
-      : incident.title;
+    incidentMasked(incident, role, stakeholder?.id) ? MASKED_TITLE : incident.title;
 
-  const sorted = incidents.records
+  const sorted = (fullAccess ? incidents.records : warRoomIncidentsOf(incidents.records, stakeholder?.id))
     .slice()
     .sort((a, b) => b.declaredAt.localeCompare(a.declaredAt, DEFAULT_LOCALE));
 
@@ -1854,27 +2195,49 @@ export default function GovernancePage() {
       return brand !== undefined && incident.affectedBrandIds.includes(brand);
     });
 
-  const declareIncident = (draft: {
-    title: string;
-    severity: CrisisSeverity;
-    brandId: string;
-    regionId: string;
-    summary: string;
-    freezeSends: boolean;
-  }): void => {
-    const now = new Date().toISOString();
-    // War room: the declarer plus the standing crisis leads (corp comms + legal).
-    const warRoom = Array.from(
-      new Set([stakeholder?.id ?? "STK-002", "STK-002", "STK-008"]),
-    );
+  /* GOV-001. The rules are in crisis.ts; the page supplies the live people and records. */
+  const declarer = { id: stakeholder?.id ?? userId, role };
+  const refusalFor = (brandId: string, regionId: string): string | null =>
+    declareRefusal(declarer, { brandId, regionId }, db.stakeholders, db.regions);
+  const inFlightFor = (brandId: string): Communication[] =>
+    sendsToFreeze(db, communications.records, channelExecutions.records, brandId);
+  const subjectOf = (c: Pick<Communication, "id" | "subject" | "status">): string =>
+    subjectFor(communications.records.find((r) => r.id === c.id) ?? { classification: "Internal", subject: c.subject }, role);
+  const freezeFor = (brandId: string) => {
+    const sends = inFlightFor(brandId);
+    return {
+      count: sends.length,
+      summary: freezeSummary(sends, subjectOf),
+      title: (incident: string) => declareConfirmTitle(incident, sends),
+    };
+  };
+
+  const declareIncident = (draft: DeclareDraft, note: string): void => {
+    // Enforced here as well as on the disabled button, however the submit is reached.
+    const refusal = refusalFor(draft.brandId, draft.regionId);
+    if (refusal) {
+      toast.error("Incident not declared", { description: refusal });
+      return;
+    }
+    const now = DEMO_NOW_ISO;
+    const room = warRoomFor({
+      people: db.stakeholders,
+      declarerId: declarer.id,
+      brandId: draft.brandId,
+      regionId: draft.regionId,
+      regions: db.regions,
+    });
+    const lead = db.stakeholders.find((s) => s.id === room.leadId);
+    const sends = draft.freezeSends ? inFlightFor(draft.brandId) : [];
     const id = incidents.createIn(
       {
         title: draft.title,
         severity: draft.severity,
         status: "Active",
         classification: "Restricted",
-        summary: draft.summary,
-        warRoomStakeholderIds: warRoom,
+        summary: note ? `${draft.summary} Note at declaration: ${note}` : draft.summary,
+        warRoomStakeholderIds: room.memberIds,
+        leadStakeholderId: room.leadId,
         affectedBrandIds: [draft.brandId],
         affectedRegionIds: [draft.regionId],
         declaredAt: now,
@@ -1884,38 +2247,96 @@ export default function GovernancePage() {
       "CRI-",
     );
     setSelectedId(id);
-    toast.success("Incident declared — crisis workflow activated", {
-      description: `${id} · ${draft.severity} severity · lead ${currentUser.name}`,
+
+    const brandName = brandLabel(db.brands, draft.brandId);
+    const regionCode = db.regions.find((r) => r.id === draft.regionId)?.code ?? draft.regionId;
+    for (const notice of warRoomNotices({
+      incident: { id, title: draft.title, warRoomStakeholderIds: room.memberIds },
+      brandName,
+      regionCode,
+      declarerName: currentUser.name,
+      leadName: lead?.name,
+      at: now,
+    })) {
+      notifications.createIn(notice);
+    }
+    /* WF-006: each frozen send's owner, Claims Counsel, the mentions watcher and the PR lead. */
+    for (const notice of declarationNotices({
+      incident: { id, title: draft.title, severity: draft.severity, warRoomStakeholderIds: room.memberIds },
+      people: db.stakeholders,
+      brandId: draft.brandId,
+      brandName,
+      regionCode,
+      frozen: sends,
+      at: now,
+    })) {
+      notifications.createIn(notice);
+    }
+
+    toast.success("Incident declared — war room assembled", {
+      description: `${id} · ${draft.severity} severity · lead ${lead?.name ?? currentUser.name} · ${room.memberIds.length} members notified`,
     });
 
     // Blueprint §45 — CrisisDeclared freezes the brand's conflicting sends:
     // Scheduled/Live communications pause, their queued executions drop to draft.
-    if (draft.freezeSends) {
-      const inFlight = communications.records.filter(
-        (c) =>
-          (c.status === "Scheduled" || c.status === "Live") &&
-          brandIdForCommunication(db, c, channelExecutions.records) === draft.brandId,
-      );
-      for (const comm of inFlight) {
-        communications.updateIn(comm.id, { status: "Paused", updatedAt: now });
-        for (const x of channelExecutions.records) {
-          if (x.communicationId === comm.id && x.status === "queued") {
-            channelExecutions.updateIn(x.id, { status: "draft", updatedAt: now });
-          }
-        }
-      }
-      if (inFlight.length > 0) {
-        const brandName =
-          db.brands.find((b) => b.id === draft.brandId)?.name ?? draft.brandId;
-        toast.warning(
-          `${inFlight.length} in-flight sends frozen for ${brandName}`,
-          {
-            description: inFlight.map((c) => c.id).join(", "),
-          },
-        );
-      }
+    const patches = freezePatches(sends, channelExecutions.records);
+    for (const commId of patches.communicationIds) {
+      communications.updateIn(commId, { status: "Paused", updatedAt: now });
+    }
+    for (const executionId of patches.executionIds) {
+      channelExecutions.updateIn(executionId, { status: "draft", updatedAt: now });
+    }
+    if (sends.length > 0) {
+      toast.warning(`${sends.length} in-flight sends paused for ${brandName}`, {
+        description: freezeSummary(sends, subjectOf),
+      });
     }
   };
+
+  /* GOV-002 (WF-006). The lead or the CMO resolves the incident with a note, then starts
+     its post-mortem. The rule is in crisis.ts; the page only asks first. */
+  const clearanceStateOf = (incident: CrisisIncident) => (c: Communication): string =>
+    clearanceState(clearanceFor(approvals.records, c.id, incident));
+  const moveIncident = (incident: CrisisIncident, step: IncidentStep, note: string): void => {
+    const refusal = incidentStepRefusal(declarer, incident, step, note);
+    if (refusal) {
+      toast.error(step === "resolve" ? "Not resolved" : "Post-mortem not started", { description: refusal });
+      return;
+    }
+    const now = DEMO_NOW_ISO;
+    incidents.updateIn(incident.id, incidentStepPatch(step, now, note));
+    if (step === "resolve") {
+      for (const notice of resolvedNotices({ incident, note, at: now })) notifications.createIn(notice);
+    }
+    setStepping(null);
+    toast.success(step === "resolve" ? `${incident.id} resolved` : `${incident.id} post-mortem started`);
+  };
+  const stepActionsFor = (incident: CrisisIncident): ReactNode => {
+    if (!canMoveIncident(declarer, incident)) return undefined;
+    if (incident.status === "Active" || incident.status === "Monitoring") {
+      return (
+        <Button size="sm" variant="outline" onClick={() => setStepping({ incident, step: "resolve" })}>
+          Move to Resolved
+        </Button>
+      );
+    }
+    if (incident.status === "Resolved") {
+      return (
+        <Button size="sm" variant="outline" onClick={() => setStepping({ incident, step: "post-mortem" })}>
+          Start post-mortem
+        </Button>
+      );
+    }
+    return undefined;
+  };
+
+  /* Headline figures. Each is a count of records this page already lists, so a
+     tile and the tab under it cannot disagree. Counts carry no incident detail. */
+  const activeIncidents = sorted.filter((i) => i.status === "Active").length;
+  const monitoringIncidents = sorted.filter((i) => i.status === "Monitoring").length;
+  /* XC-007: the one count of open approvals past SLA (Board pack and Command center read it too). */
+  const overdueApprovals = openApprovalCounts.pastSla.length;
+  const blockingPolicies = db.policies.filter((p) => p.enforcement === "block").length;
 
   return (
     <div className="space-y-4 p-6">
@@ -1932,12 +2353,52 @@ export default function GovernancePage() {
         }
       />
 
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiTile
+          label="Active incidents"
+          value={activeIncidents}
+          tone={activeIncidents > 0 ? "destructive" : "neutral"}
+          alert={activeIncidents > 0}
+          icon={<Siren />}
+          count={`${sorted.length} on record`}
+          sub={`${monitoringIncidents} being monitored`}
+        />
+        {fullAccess && (
+          <>
+            <KpiTile
+              label="Open waiver requests"
+              value={openWaivers.length}
+              tone={openWaivers.length > 0 ? "warning" : "neutral"}
+              icon={<FileSignature />}
+              sub={`${decidedWaivers.length} decided · ${legalReviewApprovals.length} routed to Legal/Compliance`}
+            />
+            <KpiTile
+              label="Overdue approvals"
+              value={overdueApprovals}
+              tone={overdueApprovals > 0 ? "destructive" : "neutral"}
+              icon={<Hourglass />}
+              sub="Open approvals past their SLA on the demo clock"
+            />
+            <KpiTile
+              label="Policies"
+              value={db.policies.length}
+              icon={<Scale />}
+              sub={`${blockingPolicies} block approval · ${db.policies.length - blockingPolicies} warn`}
+            />
+          </>
+        )}
+      </div>
+
       <Tabs defaultValue="crisis">
         <TabsList>
           <TabsTrigger value="crisis">Crisis center</TabsTrigger>
-          <TabsTrigger value="policies">Policies</TabsTrigger>
-          <TabsTrigger value="exceptions">Exceptions</TabsTrigger>
-          <TabsTrigger value="audit">Audit trail</TabsTrigger>
+          {fullAccess && (
+            <>
+              <TabsTrigger value="policies">Policies</TabsTrigger>
+              <TabsTrigger value="exceptions">Exceptions</TabsTrigger>
+              <TabsTrigger value="audit">Audit trail</TabsTrigger>
+            </>
+          )}
         </TabsList>
 
         <TabsContent value="crisis" className="mt-4 space-y-4">
@@ -1945,11 +2406,17 @@ export default function GovernancePage() {
             <EmptyState
               icon={ShieldAlert}
               title="No crisis incidents"
-              hint="Declare an incident to assemble a war room and activate the crisis approval variant."
+              hint="Declare an incident to assemble a war room and freeze the brand's in-flight sends."
             />
           ) : (
             <>
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <SectionHeading
+                icon={<Siren />}
+                tone={activeIncidents > 0 ? "destructive" : "neutral"}
+                title="Incidents"
+                summary={`${activeIncidents} active · ${sorted.length} on record · select one to see its detail`}
+              />
+              <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))]">
                 {sorted.map((incident) => (
                   <IncidentCard
                     key={incident.id}
@@ -1969,26 +2436,35 @@ export default function GovernancePage() {
                   frozenSends={frozenSendsFor(selected)}
                   runtimeAudit={runtimeAudit}
                   currentActorName={currentUser.name}
+                  actorOf={runtimeActorOf}
+                  canReadRestricted={canReadRestricted}
+                  stepActions={stepActionsFor(selected)}
+                  clearanceStateOf={clearanceStateOf(selected)}
                 />
               )}
             </>
           )}
 
-          <BrandRiskCard
-            assets={assets.records}
-            contents={contents.records}
-            approvals={approvals.records}
-            incidents={incidents.records}
-            titleFor={titleFor}
-            subjectTitleFor={(entity, id) =>
-              subjectLabel(db, entity, id, {
-                contents: contents.records,
-                campaigns: campaigns.records,
-                communications: communications.records,
-              })
-            }
-            onSelectIncident={setSelectedId}
-          />
+          {fullAccess && (
+            <BrandRiskCard
+              assets={assets.records}
+              contents={contents.records}
+              overdue={openApprovalCounts.pastSla}
+              incidents={incidents.records}
+              titleFor={titleFor}
+              subjectTitleFor={(entity, id) =>
+                subjectLabel(db, entity, id, {
+                  contents: contents.records,
+                  campaigns: campaigns.records,
+                  communications: communications.records,
+                })
+              }
+              onSelectIncident={setSelectedId}
+              canOpen={(path) => canReachPath(role, path.split("?")[0])}
+              personName={(id) => db.stakeholders.find((s) => s.id === id)?.name ?? id}
+              onNudge={nudgeApprover}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="policies" className="mt-4">
@@ -2009,17 +2485,21 @@ export default function GovernancePage() {
                     Legal and regulatory findings are never waivable by marketing
                     roles.
                   </span>{" "}
-                  Only the Legal/Compliance Reviewer and the Platform Admin may
-                  waive one; everyone else can request legal review, which opens a
+                  Only the Legal/Compliance Reviewer may waive one; everyone
+                  else can request legal review, which opens a
                   Legal/Compliance approval instead of an exception.
                 </span>
               </p>
             </div>
-            {canRequestWaiver && (
+            {canRequestWaiver ? (
               <Button className="shrink-0" onClick={() => setWaiverOpen(true)}>
                 <FileSignature className="mr-1.5 h-4 w-4" />
                 Request waiver
               </Button>
+            ) : (
+              <p className="shrink-0 text-xs text-muted-foreground" data-testid="waiver-owner-line">
+                {WAIVER_OWNER_LINE}
+              </p>
             )}
           </div>
 
@@ -2065,6 +2545,7 @@ export default function GovernancePage() {
             db={db}
             runtimeAudit={runtimeAudit}
             currentActorName={currentUser.name}
+            actorOf={runtimeActorOf}
             overrides={overrides}
           />
         </TabsContent>
@@ -2075,11 +2556,35 @@ export default function GovernancePage() {
         open={declareOpen}
         onOpenChange={setDeclareOpen}
         declarerName={currentUser.name}
+        refusalFor={refusalFor}
+        freezeFor={freezeFor}
         onDeclare={declareIncident}
       />
 
+      {stepping && (
+        <DecisionConfirm
+          open
+          verb={stepping.step === "resolve" ? "Resolve" : "Start post-mortem"}
+          object={stepping.incident.id}
+          title={
+            stepping.step === "resolve"
+              ? `Move ${stepping.incident.id} to Resolved?`
+              : `Start the post-mortem for ${stepping.incident.id}?`
+          }
+          consequence={
+            stepping.step === "resolve"
+              ? `The war room is told. ${frozenSendsFor(stepping.incident).length} frozen sends stay paused until Claims Counsel clears each one and its freeze is lifted.`
+              : "The incident moves to Post-mortem; the response is reviewed from its timeline."
+          }
+          reasonRequired={stepping.step === "resolve"}
+          reasonLabel={stepping.step === "resolve" ? "Resolution note (required)" : undefined}
+          onConfirm={(note) => moveIncident(stepping.incident, stepping.step, note)}
+          onCancel={() => setStepping(null)}
+        />
+      )}
+
       <RequestWaiverDialog
-        campaigns={campaigns.records}
+        campaigns={waiverCampaigns}
         policies={db.policies}
         open={waiverOpen}
         onOpenChange={setWaiverOpen}

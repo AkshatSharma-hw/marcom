@@ -13,6 +13,7 @@
  * way around it.
  */
 
+import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Check,
@@ -27,12 +28,26 @@ import {
   X,
 } from "lucide-react";
 
-import { useLiveDB } from "@/data/useLiveDB";
+import { approvalRoute } from "@/components/approvals/approvalRoute";
+import { resolveSubjectPreview } from "@/components/approvals/subjectPreview";
+import { SubjectPreviewCard } from "@/components/approvals/SubjectPreviewCard";
+import { CountChip } from "@/components/platform/CountChip";
+import { WorkflowPreview } from "@/components/platform/WorkflowPreview";
+import { ErrorSummary, Field } from "@/components/programs/shared";
+import {
+  APPROVAL_GOV_COLLECTIONS,
+  approvalWithSentence,
+  decisionCommentError,
+  getApprovalGovSeed,
+  itemOfApproval,
+  type GovItem,
+  type StepDecision,
+} from "@/data/enterprise/approvalGov";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";
-import { useCollection } from "@/store/DataStore";
 import type { AIReview, Approval, EntityName } from "@/data/types";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
-import { DEMO_NOW_ISO, DEMO_NOW_MS } from "@/data/selectors/campaignSelectors";
+import { DEMO_NOW_ISO, DEMO_NOW_MS, isPastOnDemoClock } from "@/data/selectors/campaignSelectors";
 import { originOf } from "@/data/selectors/originSelectors";
 import { useRole, canSeeNav, type AppRole } from "@/lib/rbac";
 import { agencyScopeForRole, type AgencyScope } from "@/lib/agencyScope";
@@ -57,8 +72,10 @@ import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { ReviewFindings } from "@/components/marcomm/ReviewFindings";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { Textarea } from "@/components/ui/textarea";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -146,12 +163,21 @@ export default function ApprovalDetail() {
     stageName,
     subjectOwnerStakeholderId,
     ownsSubject,
+    escalatedToMe,
+    versionOf,
+    recordOf,
+    decisionContextOf,
     decide,
   } = useApprovalDecisions();
+  const [comment, setComment] = useState("");
+  const [commentError, setCommentError] = useState("");
   /* Reviews are a runtime-only collection (the dataset seeds none), so they
      must be read through the store — reading `db.aiReviews` alone would miss a
      check run minutes ago on the content record this approval is holding. */
-  const reviews = useCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  const reviews = useHeldCollection<AIReview>("aiReviews", getSeedDB().aiReviews);
+  /* Read only, through the same held collection the decision engine writes, so
+     the route drawn below moves the moment a governed step is decided. */
+  const govItems = useHeldCollection<GovItem>(APPROVAL_GOV_COLLECTIONS.items, getApprovalGovSeed().items);
 
   const approval = approvals.records.find((a) => a.id === id);
 
@@ -171,14 +197,18 @@ export default function ApprovalDetail() {
   const agencyScope = agencyScopeForRole(db, role);
 
   if (!approval) {
+    /* The watcher stays mounted: a governed step's row may not be written yet. */
     return (
-      <RecordNotFound
-        icon={CheckSquare}
-        noun="approval"
-        id={id}
-        backTo="/approvals"
-        backLabel="approvals"
-      />
+      <>
+        <RecordNotFound
+          icon={CheckSquare}
+          noun="approval"
+          collection="approvals"
+          id={id}
+          backTo="/approvals"
+          backLabel="approvals"
+        />
+      </>
     );
   }
 
@@ -199,7 +229,8 @@ export default function ApprovalDetail() {
     );
 
   const isMine =
-    stakeholder !== undefined && approval.approverStakeholderId === stakeholder.id;
+    stakeholder !== undefined &&
+    (approval.approverStakeholderId === stakeholder.id || escalatedToMe(approval));
   const ownsThisSubject = ownsSubject(approval);
   const hasBoardView = SLA_BOARD_ROLES.includes(role);
   const outOfRoleScope = !isMine && !ownsThisSubject && !hasBoardView;
@@ -209,14 +240,15 @@ export default function ApprovalDetail() {
       <RecordNotFound
         icon={CheckSquare}
         noun="approval"
+        collection="approvals"
         id={id}
         backTo="/approvals"
         backLabel="approvals"
         outOfScope
-        scopeHint={
-          outOfAgencyScope
-            ? (agencyScope?.agencyName ?? "your agency")
-            : `${approverName(approval.approverStakeholderId)}'s queue — you are signed in as ${role}, which sees its own queue and the items it owns`
+        scopeHint={agencyScope?.agencyName ?? "your agency"}
+        /* AGOV-005: name the person it is with, never the signed-in base role. */
+        outOfScopeSentence={
+          outOfAgencyScope ? undefined : approvalWithSentence(approverName(approval.approverStakeholderId))
         }
       />
     );
@@ -311,12 +343,21 @@ export default function ApprovalDetail() {
      drift apart. */
   const canDecide = pending && isMine && !ownsThisSubject;
 
-  const runDecision = (status: Approval["status"], verb: string): void => {
+  const runDecision = (status: StepDecision, verb: string): void => {
+    // The comment rule is decide()'s; it is read here too so the message can sit
+    // next to the field, and what was typed stays there.
+    const missing = decisionCommentError(status, comment, decisionContextOf(approval).commentRequired);
+    setCommentError(missing ?? "");
+    if (missing) return;
     // Back to the inbox on success: the queue is where the effect of the
     // decision shows — this row leaves it, and the subject's new status is
     // already live in the store the list reads.
-    if (decide(approval, status, verb)) navigate("/approvals");
+    if (decide(approval, status, verb, comment)) navigate("/approvals");
   };
+
+  /* FR-X3.04: who decided, when, and which version the decision covers. */
+  const record = recordOf(approval);
+  const versionUnderDecision = versionOf(approval);
 
   // ── AI review findings on the subject ──
   /* Which version was reviewed: the one the approval names, or — when the
@@ -367,6 +408,19 @@ export default function ApprovalDetail() {
         .slice()
         .sort((a, b) => a.order - b.order)
     : [];
+
+  /* The route, drawn from what the records hold: a governed item's own steps,
+     or the workflow's stages with this subject's approvals laid over them. */
+  const approvalSteps = approvalRoute({
+    approval,
+    siblings: siblingApprovals,
+    stages: workflowStages,
+    item: itemOfApproval(approval.id, govItems.records),
+    approverName,
+    pastSla: (a) => isPastOnDemoClock(a.slaDueAt),
+  });
+  const passedSteps = approvalSteps.steps.filter((s) => s.state === "done").length;
+  const subjectPreview = resolveSubjectPreview(db, approval, role);
 
   return (
     <RecordDetailPage>
@@ -440,11 +494,46 @@ export default function ApprovalDetail() {
         </CardContent>
       </Card>
 
+      {/* ── Route and subject preview ────────────────────────────────── */}
+      {(approvalSteps.steps.length > 0 || subjectPreview) && (
+        <div className="grid gap-4 lg:grid-cols-3">
+          {approvalSteps.steps.length > 0 && (
+            <Card className={subjectPreview ? "lg:col-span-2" : "lg:col-span-3"}>
+              <CardHeading
+                title="Approval route"
+                description={
+                  <>
+                    {approvalSteps.basis}
+                  </>
+                }
+                right={
+                  <>
+                    <CountChip>
+                      {passedSteps} of {approvalSteps.steps.length} passed
+                    </CountChip>
+                  </>
+                }
+              />
+              <CardContent className="pb-4">
+                <WorkflowPreview label={`Approval route for ${approval.id}`} steps={approvalSteps.steps} />
+              </CardContent>
+            </Card>
+          )}
+          {subjectPreview && (
+            <SubjectPreviewCard
+              spec={subjectPreview}
+              className={approvalSteps.steps.length > 0 ? undefined : "lg:col-span-3"}
+            />
+          )}
+        </div>
+      )}
+
       {/* ── SLA ──────────────────────────────────────────────────────── */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Service level</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Service level"
+          className="pb-2"
+        />
         <CardContent className="space-y-2 pb-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
             <span className="tabular-nums">
@@ -490,9 +579,10 @@ export default function ApprovalDetail() {
 
       {/* ── Decision ─────────────────────────────────────────────────── */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Decision</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Decision"
+          className="pb-2"
+        />
         <CardContent className="space-y-3 pb-4">
           {decided || !pending ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -501,12 +591,31 @@ export default function ApprovalDetail() {
                 {approval.decidedAt
                   ? `recorded ${fmtStamp(approval.decidedAt)}`
                   : `no decision timestamp was recorded against this ${approval.status.toLowerCase()} approval`}
+                {record
+                  ? ` by ${approverName(record.approverStakeholderId)}, covering ${record.versionLabel}`
+                  : ""}
                 . This approval is closed — a further decision on{" "}
                 {title} needs a new request raised by its workflow stage.
               </span>
             </div>
           ) : canDecide ? (
             <>
+              <ErrorSummary errors={commentError ? { comment: commentError } : {}} />
+              <Field
+                id="approval-comment"
+                label="Comment"
+                error={commentError || undefined}
+                hint={`Required to reject or request changes, and shown to the owner. Recorded with the decision${versionUnderDecision ? ` on ${versionUnderDecision.label}` : ""}.`}
+              >
+                <Textarea
+                  id="approval-comment"
+                  value={comment}
+                  onChange={(e) => {
+                    setComment(e.target.value);
+                    setCommentError("");
+                  }}
+                />
+              </Field>
               <div className="flex flex-wrap gap-1.5">
                 <Button
                   size="sm"
@@ -577,9 +686,10 @@ export default function ApprovalDetail() {
 
       {/* ── Comment ──────────────────────────────────────────────────── */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Comment</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Comment"
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {approval.comment ? (
             <p className="whitespace-pre-wrap text-sm">{approval.comment}</p>
@@ -599,12 +709,10 @@ export default function ApprovalDetail() {
 
       {/* ── Brand & compliance check on the subject ──────────────────── */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Brand &amp; compliance check
-            {reviewedVersion ? ` — ${reviewedVersion.versionNumber}` : ""}
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title={<>Brand &amp; compliance check {reviewedVersion ? ` — ${reviewedVersion.versionNumber}` : ""}</>}
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {latestReview ? (
             <ReviewFindings
@@ -638,13 +746,12 @@ export default function ApprovalDetail() {
       </Card>
 
       {/* ── Related records ──────────────────────────────────────────── */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-3 lg:grid-cols-2">
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">
-              Other approvals on this subject
-            </CardTitle>
-          </CardHeader>
+          <CardHeading
+            title="Other approvals on this subject"
+            className="pb-2"
+          />
           <CardContent className="pb-4">
             {siblingApprovals.length === 0 ? (
               <EmptyState
@@ -662,7 +769,7 @@ export default function ApprovalDetail() {
                     <span className="min-w-0">
                       <Link
                         to={`/approvals/${a.id}`}
-                        className="text-sm text-primary hover:underline"
+                        className="text-sm text-info hover:underline"
                       >
                         {stageName(a.workflowStageId)}
                       </Link>
@@ -680,11 +787,10 @@ export default function ApprovalDetail() {
         </Card>
 
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">
-              {workflow ? `${workflow.name} · stages` : "Workflow"}
-            </CardTitle>
-          </CardHeader>
+          <CardHeading
+            title={<>{workflow ? `${workflow.name} · stages` : "Workflow"}</>}
+            className="pb-2"
+          />
           <CardContent className="pb-4">
             {workflowStages.length === 0 ? (
               <EmptyState
