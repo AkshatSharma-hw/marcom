@@ -1,13 +1,18 @@
 /**
  * Budget — per-BU budget vs committed spend (blueprint Part 5, module 17).
- * Planned money comes from Budget rows; committed spend always derives from
- * campaignSpend (activity spendAllocated) so the KPI strip, BU cards, and
- * allocation-table totals reconcile by construction. Scope-aware via useScope.
  *
- * Live money: budgets register with the DataStore under the "budgets"
- * collection id and are layered onto the SeedDB via useLiveDBWith, so a
- * Reforecast (CMO/Platform Admin) flows into every derived utilization,
- * variance, and KPI figure. Open Budget approvals (e.g. APR-015 on BUD-001)
+ * XC-007 / BUDG-001: every figure reads the one budget book
+ * (src/data/enterprise/budgetBook.ts): the Budget governance finance lines as they
+ * stand after applied moves. A BU's planned money is its lines, a campaign's
+ * allocation is its line, committed is purchase orders plus media bookings, and the
+ * whole-company "Total planned" is the /finance total budget. A scoped view reads the
+ * lines in its scope and names it. Scope-aware via useScope and the person's access.
+ *
+ * BUDG-002: only the CMO reforecasts (`decideReforecast`). The reforecast is held on
+ * the BU's Budget row in the "budgets" collection, over the lines, so the card, the
+ * total, utilization and remaining move at once and after reload; it is logged on the
+ * card and in the audit trail, and the finance analysts and the BU's brand managers are
+ * notified. Open Budget approvals (e.g. APR-015 on BUD-001)
  * surface as a "Pending approval" chip derived from the shared "approvals"
  * collection — deciding the approval in the inbox clears the chip.
  *
@@ -22,21 +27,29 @@
  *    MATERIAL_VARIANCE_THRESHOLD flagged as a material variance.
  */
 
+import { HELD_CURRENCY, fmtMoneyIn, heldToShown, shownCurrency, shownToHeld } from "@/lib/money";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
+  LabelList,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+
+import { BAR_LABEL } from "@/components/platform/chartKit";
 import {
+  Building2,
   ChevronDown,
+  ChevronRight,
+  Gauge,
   Hourglass,
+  PiggyBank,
+  Receipt,
   RefreshCcw,
   Scale,
   ShieldCheck,
@@ -47,7 +60,8 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -73,18 +87,47 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PageHeader } from "@/components/marcomm/PageHeader";
-import { KpiTile } from "@/components/marcomm/KpiTile";
+import { KpiTile, type KpiTone } from "@/components/marcomm/KpiTile";
+import { ShortMoney } from "@/components/platform/ShortMoney";
+import { ChartCard } from "@/components/platform/ChartCard";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import {
+  StatusFilterCards,
+  type StatusFilterOption,
+} from "@/components/platform/StatusFilterCards";
+import { WorkflowPreview, type WorkflowStep } from "@/components/platform/WorkflowPreview";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 
-import { useLiveDBWith } from "@/data/useLiveDB";
+import { useHeldCollection, useLiveDBWith, useStoreScope, useStoreScopedDB } from "@/data/useLiveDB";
+import { getPlanningSeed, type PlanLine } from "@/data/enterprise/planning";
+import { storeHeld } from "@/data/enterprise/stores";
+import { routablePeople } from "@/data/enterprise/access";
+import {
+  campaignAllocation,
+  campaignCommitted,
+  canReforecast as canReforecastRole,
+  decideReforecast,
+  reforecastLog,
+  reforecastNotices,
+  scopeTotal,
+  unitPlan,
+  type BookLine,
+  type BookScope,
+  type BudgetBook,
+  type UnitPlan,
+} from "@/data/enterprise/budgetBook";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import { scopeText } from "@/data/enterprise/programs";
 import { getSeedDB } from "@/data/seed";
+import { useBudgetBook } from "@/components/finance/useBudgetBook";
+import { useAuditLogger, useCollection } from "@/store/DataStore";
 import {
   applyScope,
   campaignRoi,
-  campaignSpend,
   campaignsInScope,
   roiSummary,
   type RoiSummary,
@@ -97,25 +140,21 @@ import type {
   BudgetScenarioKind,
   BusinessUnit,
   Campaign,
+  Notification,
   SeedDB,
 } from "@/data/types";
 import { CHART_MUTED, CHART_PRIMARY } from "@/lib/chartPalette";
-import { fmtCurrency, fmtPct } from "@/lib/format";
+import { fmtCurrency, fmtCurrencyShort, fmtDate, fmtPct, plural } from "@/lib/format";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
-import { useCollection } from "@/store/DataStore";
+import { StoreBudgetCard } from "@/components/finance/StoreBudgetCard";
 
 /* ------------------------------------------------------------------ */
 /* Formatting & chart styling — theme tokens only, no raw hex          */
 /* ------------------------------------------------------------------ */
 
-const compactCurrency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
+const compactCurrency = { format: (value: number): string => fmtMoneyIn(value, HELD_CURRENCY, { notation: "compact", maximumFractionDigits: 1 }) };
 
 const PRIMARY = CHART_PRIMARY;
 const MUTED = CHART_MUTED;
@@ -130,15 +169,24 @@ const CHART_TOOLTIP_STYLE = {
 
 const AXIS_TICK = { fill: MUTED, fontSize: 11 } as const;
 
+/** The platform grid header: a light grey row in small grey text. */
+const GRID_HEAD = "bg-muted/50 hover:bg-muted/50 [&>th]:h-9 [&>th]:text-xs";
+/** A campaign name in a grid is a link in the app's link style. */
+const RECORD_LINK =
+  "rounded-sm text-sm font-medium text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+/** A row's trailing "open the record" link. */
+const ROW_OPEN =
+  "inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
 /* ------------------------------------------------------------------ */
 /* Pure derivations over the SeedDB (page-local, no literals)          */
 /* ------------------------------------------------------------------ */
 
 interface AllocationRow {
   campaign: Campaign;
-  /** Budget.allocations amount for the campaign, or null when unallocated. */
+  /** The campaign's finance line after applied moves, or null when it has none. */
   allocation: number | null;
-  /** campaignSpend — the campaign's committed activity spend. */
+  /** Purchase orders plus media bookings on the campaign's line. */
   committed: number;
   /** committed / allocation as a 0–1 fraction, or null without an allocation. */
   utilization: number | null;
@@ -147,11 +195,13 @@ interface AllocationRow {
 interface BuRollup {
   bu: BusinessUnit;
   budget: Budget | null;
-  /** Budget.amountPlanned (0 when the BU has no budget row). */
+  /** The BU's finance lines in scope after moves, plus the CMO's reforecast (unitPlan). */
   planned: number;
+  /** The BU's plan from the budget book: lines, reforecast and committed. */
+  plan: UnitPlan;
   /** Sum of allocation amounts across the rows below. */
   allocated: number;
-  /** Sum of row committed spends — the one committed number for the BU. */
+  /** Purchase orders plus media bookings on the BU's lines — the one committed number. */
   committed: number;
   /** committed / planned as a 0–1 fraction (0 when unplanned). */
   utilization: number;
@@ -162,19 +212,22 @@ interface BuRollup {
   rows: AllocationRow[];
 }
 
-/** One reconciling rollup per BU: card, table rows, and totals share these sums. */
-function buRollups(db: SeedDB, scope: Scope): BuRollup[] {
+/**
+ * One reconciling rollup per BU: card, table rows, and totals share these sums, and
+ * every money figure is the budget book's (BUDG-001).
+ */
+function buRollups(db: SeedDB, book: BudgetBook, scope: BookScope): BuRollup[] {
   const units = db.businessUnits.filter(
     (bu) => !scope.businessUnitId || bu.id === scope.businessUnitId,
   );
   return units
     .map((bu) => {
       const budget = db.budgets.find((b) => b.businessUnitId === bu.id) ?? null;
+      const plan = unitPlan(book, bu.id, scope);
       const campaigns = applyScope(db.campaigns, { ...scope, businessUnitId: bu.id });
       const rows: AllocationRow[] = campaigns.map((campaign) => {
-        const allocation =
-          budget?.allocations.find((a) => a.campaignId === campaign.id)?.amount ?? null;
-        const committed = campaignSpend(db, campaign.id);
+        const allocation = campaignAllocation(book, campaign.id);
+        const committed = campaignCommitted(book, campaign.id);
         return {
           campaign,
           allocation,
@@ -182,13 +235,14 @@ function buRollups(db: SeedDB, scope: Scope): BuRollup[] {
           utilization: allocation && allocation > 0 ? committed / allocation : null,
         };
       });
-      const planned = budget?.amountPlanned ?? 0;
+      const planned = plan.planned;
       const allocated = rows.reduce((sum, r) => sum + (r.allocation ?? 0), 0);
-      const committed = rows.reduce((sum, r) => sum + r.committed, 0);
+      const committed = plan.committed;
       return {
         bu,
         budget,
         planned,
+        plan,
         allocated,
         committed,
         utilization: planned > 0 ? committed / planned : 0,
@@ -199,7 +253,21 @@ function buRollups(db: SeedDB, scope: Scope): BuRollup[] {
         rows,
       };
     })
-    .filter((r) => r.budget !== null || r.rows.length > 0);
+    .filter((r) => r.plan.lines.length > 0 || r.rows.length > 0);
+}
+
+/** "6 campaign lines €1.2M · 1 request line €74.7K · test reserve €67.2K" for a BU card. */
+function linesText(lines: readonly BookLine[]): string {
+  const parts: string[] = [];
+  const of = (kind: BookLine["kind"]) => lines.filter((l) => l.kind === kind);
+  const total = (rows: readonly BookLine[]) => rows.reduce((sum, l) => sum + l.current, 0);
+  const campaignLines = of("Campaign");
+  const requestLines = of("Request");
+  const reserveLines = of("Reserve");
+  if (campaignLines.length) parts.push(`${plural(campaignLines.length, "campaign line")} ${fmtCurrency(total(campaignLines))}`);
+  if (requestLines.length) parts.push(`${plural(requestLines.length, "request line")} ${fmtCurrency(total(requestLines))}`);
+  if (reserveLines.length) parts.push(`test reserve ${fmtCurrency(total(reserveLines))}`);
+  return parts.join(" · ");
 }
 
 /** '+42%' / '-13%' from a fraction — ROI is always shown signed. */
@@ -359,9 +427,9 @@ const MATERIAL_VARIANCE_THRESHOLD = 0.15;
 
 interface PlanVsActualRow {
   campaign: Campaign;
-  /** Budget.allocations amount, or null when the campaign is unallocated. */
+  /** The campaign's finance line after applied moves, or null when it has none. */
   planned: number | null;
-  /** campaignSpend — committed activity spend. */
+  /** Purchase orders plus media bookings on the campaign's line. */
   committed: number;
   /** Σ business-tier attributed value (campaignRoi), or null when unmeasured. */
   attributedValue: number | null;
@@ -374,14 +442,11 @@ interface PlanVsActualRow {
 }
 
 /** Plan vs actual across the scope — one row per campaign carrying money. */
-function planVsActualRows(db: SeedDB, scope: Scope): PlanVsActualRow[] {
+function planVsActualRows(db: SeedDB, book: BudgetBook, scope: Scope): PlanVsActualRow[] {
   return campaignsInScope(db, scope)
     .map((campaign) => {
-      const planned =
-        db.budgets
-          .flatMap((b) => b.allocations)
-          .find((a) => a.campaignId === campaign.id)?.amount ?? null;
-      const committed = campaignSpend(db, campaign.id);
+      const planned = campaignAllocation(book, campaign.id);
+      const committed = campaignCommitted(book, campaign.id);
       const roi = campaignRoi(db, campaign.id);
       const variance = planned !== null ? committed - planned : null;
       const varianceFraction =
@@ -411,9 +476,6 @@ const OPEN_APPROVAL_STATUSES: ReadonlyArray<Approval["status"]> = [
   "Escalated",
 ];
 
-/** Roles allowed to reforecast a BU's planned budget. */
-const REFORECAST_ROLES = ["CMO", "Platform Admin"] as const;
-
 /**
  * Configurable spend threshold (FR-PP-10). A campaign allocation at or below
  * this figure is signed off by the business-unit marketing lead; anything
@@ -436,6 +498,30 @@ function pendingBudgetApproval(
   );
 }
 
+/**
+ * The route an open budget approval is on, from the workflow its stage belongs
+ * to. The approval names one stage; the stages ordered before it are behind the
+ * record and the ones after it are still to come.
+ */
+function approvalRoute(db: SeedDB, approval: Approval): WorkflowStep[] {
+  const stage = db.workflowStages.find((s) => s.id === approval.workflowStageId);
+  if (!stage) return [];
+  const approver = db.stakeholders.find((s) => s.id === approval.approverStakeholderId)?.name;
+  return db.workflowStages
+    .filter((s) => s.workflowId === stage.workflowId)
+    .sort((a, b) => a.order - b.order)
+    .map((s) => ({
+      id: s.id,
+      label: s.name,
+      state: s.order < stage.order ? "done" : s.id === stage.id ? "current" : "upcoming",
+      owner: s.id === stage.id && approver ? `${approver}, ${s.assigneeRole}` : s.assigneeRole,
+      meta:
+        s.id === stage.id
+          ? `${approval.status} · due ${fmtDate(approval.slaDueAt)}`
+          : `SLA ${s.slaHours} h`,
+    }));
+}
+
 function PendingApprovalChip({ approval }: { approval: Approval }) {
   return (
     <Link
@@ -443,7 +529,7 @@ function PendingApprovalChip({ approval }: { approval: Approval }) {
       title={`${approval.comment} — allocations above ${fmtCurrency(
         CMO_APPROVAL_THRESHOLD_USD,
       )} route to CMO approval.`}
-      className="inline-flex items-center gap-1 rounded-full border border-warning/20 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning transition-colors hover:border-warning/40"
+      className="inline-flex items-center gap-1 rounded-full border border-warning/20 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning transition-colors hover:border-warning/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Hourglass className="h-3 w-3" />
       Pending approval · {approval.id}
@@ -493,28 +579,36 @@ function SpendThresholdNote({
 /* Reforecast dialog — CMO / Platform Admin update amountPlanned       */
 /* ------------------------------------------------------------------ */
 
+interface ReforecastTarget {
+  budget: Budget;
+  buName: string;
+  /** The card's planned figure and the lines it stands on (unitPlan). */
+  planned: number;
+  linesTotal: number;
+  /** Sum of the campaign allocations shown under the card. */
+  allocated: number;
+}
+
 function ReforecastDialog({
   target,
   onOpenChange,
   onSave,
 }: {
-  /** The budget + BU being reforecast, or null when closed. */
-  target: { budget: Budget; buName: string } | null;
+  /** The budget + BU being reforecast, with what its card reads now, or null when closed. */
+  target: ReforecastTarget | null;
   onOpenChange: (open: boolean) => void;
-  onSave: (budgetId: string, amountPlanned: number) => void;
+  onSave: (target: ReforecastTarget, amountPlanned: number) => void;
 }) {
   const [amount, setAmount] = useState("");
 
   // Reset the field each time the dialog opens on a (possibly different) budget.
   useEffect(() => {
-    if (target) setAmount(String(target.budget.amountPlanned));
+    if (target) setAmount(String(Math.round(heldToShown(target.planned, HELD_CURRENCY))));
   }, [target]);
 
   const parsed = Number(amount);
   const valid = Number.isFinite(parsed) && parsed > 0;
-  const allocated = target
-    ? target.budget.allocations.reduce((sum, a) => sum + a.amount, 0)
-    : 0;
+  const allocated = target?.allocated ?? 0;
 
   return (
     <Dialog open={target !== null} onOpenChange={onOpenChange}>
@@ -529,17 +623,27 @@ function ReforecastDialog({
         </DialogHeader>
 
         <div className="space-y-1.5 py-1">
-          <Label htmlFor="reforecast-amount">New planned amount (USD)</Label>
+          <Label htmlFor="reforecast-amount">
+            New planned amount ({shownCurrency(HELD_CURRENCY)})
+            <span className="text-destructive" aria-hidden="true"> *</span>
+          </Label>
           <Input
             id="reforecast-amount"
             type="number"
             min={0}
             step={10000}
+            required
+            autoFocus
+            aria-invalid={!valid}
+            aria-describedby="reforecast-amount-help"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
           />
-          <p className="text-xs text-muted-foreground">
-            Current {target ? fmtCurrency(target.budget.amountPlanned) : ""} ·{" "}
+          {!valid && (
+            <p className="text-xs text-destructive">Enter an amount above zero.</p>
+          )}
+          <p id="reforecast-amount-help" className="text-xs text-muted-foreground">
+            Current {target ? fmtCurrency(target.planned) : ""} ·{" "}
             {fmtCurrency(allocated)} already allocated to campaigns
           </p>
           {valid && parsed < allocated && (
@@ -555,7 +659,7 @@ function ReforecastDialog({
           </Button>
           <Button
             disabled={!valid}
-            onClick={() => target && onSave(target.budget.id, parsed)}
+            onClick={() => target && onSave(target, Math.round(shownToHeld(parsed, HELD_CURRENCY)))}
           >
             <RefreshCcw className="mr-1.5 h-4 w-4" />
             Save reforecast
@@ -630,25 +734,28 @@ function ScenarioComparisonCard({
 }) {
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-sm font-medium">
-          <Scale className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          Scenario comparison
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Conservative, base and aggressive cases for every scenario-modelled campaign
-          in scope. The base case is the plan of record; the other two are shown as
-          deltas from it, with the marginal cost of the change called out underneath.
-        </p>
-      </CardHeader>
+      <CardHeading
+        title="Scenario comparison"
+        icon={<Scale />}
+        description={
+          <>
+            Conservative, base and aggressive cases for every scenario-modelled campaign
+            in scope. The base case is the plan of record; the other two are shown as
+            deltas from it, with the marginal cost of the change called out underneath.
+          </>
+        }
+        right={
+          <CountChip className="shrink-0">
+            {plural(comparisons.length, "campaign")} modelled
+          </CountChip>
+        }
+        className="pb-2"
+      />
       <CardContent className="space-y-5">
         {comparisons.map((comparison) => (
           <div key={comparison.campaign.id} className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Link
-                to={`/campaigns/${comparison.campaign.id}`}
-                className="text-sm font-medium hover:underline"
-              >
+              <Link to={`/campaigns/${comparison.campaign.id}`} className={RECORD_LINK}>
                 {comparison.campaign.name}
               </Link>
               <StatusBadge status={comparison.campaign.status} />
@@ -673,7 +780,7 @@ function ScenarioComparisonCard({
                     <span className="text-xs font-medium">
                       {SCENARIO_LABEL[column.scenario.kind]}
                     </span>
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="font-mono text-[11px] text-muted-foreground">
                       {column.scenario.id}
                     </span>
                   </div>
@@ -796,78 +903,136 @@ function DeltaChip({
 /* Plan vs actual card (FR-PP-12)                                      */
 /* ------------------------------------------------------------------ */
 
+/** The flag a plan-vs-actual row carries, as PlanVarianceChip draws it. */
+type PlanFlag = "over" | "under" | "within" | "unallocated";
+type PlanFlagFilter = "all" | PlanFlag;
+
+function planFlagOf(row: PlanVsActualRow): PlanFlag {
+  if (row.varianceFraction === null || row.variance === null) return "unallocated";
+  if (!row.material) return "within";
+  return row.variance > 0 ? "over" : "under";
+}
+
 function PlanVsActualCard({ rows }: { rows: PlanVsActualRow[] }) {
+  const [flagFilter, setFlagFilter] = useState<PlanFlagFilter>("all");
   const material = rows.filter((row) => row.material);
   const over = material.filter((row) => (row.variance ?? 0) > 0).length;
   const under = material.length - over;
+  const countOf = (flag: PlanFlag): number => rows.filter((row) => planFlagOf(row) === flag).length;
+  const unallocated = countOf("unallocated");
+  /* Red and amber as the Flag column draws them. Unallocated is offered only
+     when a campaign in scope carries spend without an allocation. */
+  const flagOptions: StatusFilterOption<PlanFlagFilter>[] = [
+    { value: "all", label: "All campaigns", count: rows.length },
+    { value: "over", label: "Material, over plan", count: over, tone: "destructive" },
+    { value: "under", label: "Material, under plan", count: under, tone: "warning" },
+    { value: "within", label: "Within tolerance", count: countOf("within"), tone: "success" },
+    ...(unallocated > 0
+      ? [{ value: "unallocated" as const, label: "Unallocated", count: unallocated }]
+      : []),
+  ];
+  const shown = flagFilter === "all" ? rows : rows.filter((row) => planFlagOf(row) === flagFilter);
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-sm font-medium">
-          <Target className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          Plan vs actual
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Planned allocation against committed spend and the business value attributed
-          back to each campaign. A deviation of more than{" "}
-          {fmtPct(MATERIAL_VARIANCE_THRESHOLD)} from plan is flagged as a material
-          variance —{" "}
-          {material.length === 0
-            ? "none in this scope."
-            : `${material.length} of ${rows.length} campaigns in this scope (${over} over plan, ${under} under).`}{" "}
-          Underspend against a full-period allocation is normal while a campaign is
-          still in flight, so it reads amber; over-commitment reads red and needs a
-          reforecast.
-        </p>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Campaign</TableHead>
-              <TableHead className="text-right">Planned allocation</TableHead>
-              <TableHead className="text-right">Committed spend</TableHead>
-              <TableHead className="text-right">Attributed value</TableHead>
-              <TableHead className="text-right">Variance</TableHead>
-              <TableHead>Flag</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.campaign.id}>
-                <TableCell>
-                  <Link
-                    to={`/campaigns/${row.campaign.id}`}
-                    className="text-sm font-medium hover:underline"
-                  >
-                    {row.campaign.name}
-                  </Link>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {row.planned !== null ? fmtCurrency(row.planned) : "—"}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {fmtCurrency(row.committed)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {row.attributedValue !== null ? (
-                    fmtCurrency(row.attributedValue)
-                  ) : (
-                    <span className="text-muted-foreground">not measured</span>
-                  )}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {row.variance !== null ? fmtDeltaCurrency(row.variance) : "—"}
-                </TableCell>
-                <TableCell>
-                  <PlanVarianceChip row={row} />
-                </TableCell>
+      <CardHeading
+        title="Plan vs actual"
+        icon={<Target />}
+        description={
+          <>
+            Planned allocation against committed spend and the business value attributed
+            back to each campaign. A deviation of more than{" "}
+            {fmtPct(MATERIAL_VARIANCE_THRESHOLD)} from plan is flagged as a material
+            variance —{" "}
+            {material.length === 0
+              ? "none in this scope."
+              : `${material.length} of ${rows.length} campaigns in this scope (${over} over plan, ${under} under).`}{" "}
+            Underspend against a full-period allocation is normal while a campaign is
+            still in flight, so it reads amber; over-commitment reads red and needs a
+            reforecast.
+          </>
+        }
+        right={<CountChip className="shrink-0">{plural(rows.length, "campaign")}</CountChip>}
+        className="pb-2"
+      />
+      <CardContent className="space-y-3">
+        <StatusFilterCards
+          label="Filter campaigns by variance flag"
+          options={flagOptions}
+          value={flagFilter}
+          onChange={(value) => setFlagFilter(value)}
+        />
+        <div className="overflow-x-auto rounded-md border">
+          <Table>
+            <TableHeader>
+              <TableRow className={GRID_HEAD}>
+                <TableHead>Campaign</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Planned allocation</TableHead>
+                <TableHead className="text-right">Committed spend</TableHead>
+                <TableHead className="text-right">Attributed value</TableHead>
+                <TableHead className="text-right">Variance</TableHead>
+                <TableHead>Flag</TableHead>
+                <TableHead className="w-10">
+                  <span className="sr-only">Open</span>
+                </TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          Committed spend is the sum of activity spend; attributed value is the sum of
+            </TableHeader>
+            <TableBody>
+              {shown.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
+                    No campaign in this scope carries that flag.
+                  </TableCell>
+                </TableRow>
+              )}
+              {shown.map((row) => (
+                <TableRow key={row.campaign.id}>
+                  <TableCell>
+                    <Link to={`/campaigns/${row.campaign.id}`} className={RECORD_LINK}>
+                      {row.campaign.name}
+                    </Link>
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge status={row.campaign.status} entity="Campaign" />
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.planned !== null ? fmtCurrency(row.planned) : "—"}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {fmtCurrency(row.committed)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.attributedValue !== null ? (
+                      fmtCurrency(row.attributedValue)
+                    ) : (
+                      <span className="text-muted-foreground">not measured</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.variance !== null ? fmtDeltaCurrency(row.variance) : "—"}
+                  </TableCell>
+                  <TableCell>
+                    <PlanVarianceChip row={row} />
+                  </TableCell>
+                  <TableCell className="w-10 pl-0 text-right">
+                    <Link
+                      to={`/campaigns/${row.campaign.id}`}
+                      aria-label={`Open campaign ${row.campaign.name}`}
+                      className={ROW_OPEN}
+                    >
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    </Link>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+        <p className="text-xs text-muted-foreground tabular-nums">
+          Showing {shown.length} of {rows.length}
+        </p>
+        <p className="text-[11px] text-muted-foreground">
+          Planned is the campaign's finance line after applied moves and committed is its purchase orders plus media bookings; attributed value is the sum of
           business-tier metric results credited to the campaign, so unmeasured campaigns
           show no value rather than a zero.
         </p>
@@ -896,50 +1061,143 @@ function BudgetContent() {
   }, []);
 
   const { brandId, businessUnitId, regionId } = useScope();
-  const { role } = useRole();
+  const { role, userId } = useRole();
 
-  // Live budgets — registered under the shared "budgets" collection id and
-  // layered onto the SeedDB so every derivation below sees reforecasts.
-  const budgets = useCollection<Budget>("budgets", getSeedDB().budgets);
+  // XC-007 — the one budget book: finance lines after moves, with the CMO's
+  // reforecasts held on the shared "budgets" collection.
+  const { book, budgets, limits, heldRegionIds, fiscalYear } = useBudgetBook();
   const budgetOverride = useMemo(
     () => ({ budgets: budgets.records }),
     [budgets.records],
   );
-  const db = useLiveDBWith(budgetOverride);
+  /* PLAN-008: a store role reads the budget of its store promotions only. */
+  const { storeIds, storeNames } = useStoreScope();
+  const storeDb = useStoreScopedDB(useLiveDBWith(budgetOverride));
+  const db = useMemo(
+    () => (storeIds ? { ...storeDb, campaigns: storeDb.campaigns.filter((c) => storeHeld(c, storeIds)) } : storeDb),
+    [storeDb, storeIds],
+  );
+  const planLines = useHeldCollection<PlanLine>("planning.planLines", getPlanningSeed().planLines).records;
+  const storeLine = useMemo(() => {
+    if (!storeIds) return undefined;
+    const campaignIds = new Set(db.campaigns.map((c) => c.id));
+    const planLineIds = new Set(planLines.filter((l) => storeHeld(l, storeIds)).map((l) => l.id));
+    return (line: { campaignId?: string; planLineId?: string }) =>
+      (line.campaignId !== undefined && campaignIds.has(line.campaignId)) || (line.planLineId !== undefined && planLineIds.has(line.planLineId));
+  }, [storeIds, db, planLines]);
   const scope = useMemo<Scope>(
     () => ({ brandId, businessUnitId, regionId }),
     [brandId, businessUnitId, regionId],
   );
+  const bookScope = useMemo<BookScope>(() => ({ ...scope, ...limits, ...(storeLine ? { storeLine } : {}) }), [scope, limits, storeLine]);
 
-  const rollups = useMemo(() => buRollups(db, scope), [db, scope]);
-  // FR-PP-08 / FR-PP-12 — both read the same committed-spend selector as the
-  // rollups above, so the three surfaces cannot disagree.
+  const rollups = useMemo(() => buRollups(db, book, bookScope), [db, book, bookScope]);
+  // FR-PP-08 / FR-PP-12 — both read the same budget book as the rollups above,
+  // so the three surfaces cannot disagree.
   const comparisons = useMemo(() => scenarioComparisons(db, scope), [db, scope]);
-  const planRows = useMemo(() => planVsActualRows(db, scope), [db, scope]);
+  const planRows = useMemo(() => planVsActualRows(db, book, scope), [db, book, scope]);
+  const total = useMemo(
+    () => scopeTotal(book, bookScope, rollups.map((r) => r.bu.id)),
+    [book, bookScope, rollups],
+  );
+  /* The scope a tile names: the filters, or the regions a region-held person reads. */
+  const scopeName = useMemo(() => {
+    const filtered = scopeText(scope, db, storeNames);
+    if (brandId || businessUnitId || regionId || !heldRegionIds) return filtered;
+    return [...heldRegionIds.map((id) => db.regions.find((r) => r.id === id)?.name ?? id), ...storeNames].join(", ");
+  }, [scope, db, brandId, businessUnitId, regionId, heldRegionIds, storeNames]);
 
-  const canReforecast = (REFORECAST_ROLES as readonly string[]).includes(role);
-  const [reforecastTarget, setReforecastTarget] = useState<{
-    budget: Budget;
-    buName: string;
-  } | null>(null);
+  /* BUDG-002 — the rule is decideReforecast; the button only follows it. */
+  const canReforecast = canReforecastRole(role);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  const logAudit = useAuditLogger();
+  const [reforecastTarget, setReforecastTarget] = useState<ReforecastTarget | null>(null);
 
-  const saveReforecast = (budgetId: string, amountPlanned: number): void => {
-    const buName = reforecastTarget?.buName ?? budgetId;
-    budgets.updateIn(budgetId, {
-      amountPlanned,
-      updatedAt: new Date().toISOString(),
+  const saveReforecast = (target: ReforecastTarget, amountPlanned: number): void => {
+    const actor = db.stakeholders.find((s) => s.id === userId) ?? db.stakeholders.find((s) => s.role === role);
+    const actorId = actor?.id ?? userId;
+    const decision = decideReforecast({
+      role,
+      plan: { planned: target.planned, linesTotal: target.linesTotal },
+      amount: amountPlanned,
+      actorId,
+      at: DEMO_NOW_ISO,
     });
+    if (decision.ok === false) {
+      toast.error(decision.error);
+      return;
+    }
+    const reforecast = decision.patch.reforecast!;
+    const log = reforecastLog({
+      reforecast,
+      unitName: target.buName,
+      byName: actor?.name ?? role,
+      fmt: fmtCurrency,
+      date: fmtDate,
+    });
+    budgets.updateIn(target.budget.id, decision.patch);
+    logAudit({ action: "budget.reforecast", entityType: "Budget", entityId: target.budget.id, detail: `${log}.` });
+    for (const notice of reforecastNotices({
+      budget: target.budget,
+      unitBrandIds: [...new Set(db.campaigns.filter((c) => c.businessUnitId === target.budget.businessUnitId).map((c) => c.brandId))],
+      message: `${log}.`,
+      people: routablePeople(),
+      actorId,
+      at: DEMO_NOW_ISO,
+    })) {
+      if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+    }
     setReforecastTarget(null);
-    toast.success(`Reforecast saved — ${buName} planned at ${fmtCurrency(amountPlanned)}`, {
-      description: "Utilization, variance, and KPI figures re-derived from the new plan.",
+    toast.success(`Reforecast saved — ${target.buName} planned at ${fmtCurrency(amountPlanned)}`, {
+      description: "Utilization, variance, and KPI figures re-derived from the new plan. The finance analyst and the business unit's brand managers were notified.",
     });
   };
 
-  /* KPI strip — straight sums of the BU rollups, so everything reconciles. */
-  const totalPlanned = rollups.reduce((sum, r) => sum + r.planned, 0);
-  const totalCommitted = rollups.reduce((sum, r) => sum + r.committed, 0);
-  const totalUtilization = totalPlanned > 0 ? totalCommitted / totalPlanned : 0;
+  /* KPI strip — the scope's total from the budget book: the /finance total for
+     the whole company, the BU plans in scope otherwise. */
+  const totalPlanned = total.planned;
+  const totalCommitted = total.committed;
+  const totalUtilization = total.utilization;
   const totalRemaining = totalPlanned - totalCommitted;
+  const reforecastUnits = rollups.filter((r) => r.plan.adjustment !== 0).length;
+  const totalSub = total.isCompanyTotal
+    ? `Company total, as on Budget governance${
+        reforecastUnits ? `, with ${plural(reforecastUnits, "reforecast")}` : ""
+      } · ${fmtCurrencyShort(total.notInLines)} not yet in a budget line`
+    : `${scopeName}: ${[
+        total.summary.count.Campaign ? `${plural(total.summary.count.Campaign, "campaign line")} ${fmtCurrencyShort(total.summary.amount.Campaign)}` : "",
+        total.summary.count.Request ? `${plural(total.summary.count.Request, "request line")} ${fmtCurrencyShort(total.summary.amount.Request)}` : "",
+        total.summary.count.Reserve ? `test reserve ${fmtCurrencyShort(total.summary.amount.Reserve)}` : "",
+      ].filter(Boolean).join(" + ")}`;
+  /* The tiles take the page's own variance reading: any over-commitment is red,
+     as on a business unit's variance chip; an underspend beyond the material
+     threshold is amber, as in the plan vs actual table, because it is normal
+     while campaigns are in flight but still worth a look. */
+  const totalDeviation = totalPlanned > 0 ? (totalCommitted - totalPlanned) / totalPlanned : null;
+  const totalTone: KpiTone =
+    totalDeviation === null
+      ? "neutral"
+      : totalDeviation > 0
+        ? "destructive"
+        : totalDeviation < -MATERIAL_VARIANCE_THRESHOLD
+          ? "warning"
+          : "neutral";
+  const totalReading =
+    totalDeviation === null
+      ? null
+      : totalDeviation > 0
+        ? `${fmtPct(totalDeviation)} over plan`
+        : totalDeviation < 0
+          ? `${fmtPct(-totalDeviation)} under plan`
+          : "On plan";
+  const fiscalYears = fiscalYear;
+  const spendingCampaigns = rollups.reduce(
+    (count, r) => count + r.rows.filter((row) => row.committed > 0).length,
+    0,
+  );
+  const openApprovals = rollups.filter(
+    (r) => r.budget && pendingBudgetApproval(db.approvals, r.budget.id),
+  ).length;
 
   const chartData = useMemo(
     () =>
@@ -957,7 +1215,7 @@ function BudgetContent() {
     <div className="space-y-4 p-6">
       <PageHeader
         title="Budget"
-        description="Planned budgets vs committed campaign spend across the current scope"
+        description={storeNames.length > 0 ? `Planned budgets vs committed campaign spend. Scope: ${scopeText(scope, db, storeNames)}` : "Planned budgets vs committed campaign spend across the current scope"}
       />
 
       {rollups.length === 0 ? (
@@ -969,134 +1227,219 @@ function BudgetContent() {
       ) : (
         <>
           {/* KPI strip */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {/* XC-007: the company figure carries /finance's label and exact amount, so the
+                two pages read the same; a scoped figure is labelled as planned and names its scope. */}
             <KpiTile
-              label="Total planned"
-              value={fmtCurrency(totalPlanned)}
-              sub={`${rollups.length} business ${rollups.length === 1 ? "unit" : "units"} in scope`}
+              label={total.isCompanyTotal ? "Total budget" : "Total planned"}
+              value={<span data-testid="budget-total">{fmtCurrency(totalPlanned)}</span>}
+              icon={<Wallet />}
+              count={fiscalYears || undefined}
+              sub={totalSub}
             />
             <KpiTile
               label="Total committed"
-              value={fmtCurrency(totalCommitted)}
-              sub="Sum of campaign activity spend"
+              value={<ShortMoney value={totalCommitted} />}
+              icon={<Receipt />}
+              count={`${plural(spendingCampaigns, "campaign")} with spend`}
+              sub="Purchase orders plus media bookings on the budget lines"
             />
             <KpiTile
               label="Utilization"
               value={fmtPct(totalUtilization)}
+              tone={totalTone}
+              alert={totalTone === "destructive"}
+              icon={<Gauge />}
+              delta={
+                totalDeviation !== null && totalReading
+                  ? {
+                      delta: totalDeviation,
+                      direction: totalDeviation > 0 ? "up" : "down",
+                      label: totalReading,
+                    }
+                  : undefined
+              }
               sub="Committed as a share of planned"
             />
             <KpiTile
               label="Remaining"
-              value={fmtCurrency(totalRemaining)}
-              sub="Planned minus committed"
+              value={<ShortMoney value={totalRemaining} />}
+              tone={totalTone}
+              alert={totalTone === "destructive"}
+              icon={<PiggyBank />}
+              sub={`Planned minus committed${totalReading ? ` · ${totalReading}` : ""}`}
             />
           </div>
 
+          {/* WF-007: store promotion budgets and what their managers have cleared against them. */}
+          <StoreBudgetCard />
+
           {/* Planned vs committed per BU */}
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Planned vs committed by business unit
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="h-56">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} margin={{ left: 8, right: 16, top: 8 }}>
-                    <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis
-                      dataKey="name"
-                      tick={AXIS_TICK}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tickFormatter={(v: number) => compactCurrency.format(v)}
-                      tick={AXIS_TICK}
-                      axisLine={false}
-                      tickLine={false}
-                      width={56}
-                    />
-                    <Tooltip
-                      cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
-                      contentStyle={CHART_TOOLTIP_STYLE}
-                      formatter={(value: number, key: string) => [
-                        fmtCurrency(value),
-                        key === "planned" ? "Planned" : "Committed",
-                      ]}
-                    />
-                    <Legend
-                      formatter={(key: string) =>
-                        key === "planned" ? "Planned" : "Committed"
-                      }
-                      wrapperStyle={{ fontSize: 12 }}
-                    />
-                    <Bar
-                      isAnimationActive={false}
-                      dataKey="planned"
-                      fill={MUTED}
-                      radius={[4, 4, 0, 0]}
-                      barSize={24}
-                    />
-                    <Bar
-                      isAnimationActive={false}
-                      dataKey="committed"
-                      fill={PRIMARY}
-                      radius={[4, 4, 0, 0]}
-                      barSize={24}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </CardContent>
-          </Card>
+          <ChartCard
+            title="Planned vs committed by business unit"
+            basis={`Planned budget (finance lines after moves) against committed purchase orders and media bookings${
+              fiscalYears ? `, ${fiscalYears}` : ""
+            }, for the business units in scope. Hover a bar for the exact amount.`}
+            action={
+              <CountChip>
+                {rollups.length} business {rollups.length === 1 ? "unit" : "units"}
+              </CountChip>
+            }
+            legend={[
+              { label: "Planned", colour: MUTED, value: compactCurrency.format(totalPlanned) },
+              { label: "Committed", colour: PRIMARY, value: compactCurrency.format(totalCommitted) },
+            ]}
+          >
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                {/* barGap leaves each bar's amount clear of its neighbour's. */}
+                <BarChart data={chartData} margin={{ left: 8, right: 16, top: 20 }} barGap={28}>
+                  <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    dataKey="name"
+                    tick={AXIS_TICK}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tickFormatter={(v: number) => compactCurrency.format(v)}
+                    tick={AXIS_TICK}
+                    axisLine={false}
+                    tickLine={false}
+                    width={56}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
+                    contentStyle={CHART_TOOLTIP_STYLE}
+                    formatter={(value: number, key: string) => [
+                      fmtCurrency(value),
+                      key === "planned" ? "Planned" : "Committed",
+                    ]}
+                  />
+                  {/* Each bar carries its amount, so plan and spend read without hovering. */}
+                  <Bar
+                    isAnimationActive={false}
+                    dataKey="planned"
+                    fill={MUTED}
+                    radius={[6, 6, 0, 0]}
+                    barSize={24}
+                  >
+                    <LabelList dataKey="planned" position="top" formatter={(value: number) => compactCurrency.format(value)} {...BAR_LABEL} />
+                  </Bar>
+                  <Bar
+                    isAnimationActive={false}
+                    dataKey="committed"
+                    fill={PRIMARY}
+                    radius={[6, 6, 0, 0]}
+                    barSize={24}
+                  >
+                    <LabelList dataKey="committed" position="top" formatter={(value: number) => compactCurrency.format(value)} {...BAR_LABEL} />
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </ChartCard>
 
           {/* Per-BU budget cards */}
+          <SectionHeading
+            icon={<Building2 />}
+            title="Business units"
+            tone={openApprovals > 0 ? "warning" : "neutral"}
+            summary={[
+              `${rollups.length} in scope`,
+              `${rollups.filter((r) => r.variance < 0).length} over plan`,
+              plural(openApprovals, "open approval"),
+            ].join(" · ")}
+          />
           {rollups.map((rollup) => {
             const pending = rollup.budget
               ? pendingBudgetApproval(db.approvals, rollup.budget.id)
               : undefined;
             return (
             <Card key={rollup.bu.id}>
-              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-2">
-                <div>
-                  <CardTitle className="text-sm font-medium">{rollup.bu.name}</CardTitle>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
+              <CardHeading
+                title={<>{rollup.bu.name}</>}
+                description={
+                  <>
                     {rollup.budget
-                      ? `${rollup.budget.name} · ${rollup.budget.fiscalYear}`
-                      : "No budget defined"}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {pending && <PendingApprovalChip approval={pending} />}
-                  <VarianceChip variance={rollup.variance} />
-                  {canReforecast && rollup.budget && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        setReforecastTarget({
-                          budget: rollup.budget!,
-                          buName: rollup.bu.name,
-                        })
-                      }
-                    >
-                      <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
-                      Reforecast
-                    </Button>
-                  )}
-                </div>
-              </CardHeader>
+                    ? `${rollup.budget.name} · ${rollup.budget.fiscalYear}`
+                    : "No budget defined"}
+                    {rollup.plan.lines.length > 0 && (
+                      <span className="block text-xs">Finance lines after moves: {linesText(rollup.plan.lines)}</span>
+                    )}
+                    {rollup.plan.reforecast && (
+                      <span className="block text-xs" data-testid={`reforecast-log-${rollup.bu.id}`}>
+                        {reforecastLog({
+                          reforecast: rollup.plan.reforecast,
+                          unitName: rollup.bu.name,
+                          byName: db.stakeholders.find((s) => s.id === rollup.plan.reforecast?.byStakeholderId)?.name ?? "the CMO",
+                          fmt: fmtCurrency,
+                          date: fmtDate,
+                        })}
+                        {bookScope.brandId || bookScope.regionId || bookScope.limited
+                          ? " (the whole business unit; this view shows its lines in scope)"
+                          : ""}
+                      </span>
+                    )}
+                  </>
+                }
+                right={
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {pending && <PendingApprovalChip approval={pending} />}
+                      <VarianceChip variance={rollup.variance} />
+                      {canReforecast && rollup.budget && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            /* A reforecast is of the whole unit, whatever filter is on screen. */
+                            const whole = unitPlan(book, rollup.bu.id, {});
+                            setReforecastTarget({
+                              budget: rollup.budget!,
+                              buName: rollup.bu.name,
+                              planned: whole.planned,
+                              linesTotal: whole.linesTotal,
+                              allocated: whole.lines
+                                .filter((l) => l.kind === "Campaign")
+                                .reduce((sum, l) => sum + l.current, 0),
+                            });
+                          }}
+                        >
+                          <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
+                          Reforecast
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                }
+                className="pb-2"
+              />
               <CardContent className="space-y-3">
                 {/* FR-PP-10 — the delegation rule behind the approval chip. */}
                 <SpendThresholdNote rows={rollup.rows} approval={pending} />
+
+                {pending && approvalRoute(db, pending).length > 0 && (
+                  <div className="rounded-md border border-border bg-muted/30 p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium">
+                        Approval route · <span className="font-mono">{pending.id}</span>
+                      </span>
+                      <StatusBadge status={pending.status} />
+                    </div>
+                    <WorkflowPreview
+                      label={`Approval route for ${rollup.budget?.name ?? rollup.bu.name}`}
+                      steps={approvalRoute(db, pending)}
+                    />
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
                   <div>
                     <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
                       Planned
                     </span>
-                    <div className="text-xl font-light tabular-nums">
+                    <div className="text-xl font-normal tabular-nums" data-testid={`planned-${rollup.bu.id}`}>
                       {fmtCurrency(rollup.planned)}
                     </div>
                   </div>
@@ -1104,7 +1447,7 @@ function BudgetContent() {
                     <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
                       Committed
                     </span>
-                    <div className="text-xl font-light tabular-nums">
+                    <div className="text-xl font-normal tabular-nums" data-testid={`committed-${rollup.bu.id}`}>
                       {fmtCurrency(rollup.committed)}
                     </div>
                   </div>
@@ -1112,7 +1455,7 @@ function BudgetContent() {
                     <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
                       Utilization
                     </span>
-                    <div className="text-xl font-light tabular-nums">
+                    <div className="text-xl font-normal tabular-nums">
                       {fmtPct(rollup.utilization)}
                     </div>
                   </div>
@@ -1122,7 +1465,7 @@ function BudgetContent() {
                     </span>
                     <div
                       className={cn(
-                        "text-xl font-light tabular-nums",
+                        "text-xl font-normal tabular-nums",
                         rollup.roi.roi !== null && roiToneClass(rollup.roi.roi),
                       )}
                     >
@@ -1145,68 +1488,80 @@ function BudgetContent() {
                   </p>
                 ) : (
                   <Collapsible>
-                    <CollapsibleTrigger className="group flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground">
+                    <CollapsibleTrigger className="group flex items-center gap-1.5 rounded-sm text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                       <ChevronDown className="h-4 w-4 transition-transform group-data-[state=open]:rotate-180" />
                       {rollup.rows.length} campaign{" "}
                       {rollup.rows.length === 1 ? "allocation" : "allocations"}
                     </CollapsibleTrigger>
                     <CollapsibleContent>
-                      <Table className="mt-2">
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Campaign</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead className="text-right">Allocation</TableHead>
-                            <TableHead className="text-right">Committed</TableHead>
-                            <TableHead className="text-right">Utilization</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {rollup.rows.map((row) => (
-                            <TableRow key={row.campaign.id}>
-                              <TableCell>
-                                <Link
-                                  to={`/campaigns/${row.campaign.id}`}
-                                  className="text-sm font-medium hover:underline"
-                                >
-                                  {row.campaign.name}
-                                </Link>
-                              </TableCell>
-                              <TableCell>
-                                <StatusBadge status={row.campaign.status} />
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                {row.allocation !== null
-                                  ? fmtCurrency(row.allocation)
-                                  : "—"}
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                {fmtCurrency(row.committed)}
-                              </TableCell>
-                              <TableCell className="text-right tabular-nums">
-                                {row.utilization !== null ? fmtPct(row.utilization) : "—"}
-                              </TableCell>
+                      <div className="mt-2 overflow-x-auto rounded-md border">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className={GRID_HEAD}>
+                              <TableHead>Campaign</TableHead>
+                              <TableHead>Status</TableHead>
+                              <TableHead className="text-right">Allocation</TableHead>
+                              <TableHead className="text-right">Committed</TableHead>
+                              <TableHead className="text-right">Utilization</TableHead>
+                              <TableHead className="w-10">
+                                <span className="sr-only">Open</span>
+                              </TableHead>
                             </TableRow>
-                          ))}
-                          {/* Totals row — matches the card's committed and utilization. */}
-                          <TableRow className="font-medium">
-                            <TableCell className="text-sm">Total</TableCell>
-                            <TableCell />
-                            <TableCell className="text-right tabular-nums">
-                              {fmtCurrency(rollup.allocated)}
-                            </TableCell>
-                            <TableCell className="text-right tabular-nums">
-                              {fmtCurrency(rollup.committed)}
-                            </TableCell>
-                            <TableCell className="text-right tabular-nums">
-                              {fmtPct(rollup.utilization)}
-                              <span className="ml-1 font-normal text-muted-foreground">
-                                of planned
-                              </span>
-                            </TableCell>
-                          </TableRow>
-                        </TableBody>
-                      </Table>
+                          </TableHeader>
+                          <TableBody>
+                            {rollup.rows.map((row) => (
+                              <TableRow key={row.campaign.id}>
+                                <TableCell>
+                                  <Link to={`/campaigns/${row.campaign.id}`} className={RECORD_LINK}>
+                                    {row.campaign.name}
+                                  </Link>
+                                </TableCell>
+                                <TableCell>
+                                  <StatusBadge status={row.campaign.status} entity="Campaign" />
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums">
+                                  {row.allocation !== null
+                                    ? fmtCurrency(row.allocation)
+                                    : "—"}
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums">
+                                  {fmtCurrency(row.committed)}
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums">
+                                  {row.utilization !== null ? fmtPct(row.utilization) : "—"}
+                                </TableCell>
+                                <TableCell className="w-10 pl-0 text-right">
+                                  <Link
+                                    to={`/campaigns/${row.campaign.id}`}
+                                    aria-label={`Open campaign ${row.campaign.name}`}
+                                    className={ROW_OPEN}
+                                  >
+                                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                                  </Link>
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                            {/* Totals row — matches the card's committed and utilization. */}
+                            <TableRow className="font-medium">
+                              <TableCell className="text-sm">Total</TableCell>
+                              <TableCell />
+                              <TableCell className="text-right tabular-nums">
+                                {fmtCurrency(rollup.allocated)}
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {fmtCurrency(rollup.committed)}
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {fmtPct(rollup.utilization)}
+                                <span className="ml-1 font-normal text-muted-foreground">
+                                  of planned
+                                </span>
+                              </TableCell>
+                              <TableCell />
+                            </TableRow>
+                          </TableBody>
+                        </Table>
+                      </div>
                     </CollapsibleContent>
                   </Collapsible>
                 )}

@@ -39,9 +39,9 @@ export interface LocaleMeta {
   calendar: "gregory";
   secondaryCalendar?: "islamic-umalqura" | "japanese";
   /**
-   * Body copy in this locale needs a script-specific face because Poppins —
+   * Body copy in this locale needs a script-specific face because Inter —
    * the NST UI face — carries no coverage for it. 'arabic' and 'cjk' select
-   * the corresponding stack; omitted means Latin, which Poppins covers.
+   * the corresponding stack; omitted means Latin, which Inter covers.
    */
   script?: "arabic" | "cjk";
 }
@@ -134,7 +134,7 @@ const RTL_LANGUAGES = new Set(["ar", "he", "fa", "ur", "ps", "dv", "yi", "ckb"])
 /**
  * Language subtags written in CJK scripts. Same fallback role as
  * RTL_LANGUAGES: content seeded later as 'ja' or 'zh-CN' still resolves to a
- * face that can render it rather than dropping to tofu boxes in Poppins.
+ * face that can render it rather than dropping to tofu boxes in Inter.
  */
 const CJK_LANGUAGES = new Set(["ja", "zh", "ko", "yue"]);
 
@@ -172,7 +172,7 @@ export function localeNativeName(locale: string): string {
 /* ------------------------------------------------------------------ */
 
 /**
- * Font stack for right-to-left body copy. Poppins (the NST UI face) carries no
+ * Font stack for right-to-left body copy. Inter (the NST UI face) carries no
  * Arabic coverage, so RTL text must fall through to a face that does — this is
  * mirrored by the `.font-rtl` utility in index.css, which is what components
  * actually apply. Exported for tests and for any inline-style consumer.
@@ -182,7 +182,7 @@ export const RTL_FONT_STACK =
 
 /**
  * Font stack for CJK body copy — the same problem RTL_FONT_STACK solves, for
- * the other script Poppins does not cover. Mirrored by `.font-cjk` in
+ * the other script Inter does not cover. Mirrored by `.font-cjk` in
  * index.css. Japanese faces are listed before the pan-CJK fallbacks so kanji
  * render with Japanese rather than Chinese glyph forms.
  */

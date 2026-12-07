@@ -76,9 +76,9 @@ interface LocaleTextProps {
  * Renders a content body in its own locale's direction and type.
  *
  * RTL locales get `dir="rtl"`, right alignment and an Arabic-capable font
- * stack; CJK locales stay LTR but take a CJK-capable stack — Poppins covers
+ * stack; CJK locales stay LTR but take a CJK-capable stack — Inter covers
  * neither script, so both would otherwise render as tofu. Latin locales render
- * `dir="ltr"` in Poppins unchanged. This is deliberately body-copy only — the
+ * `dir="ltr"` in Inter unchanged. This is deliberately body-copy only — the
  * surrounding chrome stays LTR English.
  */
 export function LocaleText({

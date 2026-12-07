@@ -12,14 +12,22 @@
  *   - answers are DERIVED from the live SeedDB through the shared selectors —
  *     nothing is authored here, no record is ever invented;
  *   - an unmatched query returns the capability list, never a guess;
- *   - every answer carries citations that resolve to a real record route or a
- *     real page, filtered by what the signed-in role may actually open;
+ *   - an answer that read a source carries citations that resolve to a real
+ *     record route or a real page, filtered by what the signed-in role may
+ *     actually open; one that read nothing carries none, and says so;
  *   - every answer carries an `explanation` naming the rule that fired, the
  *     source records it read, and why the confidence is what it is (FR-CP-05).
  *
- * Answers are org-wide on purpose: the topbar Brand/BU/Region scope is a page
- * filter, and silently applying it here would make the copilot disagree with
- * itself between two questions. Where that matters the answer says so.
+ * Answers follow the same rules as the person asking (FR-X2.05). No builder
+ * reads the SeedDB it was passed by the caller: `routeIntent` hands it the view
+ * from `assistantView` in src/data/enterprise/aiContext.ts, which already has
+ * off-list sources removed, brands the identity does not hold removed, restricted
+ * records masked and hidden budget figures zeroed. The panel states the reach,
+ * and the scope switcher narrows it further, so a narrowed answer is never silent.
+ *
+ * Every answer lists the sources it actually read (`CopilotAnswer.sources`). A
+ * builder records a read through `guard.read`, so an answer that read nothing has
+ * no sources, and no citations either, and the panel labels it.
  *
  * Two later additions keep that contract intact:
  *
@@ -38,18 +46,18 @@
 import {
   TODAY,
   atRiskCampaigns,
-  campaignHealth,
   campaignRoi,
   campaignSpend,
   budgetsPlannedTotal,
   totalPlannedVsCommitted,
   kpiSummary,
+  totalReachText,
   roiSummary,
   assetImpact,
   myApprovals,
 } from "@/data/selectors";
 import { fmtCompact, fmtCurrency, fmtDate } from "@/lib/format";
-import { canSeeNav, type NavKey } from "@/lib/rbac";
+import { canReachPath } from "@/lib/rbac";
 import type {
   AppRole,
   Asset,
@@ -64,6 +72,33 @@ import type {
   Stakeholder,
 } from "@/data/types";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { reviewPoliciesFor as brandPolicySet } from "@/lib/policySet";
+import { showsAccounts, showsHouseholds } from "@/data/enterprise";
+import { OPEN_STAGES } from "@/data/enterprise/accounts";
+import {
+  SOURCE_IDS,
+  assistantAccess,
+  assistantView,
+  budgetLineVisible,
+  getAssistantKnowledge,
+  healthThroughView,
+  roleMayRead,
+  sanitizeHealth,
+  scopeOutsideHeldBrands,
+  seededAllowedSourceIds,
+  sourceName,
+  unmetSourceNeeds,
+  type AssistantAccess,
+  type AssistantKnowledge,
+  type AssistantScope,
+  type AssistantView,
+  type SourceId,
+  type VisibleHealth,
+} from "@/data/enterprise/aiContext";
+import { isSelectableClaim } from "@/data/enterprise/brandMarket";
+import { currentVersion, playbookNeedsReview } from "@/data/enterprise/learning";
+import { currentKpis } from "@/data/enterprise/scorecard";
+import { burnLine, reasonsWithBookBurn, type CampaignBurn } from "@/data/enterprise/budgetBook";
 
 /* ------------------------------------------------------------------ */
 /* Public shape                                                        */
@@ -84,6 +119,11 @@ export type CopilotIntent =
   | "record-context"
   | "draft-variants"
   | "compliance-review"
+  | "claims-lookup"
+  | "kpi-definition"
+  | "playbook-lookup"
+  | "portfolio-context"
+  | "consumer-complaints"
   | "capabilities";
 
 /**
@@ -116,6 +156,13 @@ export interface CopilotAnswer {
   suggestedActions: CopilotAction[];
   /** Record the answer resolved to (campaign, brand, asset…), when it did. */
   subjectId?: string;
+  /**
+   * FR-X2.02 — the sources this answer actually read, in list order. Empty means
+   * no source backs it, and the panel shows the no-source label.
+   */
+  sources: SourceId[];
+  /** The brands the answer draws on, so a review reaches the right people. */
+  brandIds: string[];
   /**
    * An action the router is willing to perform, fully described before
    * anything is written. Present only when a subject resolved and the acting
@@ -229,7 +276,53 @@ export interface CopilotContext {
   priorCitations?: CopilotCitation[];
   /** Route the asker is on. Resolves "this campaign" / "this content". */
   page?: CopilotPageContext;
+  /** Sources the previous turn read, so "explain" reports the same ones. */
+  priorSources?: SourceId[];
+  /** FR-X2.01 — the live source list. Omitted, the pack's seeded list applies. */
+  allowedSourceIds?: readonly SourceId[];
+  /** The scope switcher. It narrows an answer; it can never widen one. */
+  scope?: AssistantScope;
+  /** Live claims, KPI definitions and playbooks. Omitted, the pack's seed applies. */
+  knowledge?: AssistantKnowledge;
+  /**
+   * XC-007. The budget figures the budget pages show, from the one budget book (finance
+   * lines after moves, committed = purchase orders + media bookings), already held to the
+   * asker's scope. Omitted, the answer falls back to the seeded business-unit budgets.
+   */
+  budget?: CopilotBudgetFigures;
 }
+
+/** XC-007. What the copilot quotes about money, read from the budget book by the caller. */
+export interface CopilotBudgetFigures {
+  /** The scope's total planned: the /budget "Total planned" and Command center denominator. */
+  planned: number;
+  /** Purchase orders plus media bookings on the lines in scope. */
+  committed: number;
+  /** Committed on one campaign's finance line; null when it has none. */
+  committedOf: (campaignId: string) => number | null;
+  /** A campaign's burn from the book (committed over its line after moves); null when it has no line. */
+  burnOf?: (campaignId: string) => CampaignBurn | null;
+}
+
+/** Built once per question. Builders read through this, never around it. */
+interface Guard {
+  access: AssistantAccess;
+  raw: SeedDB;
+  view: AssistantView;
+  listed: (id: SourceId) => boolean;
+  /** On the list and open to this role. Records nothing. */
+  canRead: (id: SourceId) => boolean;
+  /** Records the source as used, and says whether it may be. */
+  read: (id: SourceId) => boolean;
+  touch: (...brandIds: string[]) => void;
+  used: Set<SourceId>;
+  brands: Set<string>;
+}
+
+type GuardedContext = CopilotContext & { guard: Guard };
+
+/** What a builder returns. `finalize` adds what the guard recorded. */
+type Draft = Omit<CopilotAnswer, "sources" | "brandIds">;
 
 /* ------------------------------------------------------------------ */
 /* Constants derived from the seed graph                               */
@@ -243,38 +336,6 @@ const LAUNCH_HORIZON_DAYS = 30;
 
 /** Horizon for "expiring rights" — a rights window closing inside two quarters. */
 const EXPIRY_HORIZON_DAYS = 180;
-
-/** Roles cleared to read `Restricted` subjects (matches GlobalSearch). */
-const RESTRICTED_VIEWERS: readonly AppRole[] = [
-  "Corporate Comms Manager",
-  "CMO",
-  "Executive",
-  "Platform Admin",
-];
-
-/** Route prefix → nav key, longest prefix wins. Used to hide locked doors. */
-const ROUTE_NAV_KEYS: readonly [string, NavKey][] = [
-  ["/dashboard", "dashboard"],
-  ["/ideas", "ideas"],
-  ["/campaigns", "campaigns"],
-  ["/communications", "communications"],
-  ["/internal", "internal"],
-  ["/content", "content"],
-  ["/calendar", "calendar"],
-  ["/events", "events"],
-  ["/approvals", "approvals"],
-  ["/assets", "assets"],
-  ["/journeys", "journeys"],
-  ["/performance", "performance"],
-  ["/reports", "reports"],
-  ["/budget", "budget"],
-  ["/audiences", "audiences"],
-  ["/pr", "pr"],
-  ["/agencies", "agencies"],
-  ["/governance", "governance"],
-  ["/admin", "admin"],
-  ["/graph", "graph"],
-];
 
 /* ------------------------------------------------------------------ */
 /* Small deterministic helpers                                         */
@@ -300,23 +361,8 @@ function bullets(lines: string[]): string {
   return lines.map((l) => `• ${l}`).join("\n");
 }
 
-function navKeyForRoute(to: string): NavKey | undefined {
-  let match: NavKey | undefined;
-  let matchedLength = 0;
-  for (const [prefix, key] of ROUTE_NAV_KEYS) {
-    if ((to === prefix || to.startsWith(`${prefix}/`)) && prefix.length > matchedLength) {
-      match = key;
-      matchedLength = prefix.length;
-    }
-  }
-  return match;
-}
-
 /** A destination the signed-in role can actually open. */
-function reachable(role: AppRole, to: string): boolean {
-  const key = navKeyForRoute(to);
-  return key === undefined || canSeeNav(role, key);
-}
+const reachable = (role: AppRole, to: string): boolean => canReachPath(role, to);
 
 function filterCitations(role: AppRole, citations: CopilotCitation[]): CopilotCitation[] {
   return citations.map((c) =>
@@ -542,9 +588,7 @@ function variantChannels(db: SeedDB, content: Content): { picked: Channel[]; tot
 
 /** Policy set a review runs: the brand's guardrails plus every block-enforced policy. */
 function reviewPoliciesFor(db: SeedDB, brand: Brand | undefined): Policy[] {
-  const ids = new Set<string>(brand?.guardrailPolicyIds ?? []);
-  for (const p of db.policies) if (p.enforcement === "block") ids.add(p.id);
-  return db.policies.filter((p) => ids.has(p.id));
+  return brandPolicySet(brand, db.policies);
 }
 
 /* ------------------------------------------------------------------ */
@@ -575,11 +619,38 @@ const EXACT_WEIGHT = 12;
  */
 const MATCHERS: readonly IntentMatcher[] = [
   {
+    // Reads the claim library, so an output from here always goes to review.
+    intent: "claims-lookup",
+    phrases: [
+      ["claim library", 12], ["approved claim", 12], ["what can we claim", 12],
+      ["can we claim", 12], ["can we say", 9], ["claims", 8], ["claim", 7],
+    ],
+  },
+  {
+    intent: "kpi-definition",
+    phrases: [
+      ["kpi dictionary", 12], ["kpi definition", 12], ["definition of", 11],
+      ["defined", 8], ["formula", 8], ["definition", 9],
+    ],
+  },
+  {
+    intent: "playbook-lookup",
+    phrases: [["approved playbook", 12], ["playbooks", 9], ["playbook", 8]],
+  },
+  {
+    intent: "portfolio-context",
+    phrases: [
+      ["accounts", 8], ["account list", 9], ["pipeline", 8], ["opportunities", 8],
+      ["products", 8], ["product line", 8], ["consumer", 8], ["households", 8],
+      ["personas", 8], ["persona", 7],
+    ],
+  },
+  {
     intent: "guided-launch",
     phrases: [
       ["how do i launch", 12], ["how to launch", 12], ["how do i run", 10],
       ["how do i start", 10], ["walk me through", 10], ["step by step", 9],
-      ["get started", 8], ["guide me", 8], ["playbook", 7], ["what are the steps", 10],
+      ["get started", 8], ["guide me", 8], ["what are the steps", 10],
       ["steps", 4], ["process", 3], ["launch a product", 8], ["product launch process", 10],
       ["new campaign", 4], ["set up a campaign", 8],
     ],
@@ -694,6 +765,14 @@ const MATCHERS: readonly IntentMatcher[] = [
     ],
   },
   {
+    // SHELL-005: consumer care's question. "crisis" still goes to the crisis register summary.
+    intent: "consumer-complaints",
+    phrases: [
+      ["how many complaints", 12], ["complaints since", 12], ["consumer complaints", 12],
+      ["support chats", 9], ["support chat", 9], ["complaints", 10], ["complaint", 9],
+    ],
+  },
+  {
     intent: "crisis-status",
     phrases: [
       ["crisis status", 12], ["crisis", 9], ["incident", 8], ["war room", 10],
@@ -752,11 +831,11 @@ export function scoreIntent(query: string): MatchResult {
 
 const INTENT_RULES: Record<CopilotIntent, { rule: string; source: string }> = {
   "approvals-pending": {
-    rule: "Approval.approverStakeholderId = the acting stakeholder AND status ∈ {Requested, In Review, Escalated}, ordered by slaDueAt; overdue = slaDueAt before 2026-08-13.",
+    rule: `Approval.approverStakeholderId = the acting stakeholder AND status ∈ {Requested, In Review, Escalated}, ordered by slaDueAt; overdue = slaDueAt before ${TODAY}.`,
     source: "myApprovals() over the live Approval collection, joined to subject titles.",
   },
   "launching-soon": {
-    rule: `Campaign.startDate, Communication.scheduledAt and Event.startDate inside [2026-08-13, +${LAUNCH_HORIZON_DAYS}d], excluding Cancelled and Archived campaigns.`,
+    rule: `Campaign.startDate, Communication.scheduledAt and Event.startDate inside [${TODAY}, +${LAUNCH_HORIZON_DAYS}d], excluding Cancelled and Archived campaigns.`,
     source: "campaigns, communications and events collections; date math anchored on the seed's TODAY.",
   },
   "campaign-risk": {
@@ -780,7 +859,7 @@ const INTENT_RULES: Record<CopilotIntent, { rule: string; source: string }> = {
     source: "crisisIncidents, stakeholders, brands, regions and contents collections.",
   },
   "asset-expiry": {
-    rule: `Asset.rightsExpiry compared with 2026-08-13; impact = assetImpact() traversal Asset ← ContentVersion → Content → Campaign. Horizon ${EXPIRY_HORIZON_DAYS} days.`,
+    rule: `Asset.rightsExpiry compared with ${TODAY}; impact = assetImpact() traversal Asset ← ContentVersion → Content → Campaign. Horizon ${EXPIRY_HORIZON_DAYS} days.`,
     source: "assets, contentVersions, contents, campaigns, approvals and notifications collections.",
   },
   "explain-decision": {
@@ -803,6 +882,26 @@ const INTENT_RULES: Record<CopilotIntent, { rule: string; source: string }> = {
     rule: "The brand & compliance rule engine runs over the content's current version against the brand's guardrail policies plus every block-enforced policy. The run writes one AIReview record and books one AgentRun against AGT-A1. Findings advise the reviewer — a block-severity finding holds approval, it never rejects or reworks a record on its own.",
     source: "contents, contentVersions, brands, policies, campaigns and regions; the run writes to aiReviews and agentRuns.",
   },
+  "claims-lookup": {
+    rule: "Claims from the claim library for the brand named or on the page, plus corporate claims. Only an Approved claim inside its expiry date is offered; the rest are counted, never quoted.",
+    source: "the claim library, limited to your brands.",
+  },
+  "kpi-definition": {
+    rule: "The current version of the KPI whose name the question contains. A partial name match is reported as the closest match at low confidence.",
+    source: "the KPI dictionary.",
+  },
+  "playbook-lookup": {
+    rule: "The current version of a playbook whose title the question names, otherwise the list. A playbook not reviewed in twelve months is reported at low confidence.",
+    source: "approved playbooks, limited to your brands and enterprise-wide ones.",
+  },
+  "portfolio-context": {
+    rule: "Accounts and pipeline for B2B and mixed brands, products and offers for B2C and mixed brands. Personas and consumer counts only when those sources are on the list. Never a named person.",
+    source: "accounts, opportunities, products, persona cards and consumer counts, limited to your brands.",
+  },
+  "consumer-complaints": {
+    rule: "Support chats on consumer profiles whose topic is a complaint (a damaged pack or a promotion not applied), counted from the date the question names (else the last 90 days), plus the crisis register's incidents on the brand that are open or closed in that period, quoted from their record.",
+    source: "support chat events in the consumer data and the crisis register, limited to your brands.",
+  },
   capabilities: {
     rule: "No intent matcher scored above zero, so the router declines to answer and lists what it can answer instead.",
     source: "the intent matcher table.",
@@ -821,10 +920,142 @@ function explain(
 }
 
 /* ------------------------------------------------------------------ */
+/* Reach (FR-X2.01, FR-X2.05)                                          */
+/* ------------------------------------------------------------------ */
+
+/** Whether this identity may see this campaign's money. Records nothing. */
+function canShowBudget(campaign: Campaign, ctx: GuardedContext): boolean {
+  return ctx.guard.canRead("budget") && budgetLineVisible(ctx.guard.access, campaign);
+}
+
+function healthFor(campaign: Campaign, ctx: GuardedContext): VisibleHealth | null {
+  return healthThroughView(ctx.guard.view, campaign.id, {
+    budget: canShowBudget(campaign, ctx),
+    kpi: ctx.guard.canRead("performance"),
+  });
+}
+
+/** Says how far an answer reached, because a narrowed answer must not read as a total. */
+function reachPhrase(ctx: GuardedContext): string {
+  const { allBrands, scope } = ctx.guard.access;
+  if (scope.brandId || scope.businessUnitId || scope.regionId) return "inside the active scope";
+  return allBrands ? "across every brand" : "across the brands you hold";
+}
+
+const unnamedIntents: readonly CopilotIntent[] = [
+  "capabilities", "explain-decision", "kpi-definition", "guided-launch", "approvals-pending",
+];
+
+/** Intents that read no brand's records, so a scope outside your brands changes nothing. */
+const brandFreeIntents: readonly CopilotIntent[] = ["capabilities", "explain-decision", "kpi-definition", "guided-launch"];
+
+const pageBoundIntents: readonly CopilotIntent[] = [
+  "campaign-risk", "brand-guidelines", "record-context", "draft-variants", "compliance-review", "claims-lookup",
+];
+
+/**
+ * A hidden record the question points at, by name or by the open page. Without
+ * this, a question about someone else's brand would quietly answer about your
+ * own, which reads as if it were the answer. The name comes from the question or
+ * from a route the asker already has open, so saying it back reveals nothing.
+ */
+function outsideReach(intent: CopilotIntent, query: string, ctx: GuardedContext): string | undefined {
+  if (unnamedIntents.includes(intent)) return undefined;
+  const { raw, view } = ctx.guard;
+  const seen = <T extends { id: string }>(rows: T[]): Set<string> => new Set(rows.map((r) => r.id));
+  const campaigns = seen(view.db.campaigns);
+  const brands = seen(view.db.brands);
+  const contents = seen(view.db.contents);
+
+  const named =
+    matchByName<Brand>(query, view.db.brands, (b) => b.name, 1) ??
+    matchByName<Campaign>(query, view.db.campaigns, (c) => c.name, 1);
+  if (named) return undefined;
+
+  const hiddenBrand = matchByName<Brand>(query, raw.brands.filter((b) => !brands.has(b.id)), (b) => b.name, 1);
+  if (hiddenBrand) return hiddenBrand.name;
+  const hiddenCampaign = matchByName<Campaign>(query, raw.campaigns.filter((c) => !campaigns.has(c.id)), (c) => c.name, 1);
+  if (hiddenCampaign) return hiddenCampaign.name;
+  const hiddenContent = matchByName<Content>(query, raw.contents.filter((c) => !contents.has(c.id)), (c) => c.title, 1);
+  if (hiddenContent) return hiddenContent.title;
+
+  const page = ctx.page;
+  if (page?.id && pageBoundIntents.includes(intent)) {
+    const hidden =
+      (page.entity === "Campaign" && !campaigns.has(page.id)) ||
+      (page.entity === "Content" && !contents.has(page.id));
+    if (hidden) return "The record open on this page";
+  }
+  return undefined;
+}
+
+/** FR-X2.01 — the source is not on the list, so nothing came from it. */
+function buildOffList(intent: CopilotIntent, missing: SourceId[], ctx: GuardedContext): Draft {
+  const names = missing.map(sourceName).join(" or ");
+  return {
+    intent,
+    answer: [
+      `I cannot answer that. ${names} ${missing.length === 1 ? "is" : "are"} not on the assistant's source list, so nothing was read and I will not guess.`,
+      "",
+      "The AI product owner can ask for a source on the AI context page, and data governance decides.",
+    ].join("\n"),
+    citations: [],
+    confidence: "low",
+    explanation: explain(intent, "low", `${names} ${missing.length === 1 ? "is" : "are"} off the list, so the rule had nothing it may read.`),
+    suggestedActions: filterActions(ctx.role, [{ label: "Open AI context", to: "/ai-context" }]),
+  };
+}
+
+/** FR-X2.05 — the same refusal the app gives: a closed door, not a missing answer. */
+function buildRoleRefusal(intent: CopilotIntent, denied: SourceId[], ctx: GuardedContext): Draft {
+  const names = denied.map(sourceName).join(" or ");
+  const lead = denied.includes("budget") ? "Budget and ROI figures are restricted. " : "";
+  return {
+    intent,
+    answer: `${lead}The ${ctx.role} identity cannot read ${names}, so I will not report it here. I answer under the same role and brand rules as you.`,
+    citations: [],
+    confidence: "high",
+    explanation: explain(intent, "high", "the access rule is explicit in the RBAC matrix — this is a refusal, not a missing answer."),
+    suggestedActions: [],
+  };
+}
+
+function buildOutOfReach(intent: CopilotIntent, subject: string, ctx: GuardedContext): Draft {
+  const held = ctx.guard.view.db.brands.map((b) => b.name);
+  return {
+    intent,
+    answer: [
+      `${subject} is outside your assigned brands, so I have read nothing from it and will not report on it.`,
+      "",
+      held.length > 0 ? `Ask about ${held.join(", ")} instead.` : "No brand is assigned to you.",
+    ].join("\n"),
+    citations: [],
+    confidence: "high",
+    explanation: explain(intent, "high", "your brand assignment excludes this record — this is a refusal, not a missing answer."),
+    suggestedActions: [],
+  };
+}
+
+/** The scope switcher is on a brand the identity does not hold. */
+function buildScopeOutside(intent: CopilotIntent, ctx: GuardedContext): Draft {
+  const { raw, access } = ctx.guard;
+  const name = raw.brands.find((b) => b.id === access.scope.brandId)?.name ?? "That brand";
+  const held = raw.brands.filter((b) => access.heldBrandIds.includes(b.id)).map((b) => b.name);
+  return {
+    intent,
+    answer: `The scope switcher is on ${name}, which you do not hold, so I have read nothing. Switch to ${held.join(", ") || "a brand assigned to you"} and ask again.`,
+    citations: [],
+    confidence: "high",
+    explanation: explain(intent, "high", "the active scope is outside your brand assignment — this is a refusal, not a missing answer."),
+    suggestedActions: [],
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Intent builders                                                     */
 /* ------------------------------------------------------------------ */
 
-function buildApprovals(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildApprovals(db: SeedDB, ctx: GuardedContext): Draft {
   const me = resolveStakeholder(db, ctx);
   if (!me) {
     return {
@@ -841,6 +1072,7 @@ function buildApprovals(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     };
   }
 
+  ctx.guard.read("workflow");
   const items = myApprovals(db, me.id);
   const overdue = items.filter((i) => daysFromToday(i.approval.slaDueAt) < 0);
   const shown = items.slice(0, 5);
@@ -893,7 +1125,9 @@ function buildApprovals(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
   };
 }
 
-function buildLaunching(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildLaunching(db: SeedDB, ctx: GuardedContext): Draft {
+  ctx.guard.read("campaigns");
+  ctx.guard.read("calendar");
   const inWindow = (iso: string): boolean => {
     const d = daysFromToday(iso);
     return d >= 0 && d <= LAUNCH_HORIZON_DAYS;
@@ -912,10 +1146,6 @@ function buildLaunching(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     .filter((e) => inWindow(e.startDate))
     .sort((a, b) => a.startDate.localeCompare(b.startDate, DEFAULT_LOCALE) || a.id.localeCompare(b.id, DEFAULT_LOCALE));
 
-  const canSeeRestricted = RESTRICTED_VIEWERS.includes(ctx.role);
-  const commLabel = (subject: string, classification: string): string =>
-    classification === "Restricted" && !canSeeRestricted ? "Restricted communication" : subject;
-
   const total = campaigns.length + comms.length + events.length;
 
   if (total === 0) {
@@ -924,7 +1154,7 @@ function buildLaunching(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
       .sort((a, b) => a.startDate.localeCompare(b.startDate, DEFAULT_LOCALE))[0];
     return {
       intent: "launching-soon",
-      answer: `Nothing starts in the next ${LAUNCH_HORIZON_DAYS} days (window ${fmtDate(TODAY)} → +${LAUNCH_HORIZON_DAYS}d).${
+      answer: `Nothing ${ctx.guard.canRead("campaigns") && ctx.guard.canRead("calendar") ? "" : "I may read "}starts in the next ${LAUNCH_HORIZON_DAYS} days (window ${fmtDate(TODAY)} → +${LAUNCH_HORIZON_DAYS}d).${
         next ? ` The next campaign to start is ${next.name} on ${fmtDate(next.startDate)}.` : ""
       }`,
       citations: filterCitations(ctx.role, [
@@ -959,7 +1189,7 @@ function buildLaunching(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     sections.push(
       `Communications scheduled (${comms.length}):\n${bullets(
         comms.slice(0, 6).map(
-          (c) => `${commLabel(c.subject, c.classification)} — ${fmtDate(c.scheduledAt as string)} · ${c.commsType} · ${c.status}`,
+          (c) => `${c.subject} — ${fmtDate(c.scheduledAt as string)} · ${c.commsType} · ${c.status}`,
         ),
       )}`,
     );
@@ -981,7 +1211,7 @@ function buildLaunching(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
 
   return {
     intent: "launching-soon",
-    answer: `${plural(total, "item")} land in the next ${LAUNCH_HORIZON_DAYS} days (from ${fmtDate(TODAY)}), across the whole workspace — the topbar scope filter is not applied.\n\n${sections.join("\n\n")}`,
+    answer: `${plural(total, "item")} land in the next ${LAUNCH_HORIZON_DAYS} days (from ${fmtDate(TODAY)}), ${reachPhrase(ctx)}.\n\n${sections.join("\n\n")}`,
     citations: filterCitations(ctx.role, citations),
     confidence: "high",
     explanation: explain(
@@ -998,7 +1228,7 @@ function buildLaunching(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
   };
 }
 
-function buildRisk(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildRisk(query: string, db: SeedDB, ctx: GuardedContext): Draft {
   // A campaign named in the query wins; failing that the campaign open on the
   // page resolves it (and the answer says so); failing that, the last subject.
   const byName = matchByName<Campaign>(query, db.campaigns, (c) => c.name);
@@ -1013,26 +1243,43 @@ function buildRisk(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswe
   const ownerName = nameById(db.stakeholders, (s) => s.name);
 
   if (named) {
-    const health = campaignHealth(db, named.id);
+    const health = healthFor(named, ctx);
     if (!health) {
       return buildCapabilities(ctx, `No health record could be derived for ${named.name}.`);
     }
+    const showBudget = canShowBudget(named, ctx);
+    const showKpi = ctx.guard.canRead("performance");
+    ctx.guard.read("campaigns");
+    if (showBudget) {
+      ctx.guard.read("budget");
+      ctx.guard.touch(named.brandId);
+    }
+    if (showKpi) ctx.guard.read("performance");
     const ragWord = health.rag === "green" ? "green (on track)" : health.rag === "amber" ? "amber (watch)" : "red (at risk)";
+    /* XC-007: the burn quoted is the book's, the campaign page's "Budget burn" figure. */
+    const bookBurn = showBudget ? (ctx.budget?.burnOf?.(named.id) ?? null) : null;
     const attain =
       health.kpiAttainment === null ? "no KPI data yet" : `KPI attainment ${pct(health.kpiAttainment)}`;
+    // Two legs of the health rule can go dark: budget by access, KPI by data.
+    const legs = (showBudget ? 1 : 0) + (health.kpiAttainment === null ? 0 : 1);
+    const confidence: CopilotConfidence = legs === 2 ? "high" : legs === 1 ? "medium" : "low";
     const answer = [
       `${named.name} is ${ragWord}.`,
       "",
       bullets([
         `Schedule progress ${pct(health.scheduleProgress)} (${fmtDate(named.startDate)} → ${fmtDate(named.endDate)})`,
-        `Budget burn ${pct(health.budgetBurn)} of ${fmtCurrency(named.budgetAllocation)} allocated`,
-        attain,
+        ...(showBudget && bookBurn
+          ? [burnLine(bookBurn, health.scheduleProgress, fmtCurrency)]
+          : showBudget && health.budgetBurn !== null
+            ? [`Budget burn ${pct(health.budgetBurn)} of ${fmtCurrency(named.budgetAllocation)} allocated`]
+            : ["Budget figures are withheld for your role and brands"]),
+        ...(showKpi ? [attain] : []),
         `${plural(health.blockedActivities, "blocked activity", "blocked activities")}`,
         `Owner ${ownerName(named.ownerStakeholderId)} · status ${named.status}`,
       ]),
       "",
       `Why the RAG is ${health.rag}:`,
-      bullets(health.reasons),
+      bullets(reasonsWithBookBurn(health.reasons, bookBurn, health.scheduleProgress, fmtCurrency)),
       ...(onPage ? ["", scopedToPageNote(named.name)] : []),
     ].join("\n");
 
@@ -1041,37 +1288,60 @@ function buildRisk(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswe
       answer,
       citations: filterCitations(ctx.role, [
         { label: named.name, to: `/campaigns/${named.id}` },
-        { label: "Performance", to: "/performance" },
-        { label: "Budget", to: "/budget" },
+        ...(showKpi ? [{ label: "Performance", to: "/performance" }] : []),
+        ...(showBudget ? [{ label: "Budget", to: "/budget" }] : []),
       ]),
-      confidence: health.kpiAttainment === null ? "medium" : "high",
+      confidence,
       explanation: explain(
         "campaign-risk",
-        health.kpiAttainment === null ? "medium" : "high",
-        health.kpiAttainment === null
-          ? "budget and schedule are measured, but this campaign has no MetricResult rows yet, so the KPI leg of the rule could not fire."
-          : "all three legs of the health rule (budget, schedule, KPI) had data.",
+        confidence,
+        legs === 2
+          ? "all three legs of the health rule (budget, schedule, KPI) had data."
+          : legs === 1 && showBudget
+            ? "budget and schedule are measured, but this campaign has no MetricResult rows yet, so the KPI leg of the rule could not fire."
+            : legs === 1
+              ? "schedule and KPI are measured, and the budget leg is withheld from you."
+              : "only the schedule leg could be shown: the budget and KPI legs are withheld or have no data. Check the campaign record.",
         `1 Campaign, ${db.campaignActivities.filter((a) => a.campaignId === named.id).length} activities, ${named.kpiIds.length} KPIs.`,
       ),
       suggestedActions: filterActions(ctx.role, [
         { label: `Open ${named.name}`, to: `/campaigns/${named.id}` },
-        { label: "Open performance", to: "/performance" },
+        ...(showKpi ? [{ label: "Open performance", to: "/performance" }] : []),
       ]),
       subjectId: named.id,
     };
   }
 
-  const rows = atRiskCampaigns(db, {});
+  ctx.guard.read("campaigns");
+  const showKpi = ctx.guard.canRead("performance");
+  if (showKpi) ctx.guard.read("performance");
+  const rows = atRiskCampaigns(ctx.guard.view.healthDb, {}).map(({ campaign, health }) => {
+    const showBudget = canShowBudget(campaign, ctx);
+    const shown = sanitizeHealth(health, { budget: showBudget, kpi: showKpi });
+    /* XC-007: a burn reason quotes the book, as the campaign page does. */
+    const burn = showBudget ? (ctx.budget?.burnOf?.(campaign.id) ?? null) : null;
+    return {
+      campaign,
+      health: { ...shown, reasons: reasonsWithBookBurn(shown.reasons, burn, shown.scheduleProgress, fmtCurrency) },
+    };
+  });
+  // Only the first reason is printed, so only it can put a figure in the answer.
+  for (const { campaign, health } of rows) {
+    if (health.reasons[0].startsWith("Budget burn")) {
+      ctx.guard.read("budget");
+      ctx.guard.touch(campaign.brandId);
+    }
+  }
   if (rows.length === 0) {
     return {
       intent: "campaign-risk",
-      answer: `No campaign is amber or red. All ${plural(db.campaigns.length, "campaign")} in the workspace read green against budget burn, schedule progress and KPI attainment as of ${fmtDate(TODAY)}.`,
+      answer: `No campaign is amber or red. ${plural(db.campaigns.length, "campaign")} ${reachPhrase(ctx)} ${db.campaigns.length === 1 ? "reads" : "read"} green as of ${fmtDate(TODAY)}.`,
       citations: filterCitations(ctx.role, [
         { label: "Campaign list", to: "/campaigns" },
-        { label: "Performance", to: "/performance" },
+        ...(showKpi ? [{ label: "Performance", to: "/performance" }] : []),
       ]),
       confidence: "high",
-      explanation: explain("campaign-risk", "high", "the health rule ran over every campaign and raised nothing.", `${db.campaigns.length} campaigns evaluated.`),
+      explanation: explain("campaign-risk", "high", "the health rule ran over every campaign open to you and raised nothing.", `${db.campaigns.length} campaigns evaluated.`),
       suggestedActions: filterActions(ctx.role, [{ label: "Open campaign list", to: "/campaigns" }]),
     };
   }
@@ -1094,7 +1364,7 @@ function buildRisk(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswe
     answer,
     citations: filterCitations(ctx.role, [
       ...rows.slice(0, 5).map((r) => ({ label: r.campaign.name, to: `/campaigns/${r.campaign.id}` })),
-      { label: "Performance", to: "/performance" },
+      ...(showKpi ? [{ label: "Performance", to: "/performance" }] : []),
     ]),
     confidence: "high",
     explanation: explain(
@@ -1111,42 +1381,83 @@ function buildRisk(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswe
   };
 }
 
-function buildBudget(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
-  if (!canSeeNav(ctx.role, "budget")) {
+/** SHELL-004. A budget question about stores ("what budget is left for my stores?"). */
+const STORE_QUESTION = /\bstores?\b/i;
+
+function buildBudget(db: SeedDB, ctx: GuardedContext, query = ""): Draft {
+  /* SHELL-004. No budget line is kept per store, so a store question never gets the
+     market's figure dressed as the store's: it says so, names the market's figure where the
+     reader may see it, at low confidence. */
+  if (STORE_QUESTION.test(query)) {
+    const regionName = db.regions.length === 1 ? db.regions[0].name : null;
+    const planned = ctx.budget?.planned ?? budgetsPlannedTotal(db, {});
+    const committed = ctx.budget?.committed ?? totalPlannedVsCommitted(db, {}).committed;
+    const market = regionName ? `${regionName} retail budget` : "Retail budget across your markets";
+    if (db.budgets.length > 0) ctx.guard.read("budget");
+    const figure = db.budgets.length > 0
+      ? `${market}: ${fmtCurrency(planned)} planned, ${fmtCurrency(committed)} committed.`
+      : "No budget line in your scope is open to your role either, so there is no figure I can report.";
     return {
       intent: "budget-roi",
-      answer: `Budget and ROI figures are restricted. The ${ctx.role} identity cannot open the budget module, so I will not report spend, utilization or return here. A CMO, Campaign Manager, Executive or Platform Admin identity can.`,
-      citations: filterCitations(ctx.role, [{ label: "Campaign list", to: "/campaigns" }]),
-      confidence: "high",
+      answer: `I cannot see a store-level budget for your role. ${figure}`,
+      citations: filterCitations(ctx.role, [{ label: "Budget", to: "/budget" }]),
+      confidence: "low",
       explanation: explain(
         "budget-roi",
-        "high",
-        "the access rule is explicit in the RBAC matrix — this is a refusal, not a missing answer.",
+        "low",
+        "budget lines are held per business unit and campaign, not per store, so no figure here is your store's.",
+        `${db.budgets.length} budgets in your reach; none names a store.`,
       ),
-      suggestedActions: filterActions(ctx.role, [{ label: "Open campaign list", to: "/campaigns" }]),
+      suggestedActions: [],
     };
   }
+  // The view holds only the lines this identity may see, so every total below
+  // is already limited to them. A partial budget is resized to those lines.
+  if (db.budgets.length === 0) {
+    return {
+      intent: "budget-roi",
+      answer: `No budget line is open to the ${ctx.role} identity ${reachPhrase(ctx)}, so there is no figure I can report.`,
+      citations: [],
+      confidence: "high",
+      explanation: explain("budget-roi", "high", "no allocation in your reach, so there is nothing to total. This is not a zero budget."),
+      suggestedActions: [],
+    };
+  }
+  ctx.guard.read("budget");
+  ctx.guard.read("campaigns");
+  const showKpi = ctx.guard.read("performance");
+  ctx.guard.touch(...db.campaigns.filter((c) => c.budgetAllocation > 0).map((c) => c.brandId));
 
   const summary = kpiSummary(db, {});
-  const planned = budgetsPlannedTotal(db, {});
-  const { committed } = totalPlannedVsCommitted(db, {});
+  const reach = totalReachText(summary);
+  /* XC-007: planned and committed are the budget book's when the caller hands them in, the
+     figures /budget and the Command center show for the same scope. */
+  const planned = ctx.budget?.planned ?? budgetsPlannedTotal(db, {});
+  const committed = ctx.budget?.committed ?? totalPlannedVsCommitted(db, {}).committed;
+  const utilizationPct = ctx.budget ? (planned > 0 ? (committed / planned) * 100 : 0) : summary.budgetUtilizationPct;
+
   const roi = roiSummary(db, {});
+  const committedOf = (campaignId: string): number => ctx.budget?.committedOf(campaignId) ?? campaignSpend(db, campaignId);
 
   const topSpend = db.campaigns
-    .map((c) => ({ campaign: c, spend: campaignSpend(db, c.id), roi: campaignRoi(db, c.id).roi }))
+    .map((c) => ({ campaign: c, spend: committedOf(c.id), roi: campaignRoi(db, c.id).roi }))
     .filter((r) => r.spend > 0)
     .sort((a, b) => b.spend - a.spend || a.campaign.id.localeCompare(b.campaign.id, DEFAULT_LOCALE))
     .slice(0, 4);
 
   const answer = [
-    `Budget: ${fmtCurrency(committed)} committed against ${fmtCurrency(planned)} planned — ${Math.round(summary.budgetUtilizationPct)}% utilization across ${plural(db.budgets.length, "budget")}.`,
-    roi.roi === null
+    `Budget: ${fmtCurrency(committed)} committed against ${fmtCurrency(planned)} planned — ${Math.round(utilizationPct)}% utilization across ${plural(db.budgets.length, "budget")}, ${reachPhrase(ctx)}.`,
+    !showKpi
+      ? ""
+      : roi.roi === null
       ? `ROI is not estimable yet: no campaign carries both spend and business-tier metric rows.`
       : `ROI: ${fmtCurrency(roi.attributedValue)} attributed business value on ${fmtCurrency(roi.spend)} measured spend — ${pct(roi.roi)} return across ${plural(roi.measuredCampaignCount, "measured campaign")}. Unmeasured spend is excluded so the ratio compares value against the spend that produced it.`,
     "",
-    `Reach ${fmtCompact(summary.totalReach)} · conversions ${fmtCompact(summary.conversions)}${
-      summary.avgEngagementRate === null ? "" : ` · mean engagement rate ${summary.avgEngagementRate.toFixed(1)}%`
-    }.`,
+    !showKpi
+      ? ""
+      : `${reach.phrase ? `Reach ${reach.value} ${reach.sub}` : reach.sub} · conversions ${fmtCompact(summary.conversions)}${
+          summary.avgEngagementRate === null ? "" : ` · mean engagement rate ${summary.avgEngagementRate.toFixed(1)}%`
+        }.`,
     "",
     topSpend.length > 0 ? `Largest committed spend:\n${bullets(
       topSpend.map(
@@ -1162,26 +1473,30 @@ function buildBudget(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     answer,
     citations: filterCitations(ctx.role, [
       { label: "Budget", to: "/budget" },
-      { label: "Performance", to: "/performance" },
+      ...(showKpi ? [{ label: "Performance", to: "/performance" }] : []),
       ...topSpend.slice(0, 3).map((r) => ({ label: r.campaign.name, to: `/campaigns/${r.campaign.id}` })),
     ]),
-    confidence: roi.roi === null ? "medium" : "high",
+    confidence: showKpi && roi.roi === null ? "medium" : "high",
     explanation: explain(
       "budget-roi",
-      roi.roi === null ? "medium" : "high",
-      roi.roi === null
+      showKpi && roi.roi === null ? "medium" : "high",
+      showKpi && roi.roi === null
         ? "utilization is exact, but no campaign has business-tier fact rows, so the return leg has nothing to divide."
         : "both legs are sums over stored records — the same selectors the Budget and Performance pages render, so the numbers reconcile.",
       `${db.budgets.length} budgets, ${db.campaignActivities.length} activities, ${db.metricResults.length} metric rows.`,
     ),
     suggestedActions: filterActions(ctx.role, [
       { label: "Open budget", to: "/budget" },
-      { label: "Open performance", to: "/performance" },
+      ...(showKpi ? [{ label: "Open performance", to: "/performance" }] : []),
     ]),
   };
 }
 
-function buildPolicyBlocked(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildPolicyBlocked(db: SeedDB, ctx: GuardedContext): Draft {
+  ctx.guard.read("guardrails");
+  ctx.guard.read("content");
+  ctx.guard.read("workflow");
+  ctx.guard.read("campaigns");
   const reworkContents = db.contents.filter((c) => c.status === "Rework");
   const reworkComms = db.communications.filter((c) => c.status === "Rework");
   const blockingReviews = db.aiReviews.filter((r) => r.overallSeverity === "block");
@@ -1226,7 +1541,7 @@ function buildPolicyBlocked(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
         ),
       )}`,
     );
-  } else {
+  } else if (ctx.guard.canRead("content")) {
     sections.push(
       `Block-severity AI review findings: none recorded. AIReview rows are produced when a reviewer runs the compliance check on a content version — the collection is empty until one runs in this session.`,
     );
@@ -1286,7 +1601,7 @@ function buildPolicyBlocked(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
   };
 }
 
-function buildBrand(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildBrand(query: string, db: SeedDB, ctx: GuardedContext): Draft {
   const byName = matchByName<Brand>(query, db.brands, (b) => b.name, 1);
   // The record on the page carries a brandId — that is a join, not a guess.
   const onPage = byName ? undefined : brandFromPage(db, ctx);
@@ -1298,9 +1613,9 @@ function buildBrand(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnsw
   if (!brand) {
     return {
       intent: "brand-guidelines",
-      answer: `Which brand? The workspace governs ${plural(db.brands.length, "brand")}: ${db.brands
+      answer: `Which brand? ${plural(db.brands.length, "brand")} ${db.brands.length === 1 ? "is" : "are"} open to you: ${db.brands
         .map((b) => b.name)
-        .join(", ")}. Ask again naming one — for example "what are the Volt brand guidelines" — and I will read its voice, palette, typography, clear space, minimum size and guardrail policies.`,
+        .join(", ")}. Ask again naming one — for example "what are the ${db.brands[0]?.name ?? ""} brand guidelines" — and I will read its voice, palette, typography, clear space, minimum size and guardrail policies.`,
       citations: filterCitations(ctx.role, [
         { label: "Asset library → Brand center", to: "/assets" },
         { label: "Governance & crisis", to: "/governance" },
@@ -1318,6 +1633,9 @@ function buildBrand(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnsw
     };
   }
 
+  ctx.guard.read("brand-center");
+  const readsGuardrails = ctx.guard.read("guardrails");
+  const readsAssets = ctx.guard.read("assets");
   const guardrails = (brand.guardrailPolicyIds ?? [])
     .map((id) => db.policies.find((p) => p.id === id))
     .filter((p): p is NonNullable<typeof p> => p !== undefined);
@@ -1342,12 +1660,18 @@ function buildBrand(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnsw
         .join("; ")}`,
     );
   }
-  lines.push(
-    guardrails.length === 0
-      ? "Guardrails — no policy is attached to this brand"
-      : `Guardrails — ${guardrails.map((p) => `${p.name} (${p.policyKind}, ${p.enforcement})`).join("; ")}`,
-  );
-  lines.push(`Approved asset pool — ${plural(approvedAssets.length, "asset")} cleared for use`);
+  if (readsGuardrails) {
+    lines.push(
+      guardrails.length === 0
+        ? "Guardrails — no policy is attached to this brand"
+        : `Guardrails — ${guardrails.map((p) => `${p.name} (${p.policyKind}, ${p.enforcement})`).join("; ")}`,
+    );
+    // What the brand team supplies through Guardrails reaches the answer here.
+    for (const rule of ctx.guard.view.knowledge.rules) {
+      if (rule.type === "Usage rule" && (!rule.brandId || rule.brandId === brand.id)) lines.push(`Usage rule — ${rule.wording}`);
+    }
+  }
+  if (readsAssets) lines.push(`Approved asset pool — ${plural(approvedAssets.length, "asset")} cleared for use`);
 
   const answer = [
     `${brand.name} brand guidelines${parent ? `, endorsed by ${parent.name} — it inherits ${parent.name}'s guardrails and layers its own voice on top` : ""}.`,
@@ -1381,7 +1705,8 @@ function buildBrand(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnsw
   };
 }
 
-function buildCrisis(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildCrisis(db: SeedDB, ctx: GuardedContext): Draft {
+  ctx.guard.read("crisis");
   const rank = (status: string): number =>
     status === "Active" ? 0 : status === "Monitoring" ? 1 : status === "Post-mortem" ? 2 : 3;
   const incidents = [...db.crisisIncidents].sort(
@@ -1399,7 +1724,7 @@ function buildCrisis(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     };
   }
 
-  const canSeeRestricted = RESTRICTED_VIEWERS.includes(ctx.role);
+  const canSeeRestricted = ctx.guard.access.restrictedVisible;
   const brandName = nameById(db.brands, (b) => b.name);
   const regionName = nameById(db.regions, (r) => r.name);
   const person = nameById(db.stakeholders, (s) => s.name);
@@ -1458,12 +1783,15 @@ function buildCrisis(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
   };
 }
 
-function buildAssetExpiry(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildAssetExpiry(query: string, db: SeedDB, ctx: GuardedContext): Draft {
+  ctx.guard.read("assets");
+  ctx.guard.read("content");
   const named =
     matchByName<Asset>(query, db.assets, (a) => a.filename, 0.6) ??
     (ctx.priorSubjectId ? db.assets.find((a) => a.id === ctx.priorSubjectId) : undefined);
 
   const describeImpact = (asset: Asset): string => {
+    if (!ctx.guard.canRead("content")) return "What it feeds is not open to me: content records are off the list or closed to your role.";
     const impact = assetImpact(db, asset.id);
     const parts = [
       `${plural(impact.contentVersions.length, "content version")} embed it`,
@@ -1575,7 +1903,10 @@ function buildAssetExpiry(query: string, db: SeedDB, ctx: CopilotContext): Copil
 }
 
 /** FR-CP-06 — the guided journey, as an ordered step list with real links. */
-function buildGuidedLaunch(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildGuidedLaunch(db: SeedDB, ctx: GuardedContext): Draft {
+  ctx.guard.read("playbooks");
+  ctx.guard.read("campaigns");
+  ctx.guard.read("content");
   const steps: { label: string; to: string; detail: string }[] = [
     { label: "Capture and score the idea", to: "/ideas", detail: "Log it in the ideation hub, score it, and promote the winner — the campaign keeps the idea's lineage." },
     { label: "Open the campaign workspace", to: "/campaigns", detail: "Set brand, business unit, regions, dates, budget allocation and the KPIs it will be judged on." },
@@ -1607,7 +1938,7 @@ function buildGuidedLaunch(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     "",
     visible.map((s, i) => `${i + 1}. ${s.label} — ${s.detail}`).join("\n"),
     example
-      ? `\nWorked example in this workspace: ${example.name} (${example.status}, ${fmtDate(example.startDate)} → ${fmtDate(example.endDate)}, ${fmtCurrency(example.budgetAllocation)} allocated)${
+      ? `\nWorked example in this workspace: ${example.name} (${example.status}, ${fmtDate(example.startDate)} → ${fmtDate(example.endDate)})${
           exampleBrief ? `, brief "${exampleBrief.title}"` : ""
         }${exampleContent ? `, content "${exampleContent.title}"` : ""}. Open it to see each step already populated.`
       : "",
@@ -1639,16 +1970,332 @@ function buildGuidedLaunch(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
 }
 
 /* ------------------------------------------------------------------ */
+/* Context sources: claims, definitions, playbooks, portfolio          */
+/* ------------------------------------------------------------------ */
+
+/** FR-X2.03 — always reads the claim library, so the panel always queues this. */
+function buildClaims(query: string, db: SeedDB, ctx: GuardedContext): Draft {
+  const { guard } = ctx;
+  guard.read("claims");
+  const brand = matchByName<Brand>(query, db.brands, (b) => b.name, 1) ?? brandFromPage(db, ctx);
+  const brandLabel = (id: string): string => db.brands.find((b) => b.id === id)?.name ?? "Corporate";
+  const inReach = guard.view.knowledge.claims.filter((c) => !brand || !c.brandId || c.brandId === brand.id);
+  const usable = inReach
+    .filter((c) => isSelectableClaim(c))
+    .sort((a, b) => a.id.localeCompare(b.id, DEFAULT_LOCALE));
+  const closed = inReach.length - usable.length;
+  guard.touch(...usable.flatMap((c) => (c.brandId ? [c.brandId] : [])));
+  const prohibited = guard.read("guardrails")
+    ? guard.view.knowledge.rules.filter((r) => r.type === "Prohibited claim" && (!brand || !r.brandId || r.brandId === brand.id))
+    : [];
+  const scopeWords = brand ? `for ${brand.name}` : reachPhrase(ctx);
+
+  if (usable.length === 0) {
+    return {
+      intent: "claims-lookup",
+      answer: `No approved, in-date claim is open to you ${scopeWords}.${closed > 0 ? ` ${plural(closed, "claim")} expired or withdrawn, and I will not quote those.` : ""}`,
+      citations: filterCitations(ctx.role, [{ label: "Claim library", to: "/guardrails" }]),
+      confidence: "low",
+      explanation: explain("claims-lookup", "low", "the library has nothing usable here, so there is no claim to stand behind. Check the library.", `${inReach.length} claims in reach.`),
+      suggestedActions: filterActions(ctx.role, [{ label: "Open guardrails", to: "/guardrails" }]),
+      subjectId: brand?.id,
+    };
+  }
+
+  return {
+    intent: "claims-lookup",
+    answer: [
+      `${plural(usable.length, "approved claim")} ${usable.length === 1 ? "is" : "are"} usable ${scopeWords}:`,
+      "",
+      bullets(usable.map((c) => `"${c.wording}" — ${brandLabel(c.brandId)} · valid to ${fmtDate(c.expiresOn)}`)),
+      ...(closed > 0 ? ["", `${plural(closed, "other claim")} expired or withdrawn, so they are left out.`] : []),
+      ...(prohibited.length > 0 ? ["", `Do not say:\n${bullets(prohibited.map((r) => r.wording))}`] : []),
+    ].join("\n"),
+    citations: filterCitations(ctx.role, [
+      { label: "Claim library", to: "/guardrails" },
+      ...usable.slice(0, 3).map((c) => ({ label: `Proof for ${c.id}`, to: c.proofLink })),
+    ]),
+    confidence: "high",
+    explanation: explain("claims-lookup", "high", "each line is stored wording with a stored status and expiry date.", `${inReach.length} claims in reach, ${usable.length} usable.`),
+    suggestedActions: filterActions(ctx.role, [{ label: "Open guardrails", to: "/guardrails" }]),
+    subjectId: brand?.id,
+  };
+}
+
+function buildKpiDefinition(query: string, ctx: GuardedContext): Draft {
+  ctx.guard.read("kpi-dictionary");
+  const kpis = currentKpis(ctx.guard.view.knowledge.kpis);
+  const asked = normalize(query);
+  const exact = kpis.find((k) => asked.includes(normalize(k.name)));
+  const kpi = exact ?? matchByName(query, kpis, (k) => k.name, 0.5);
+  const citations = filterCitations(ctx.role, [{ label: "KPI dictionary", to: "/scorecard" }]);
+  const suggestedActions = filterActions(ctx.role, [{ label: "Open scorecard", to: "/scorecard" }]);
+
+  if (!kpi) {
+    return {
+      intent: "kpi-definition",
+      answer: `No KPI in the dictionary matches that. It holds ${plural(kpis.length, "definition")}:\n\n${bullets(kpis.map((k) => k.name))}`,
+      citations,
+      confidence: "low",
+      explanation: explain("kpi-definition", "low", "no name in the dictionary matched, so this is the list rather than a definition.", `${kpis.length} definitions checked.`),
+      suggestedActions,
+    };
+  }
+
+  const confidence: CopilotConfidence = exact ? "high" : "low";
+  return {
+    intent: "kpi-definition",
+    answer: [
+      exact ? `${kpi.name} (version ${kpi.version}).` : `The closest match is ${kpi.name} (version ${kpi.version}). The name you asked about is not in the dictionary.`,
+      "",
+      bullets([
+        `Definition — ${kpi.definition}`,
+        `Formula — ${kpi.formula}`,
+        `Owner — ${kpi.ownerRole}`,
+        `Source — ${kpi.source}, refreshed ${kpi.refresh}`,
+      ]),
+    ].join("\n"),
+    citations,
+    confidence,
+    explanation: explain(
+      "kpi-definition",
+      confidence,
+      exact ? "the name matched and the definition is read verbatim." : "only part of the name matched, so this may be a different KPI.",
+      `${kpis.length} definitions checked.`,
+    ),
+    suggestedActions,
+    subjectId: kpi.kpiId,
+  };
+}
+
+function buildPlaybook(query: string, ctx: GuardedContext): Draft {
+  ctx.guard.read("playbooks");
+  const playbooks = ctx.guard.view.knowledge.playbooks;
+  const citations = filterCitations(ctx.role, [{ label: "Approved playbooks", to: "/learning" }]);
+  const suggestedActions = filterActions(ctx.role, [{ label: "Open learning", to: "/learning" }]);
+  const named = matchByName(query, [...playbooks], (p) => currentVersion(p).title, 0.5);
+
+  if (!named) {
+    return {
+      intent: "playbook-lookup",
+      answer: playbooks.length === 0
+        ? `No approved playbook is open to you ${reachPhrase(ctx)}.`
+        : `${plural(playbooks.length, "approved playbook")} ${playbooks.length === 1 ? "is" : "are"} open to you. Name one and I will read it:\n\n${bullets(playbooks.map((p) => currentVersion(p).title))}`,
+      citations,
+      confidence: playbooks.length === 0 ? "low" : "medium",
+      explanation: explain(
+        "playbook-lookup",
+        playbooks.length === 0 ? "low" : "medium",
+        "no title matched the question, so this is the list rather than a playbook.",
+        `${playbooks.length} playbooks in reach.`,
+      ),
+      suggestedActions,
+    };
+  }
+
+  const version = currentVersion(named);
+  const stale = playbookNeedsReview(named);
+  const confidence: CopilotConfidence = stale ? "low" : "high";
+  return {
+    intent: "playbook-lookup",
+    answer: [
+      `${version.title} (version ${version.version}, saved ${fmtDate(version.savedOn)}).`,
+      "",
+      version.summary,
+      "",
+      version.steps.map((step, i) => `${i + 1}. ${step}`).join("\n"),
+      ...(stale ? ["", "It has not been reviewed in twelve months."] : []),
+    ].join("\n"),
+    citations,
+    confidence,
+    explanation: explain(
+      "playbook-lookup",
+      confidence,
+      stale ? "the playbook is past its twelve-month review, so its steps may have moved on." : "the current version is read verbatim.",
+      `${playbooks.length} playbooks in reach.`,
+    ),
+    suggestedActions,
+    subjectId: named.id,
+  };
+}
+
+/**
+ * The spec's scenario split: B2B brands answer on accounts and pipeline, B2C on
+ * products and consumer data. Every line is a name of a record or a count, so
+ * there is no field here for persona masking to catch: no person is ever read.
+ */
+function buildPortfolio(db: SeedDB, ctx: GuardedContext): Draft {
+  const { guard } = ctx;
+  const { accounts, opportunities, products, personas, consumers, models } = guard.view.knowledge;
+  const modelOf = (brandId: string) => models.find((m) => m.brandId === brandId)?.businessModel ?? "mixed";
+  const sections: string[] = [];
+  const citations: CopilotCitation[] = [];
+
+  const b2b = db.brands.filter((b) => showsAccounts(modelOf(b.id)));
+  if (b2b.length > 0 && guard.read("accounts")) {
+    const lines = b2b.map((b) => {
+      const open = opportunities.filter((o) => o.brandId === b.id && (OPEN_STAGES as readonly string[]).includes(o.stage));
+      const count = accounts.filter((a) => a.brandIds.includes(b.id)).length;
+      return `${b.name} — ${plural(count, "account")}, ${plural(open.length, "open opportunity", "open opportunities")}`;
+    });
+    sections.push(`Accounts and pipeline:\n${bullets(lines)}`);
+    citations.push({ label: "Accounts", to: "/accounts" });
+  }
+
+  const b2c = db.brands.filter((b) => showsHouseholds(modelOf(b.id)));
+  if (b2c.length > 0 && guard.read("products")) {
+    const lines = b2c.map((b) => {
+      const names = products.filter((p) => p.brandId === b.id).map((p) => p.name);
+      return `${b.name} — ${names.length > 0 ? names.join(", ") : "no product on record"}`;
+    });
+    sections.push(`Products:\n${bullets(lines)}`);
+    citations.push({ label: "Product catalogue", to: "/commerce" });
+  }
+
+  if (b2c.length > 0 && guard.read("consumer-data")) {
+    const lines = b2c.map((b) => {
+      const row = consumers.find((c) => c.brandId === b.id);
+      return `${b.name} — ${plural(row?.individuals ?? 0, "individual")}, ${plural(row?.households ?? 0, "household")}`;
+    });
+    sections.push(`Consumer data, as counts only:\n${bullets(lines)}`);
+    citations.push({ label: "Customers", to: "/customers" });
+  }
+
+  if (guard.read("personas") && personas.length > 0) {
+    sections.push(`Personas:\n${bullets(personas.map((p) => `${p.name} — ${p.roleType}`))}`);
+    citations.push({ label: "Personas", to: "/personas" });
+  }
+
+  if (sections.length === 0) {
+    return {
+      intent: "portfolio-context",
+      answer: "None of your brands has an account or product record I may read.",
+      citations: [],
+      confidence: "low",
+      explanation: explain("portfolio-context", "low", "the sources are open to you but your brands hold no rows in them."),
+      suggestedActions: [],
+    };
+  }
+
+  return {
+    intent: "portfolio-context",
+    answer: [`Your portfolio ${reachPhrase(ctx)}:`, "", sections.join("\n\n")].join("\n"),
+    citations: filterCitations(ctx.role, citations),
+    confidence: "high",
+    explanation: explain("portfolio-context", "high", "each line is a stored name or a count of stored records.", `${db.brands.length} brands read.`),
+    suggestedActions: [],
+  };
+}
+
+/** SHELL-005: "since October" or "since Oct 1" as an ISO date on or before TODAY. */
+const MONTH_KEYS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const COMPLAINT_WINDOW_DAYS = 90;
+
+export function complaintsSince(query: string): string | null {
+  const match = normalize(query).match(/since (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?: (\d{1,2}))?/);
+  if (!match) return null;
+  const month = MONTH_KEYS.indexOf(match[1]) + 1;
+  const day = Math.min(Math.max(Number(match[2] ?? 1), 1), 31);
+  const year = Number(TODAY.slice(0, 4));
+  const iso = (y: number) => `${y}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return iso(year) <= TODAY ? iso(year) : iso(year - 1);
+}
+
+/**
+ * SHELL-005. How many complaints a brand has had: the support chats in the consumer data
+ * whose topic is a complaint, counted, and the crisis register's incidents on the brand,
+ * quoted from their own record. Nothing is estimated: each figure names its source.
+ */
+function buildComplaints(query: string, db: SeedDB, ctx: GuardedContext): Draft {
+  const { guard } = ctx;
+  const named = matchByName<Brand>(query, db.brands, (b) => b.name, 1);
+  const brands = named ? [named] : db.brands;
+  const brandIds = new Set(brands.map((b) => b.id));
+  const asked = complaintsSince(query);
+  const since = asked ?? new Date(TODAY_MS - COMPLAINT_WINDOW_DAYS * MS_PER_DAY).toISOString().slice(0, 10);
+  const period = asked ? `since ${fmtDate(since)}` : `in the last ${COMPLAINT_WINDOW_DAYS} days`;
+  const subject = named ? `${named.name} complaints` : `Complaints ${reachPhrase(ctx)}`;
+  const brandName = nameById(db.brands, (b) => b.name);
+  const lines: string[] = [];
+  const citations: CopilotCitation[] = [];
+  for (const id of brandIds) guard.touch(id);
+
+  if (guard.read("consumer-data")) {
+    const chats = guard.view.knowledge.complaints.filter((c) => brandIds.has(c.brandId) && c.at.slice(0, 10) >= since);
+    const consumers = new Set(chats.map((c) => c.relationshipId)).size;
+    const topics = [...new Set(chats.map((c) => c.topic))].map(
+      (topic) => `${topic} ${chats.filter((c) => c.topic === topic).length}`,
+    );
+    const across = named ? "" : ` across ${[...new Set(chats.map((c) => brandName(c.brandId)))].join(", ")}`;
+    lines.push(
+      chats.length === 0
+        ? `Support chats: no consumer raised a complaint ${period}. Source: consumer data, support chat events.`
+        : `Support chats: ${plural(consumers, "consumer")} raised ${plural(chats.length, "complaint")} ${period}${across} (${topics.join(", ")}). Source: consumer data, support chat events.`,
+    );
+    citations.push({ label: "Customer data: support chats", to: "/customers" });
+  } else {
+    lines.push(
+      guard.listed("consumer-data")
+        ? `Support chats: not counted. Your role does not read the consumer data.`
+        : `Support chats: not counted. Consumer data is not on the assistant's source list yet.`,
+    );
+  }
+
+  if (guard.read("crisis")) {
+    const canSeeRestricted = guard.access.restrictedVisible;
+    const incidents = db.crisisIncidents.filter(
+      (i) =>
+        i.affectedBrandIds.some((b) => brandIds.has(b)) &&
+        (i.status !== "Resolved" || (i.resolvedAt ?? "").slice(0, 10) >= since),
+    );
+    if (incidents.length === 0) {
+      lines.push(`Crisis register: no complaint incident open on ${named ? named.name : "these brands"} ${period}.`);
+    }
+    for (const i of incidents) {
+      if (i.classification === "Restricted" && !canSeeRestricted) {
+        lines.push(`Crisis register: a Restricted incident (${i.id}), ${i.status}. Details are withheld from the ${ctx.role} identity.`);
+        continue;
+      }
+      const first = i.summary.split(/(?<=\.)\s/)[0];
+      lines.push(
+        `Crisis register: ${i.title} (${i.id}), ${i.status} since ${fmtDate(i.declaredAt)}. Its record reads: "${first}" Source: Governance & crisis.`,
+      );
+      citations.push({ label: `${i.title} (${i.id})`, to: "/governance" });
+    }
+  }
+
+  return {
+    intent: "consumer-complaints",
+    answer: `${subject} ${period}:\n${bullets(lines)}`,
+    citations: filterCitations(ctx.role, citations),
+    confidence: "high",
+    explanation: explain(
+      "consumer-complaints",
+      "high",
+      "the support chats are counted from the consumer data and each incident is quoted from its own record; nothing is estimated.",
+      `${guard.view.knowledge.complaints.length} support chat complaints, ${db.crisisIncidents.length} incidents read.`,
+    ),
+    suggestedActions: filterActions(ctx.role, [
+      { label: "Open customer data", to: "/customers" },
+      { label: "Open crisis center", to: "/governance" },
+    ]),
+    ...(named ? { subjectId: named.id } : {}),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Page-aware intents                                                  */
 /* ------------------------------------------------------------------ */
 
 /** What the record on the open route is, and where it stands. */
-function buildRecordContext(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildRecordContext(db: SeedDB, ctx: GuardedContext): Draft {
   const person = nameById(db.stakeholders, (s) => s.name);
   const content = contentFromPage(db, ctx);
   const campaign = content ? undefined : campaignFromPage(db, ctx);
 
   if (content) {
+    ctx.guard.read("content");
+    ctx.guard.read("workflow");
     const brand = db.brands.find((b) => b.id === content.brandId);
     const parentCampaign = content.campaignId
       ? db.campaigns.find((c) => c.id === content.campaignId)
@@ -1678,9 +2325,13 @@ function buildRecordContext(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
       review
         ? `Last brand & compliance check ${fmtDate(review.ranAt)} — ${review.overallSeverity}, ${plural(review.findings.filter((f) => f.severity === "block").length, "block finding")}, ${plural(review.findings.filter((f) => f.severity === "warn").length, "warn finding")}`
         : "No brand & compliance check has been run on it — the AIReview collection holds none for this record",
-      openApprovals.length === 0
-        ? "No approval is open on it"
-        : `${plural(openApprovals.length, "open approval")}: ${openApprovals.map((a) => a.status).join(", ")}`,
+      ...(!ctx.guard.canRead("workflow")
+        ? []
+        : [
+            openApprovals.length === 0
+              ? "No approval is open on it"
+              : `${plural(openApprovals.length, "open approval")}: ${openApprovals.map((a) => a.status).join(", ")}`,
+          ]),
     ];
 
     return {
@@ -1719,7 +2370,14 @@ function buildRecordContext(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
   }
 
   if (campaign) {
-    const health = campaignHealth(db, campaign.id);
+    ctx.guard.read("campaigns");
+    ctx.guard.read("content");
+    const showBudget = canShowBudget(campaign, ctx);
+    if (showBudget) {
+      ctx.guard.read("budget");
+      ctx.guard.touch(campaign.brandId);
+    }
+    const health = healthFor(campaign, ctx);
     const activities = db.campaignActivities.filter((a) => a.campaignId === campaign.id);
     const blocked = activities.filter((a) => a.status === "Blocked");
     const contents = db.contents.filter((c) => c.campaignId === campaign.id);
@@ -1729,9 +2387,9 @@ function buildRecordContext(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     const lines = [
       `Status ${campaign.status} · ${campaign.campaignType} · ${campaign.classification}`,
       `Brand ${brand?.name ?? campaign.brandId} · owner ${person(campaign.ownerStakeholderId)}`,
-      `Runs ${fmtDate(campaign.startDate)} → ${fmtDate(campaign.endDate)} · ${fmtCurrency(campaign.budgetAllocation)} allocated`,
+      `Runs ${fmtDate(campaign.startDate)} → ${fmtDate(campaign.endDate)}${showBudget ? ` · ${fmtCurrency(campaign.budgetAllocation)} allocated` : ""}`,
       health
-        ? `Health ${health.rag} — ${health.reasons[0]}`
+        ? `Health ${health.rag} — ${reasonsWithBookBurn(health.reasons, showBudget ? (ctx.budget?.burnOf?.(campaign.id) ?? null) : null, health.scheduleProgress, fmtCurrency)[0]}`
         : "No health record could be derived for it",
       `${plural(activities.length, "activity", "activities")}${blocked.length > 0 ? ` (${blocked.length} blocked)` : ""} · ${plural(contents.length, "content record")} · ${plural(briefs.length, "brief")} · ${plural(campaign.kpiIds.length, "KPI")}`,
     ];
@@ -1748,7 +2406,6 @@ function buildRecordContext(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
       citations: filterCitations(ctx.role, [
         { label: `${campaign.name} (${campaign.id})`, to: `/campaigns/${campaign.id}` },
         ...contents.slice(0, 3).map((c) => ({ label: c.title, to: `/content/${c.id}` })),
-        { label: "Performance", to: "/performance" },
       ]),
       confidence: health ? "high" : "medium",
       explanation: explain(
@@ -1803,8 +2460,9 @@ function needContentSubject(
   intent: CopilotActionKind,
   what: string,
   db: SeedDB,
-  ctx: CopilotContext,
-): CopilotAnswer {
+  ctx: GuardedContext,
+): Draft {
+  ctx.guard.read("content");
   const recent = db.contents
     .slice()
     .sort(
@@ -1840,11 +2498,11 @@ function needContentSubject(
 }
 
 /** FR-CS-02/06 — plans a variant run over the channels the campaign already runs. */
-function buildDraftVariants(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildDraftVariants(query: string, db: SeedDB, ctx: GuardedContext): Draft {
   if (!reachable(ctx.role, "/content")) {
     return {
       intent: "draft-variants",
-      answer: `Drafting variants writes new versions into the content studio, and the ${ctx.role} identity cannot open it. I will not write records into a module you cannot see. A Content Manager, Campaign Manager, CMO or Platform Admin identity can run this.`,
+      answer: `Drafting variants writes new versions into the content studio, and the ${ctx.role} identity cannot open it. I will not write records into a module you cannot see. A Content Manager, Campaign Manager or CMO identity can run this.`,
       citations: filterCitations(ctx.role, [{ label: "Command center", to: "/dashboard" }]),
       confidence: "high",
       explanation: explain(
@@ -1861,6 +2519,8 @@ function buildDraftVariants(query: string, db: SeedDB, ctx: CopilotContext): Cop
   const resolved = resolveContent(query, db, ctx);
   if (!resolved) return needContentSubject("draft-variants", "Drafting variants", db, ctx);
   const { content, viaPage } = resolved;
+  ctx.guard.read("content");
+  ctx.guard.read("campaigns");
 
   const { picked, total } = variantChannels(db, content);
   const to = `/content/${content.id}`;
@@ -1943,12 +2603,15 @@ function buildDraftVariants(query: string, db: SeedDB, ctx: CopilotContext): Cop
 }
 
 /** FR-BG — plans a brand & compliance run over the content's current version. */
-function buildComplianceReview(query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildComplianceReview(query: string, db: SeedDB, ctx: GuardedContext): Draft {
   const resolved = resolveContent(query, db, ctx);
   if (!resolved) {
     return needContentSubject("compliance-review", "The brand & compliance check", db, ctx);
   }
   const { content, viaPage } = resolved;
+  ctx.guard.read("content");
+  ctx.guard.read("guardrails");
+  ctx.guard.read("brand-center");
   const to = `/content/${content.id}`;
   const version = currentVersionOf(db, content);
   const brand = db.brands.find((b) => b.id === content.brandId);
@@ -2052,6 +2715,8 @@ export function buildActionReceipt(
   if (created.length === 0) {
     return {
       intent: plan.kind,
+      sources: [],
+      brandIds: [],
       answer: [
         `${plan.label} produced nothing on ${plan.subjectLabel}.`,
         "",
@@ -2084,6 +2749,8 @@ export function buildActionReceipt(
 
   return {
     intent: plan.kind,
+    sources: ["content"],
+    brandIds: [],
     answer: [
       headline,
       "",
@@ -2119,7 +2786,7 @@ export function buildActionReceipt(
   };
 }
 
-function buildCapabilities(ctx: CopilotContext, preamble?: string): CopilotAnswer {
+function buildCapabilities(ctx: CopilotContext, preamble?: string): Draft {
   const answer = [
     preamble ??
       "I could not match that to anything I can answer from this workspace's data, and I will not invent an answer.",
@@ -2129,12 +2796,16 @@ function buildCapabilities(ctx: CopilotContext, preamble?: string): CopilotAnswe
       "Approvals pending on me, with SLA status",
       "What is launching or scheduled in the next 30 days",
       "Why a named campaign is at risk (budget burn, schedule, KPI attainment, blockers)",
-      "Budget utilization and ROI across the workspace",
+      "Budget utilization and ROI for the lines open to you",
       "What is blocked by policy — rework, block-severity reviews, held approvals",
       "Brand guidelines for a named brand — voice, palette, typography, clear space, guardrails",
       "Crisis status — incidents, severity, war room, holding statements",
       "When an asset's rights expire and what it affects downstream",
       "How to launch a product campaign, step by step",
+      "What claims you can use, from the claim library",
+      "How a KPI is defined, from the KPI dictionary",
+      "What an approved playbook says",
+      "Accounts and pipeline for B2B brands, products for B2C brands",
       "What the record open on this page is and where it stands",
       "Why I gave an answer — the rule, the source records and the confidence",
     ]),
@@ -2171,7 +2842,16 @@ function buildCapabilities(ctx: CopilotContext, preamble?: string): CopilotAnswe
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
 
-function build(intent: CopilotIntent, query: string, db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function build(intent: CopilotIntent, query: string, db: SeedDB, ctx: GuardedContext): Draft {
+  const { guard } = ctx;
+  const offList = unmetSourceNeeds(intent, guard.listed);
+  if (offList.length > 0) return buildOffList(intent, offList, ctx);
+  const denied = unmetSourceNeeds(intent, guard.canRead);
+  if (denied.length > 0) return buildRoleRefusal(intent, denied, ctx);
+  if (scopeOutsideHeldBrands(guard.access) && !brandFreeIntents.includes(intent)) return buildScopeOutside(intent, ctx);
+  const outside = outsideReach(intent, query, ctx);
+  if (outside) return buildOutOfReach(intent, outside, ctx);
+
   switch (intent) {
     case "approvals-pending":
       return buildApprovals(db, ctx);
@@ -2180,7 +2860,7 @@ function build(intent: CopilotIntent, query: string, db: SeedDB, ctx: CopilotCon
     case "campaign-risk":
       return buildRisk(query, db, ctx);
     case "budget-roi":
-      return buildBudget(db, ctx);
+      return buildBudget(db, ctx, query);
     case "policy-blocked":
       return buildPolicyBlocked(db, ctx);
     case "brand-guidelines":
@@ -2197,6 +2877,16 @@ function build(intent: CopilotIntent, query: string, db: SeedDB, ctx: CopilotCon
       return buildDraftVariants(query, db, ctx);
     case "compliance-review":
       return buildComplianceReview(query, db, ctx);
+    case "claims-lookup":
+      return buildClaims(query, db, ctx);
+    case "kpi-definition":
+      return buildKpiDefinition(query, ctx);
+    case "playbook-lookup":
+      return buildPlaybook(query, ctx);
+    case "portfolio-context":
+      return buildPortfolio(db, ctx);
+    case "consumer-complaints":
+      return buildComplaints(query, db, ctx);
     case "explain-decision":
       return buildExplain(db, ctx);
     case "capabilities":
@@ -2216,7 +2906,7 @@ function build(intent: CopilotIntent, query: string, db: SeedDB, ctx: CopilotCon
  * path cannot see which branch the original answer took, so the stored
  * explanation always wins.
  */
-function buildExplain(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
+function buildExplain(db: SeedDB, ctx: GuardedContext): Draft {
   const prior = ctx.priorIntent;
   if (!prior || prior === "explain-decision") {
     return {
@@ -2230,6 +2920,7 @@ function buildExplain(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
     };
   }
 
+  for (const id of ctx.priorSources ?? []) ctx.guard.read(id);
   const stored = ctx.priorExplanation;
   const replay = stored
     ? undefined
@@ -2238,7 +2929,7 @@ function buildExplain(db: SeedDB, ctx: CopilotContext): CopilotAnswer {
         priorIntent: undefined,
         priorSubjectId: undefined,
       });
-  const provenance = stored ?? (replay as CopilotAnswer).explanation;
+  const provenance = stored ?? (replay as Draft).explanation;
   const confidence = ctx.priorConfidence ?? replay?.confidence ?? "medium";
   const citations = ctx.priorCitations ?? replay?.citations ?? [];
 
@@ -2271,7 +2962,9 @@ export function routeIntent(
   db: SeedDB,
   ctx: { role: AppRole; stakeholderId?: string } & Partial<CopilotContext>,
 ): CopilotAnswer {
-  const context: CopilotContext = { ...ctx, role: ctx.role };
+  const guard = guardFor(db, ctx);
+  const context: GuardedContext = { ...ctx, role: ctx.role, guard };
+  const view = guard.view.db;
   const normalized = normalize(query);
   const { intent, score } = scoreIntent(query);
 
@@ -2279,14 +2972,51 @@ export function routeIntent(
   // falling through to the capability list.
   if (score === 0 && context.priorIntent) {
     if (PROVENANCE_FOLLOW_UPS.includes(normalized)) {
-      return buildExplain(db, context);
+      return finalize(buildExplain(view, context), guard);
     }
     if (FOLLOW_UPS.includes(normalized)) {
-      return build(context.priorIntent, context.priorQuery ?? query, db, context);
+      return finalize(build(context.priorIntent, context.priorQuery ?? query, view, context), guard);
     }
   }
 
-  return build(intent, query, db, context);
+  return finalize(build(intent, query, view, context), guard);
+}
+
+/** Everything a builder may read, for this person and this list, for this question. */
+function guardFor(raw: SeedDB, ctx: { role: AppRole; stakeholderId?: string } & Partial<CopilotContext>): Guard {
+  const onList = new Set<SourceId>(ctx.allowedSourceIds ?? seededAllowedSourceIds());
+  const access = assistantAccess(raw, ctx.role, ctx.stakeholderId, ctx.scope ?? {});
+  const view = assistantView(raw, ctx.knowledge ?? getAssistantKnowledge(), access, onList);
+  const used = new Set<SourceId>();
+  const brands = new Set<string>();
+  const listed = (id: SourceId): boolean => onList.has(id);
+  const canRead = (id: SourceId): boolean => listed(id) && roleMayRead(ctx.role, id);
+  return {
+    access,
+    raw,
+    view,
+    listed,
+    canRead,
+    used,
+    brands,
+    read: (id) => {
+      if (!canRead(id)) return false;
+      used.add(id);
+      return true;
+    },
+    touch: (...ids) => ids.forEach((id) => brands.add(id)),
+  };
+}
+
+/** FR-X2.02 — an answer that read nothing cites nothing, whatever the builder linked. */
+function finalize(draft: Draft, guard: Guard): CopilotAnswer {
+  const sources = SOURCE_IDS.filter((id) => guard.used.has(id));
+  return {
+    ...draft,
+    sources,
+    brandIds: [...guard.brands].sort(),
+    citations: sources.length === 0 ? [] : draft.citations,
+  };
 }
 
 /** Starter prompts shown in the panel — each one matches a real intent. */
@@ -2295,6 +3025,7 @@ export const COPILOT_STARTERS: readonly string[] = [
   "What is launching this month?",
   "Which campaigns are at risk and why?",
   "How do I launch a product campaign?",
+  "What claims can we use?",
 ];
 
 /**

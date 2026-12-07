@@ -1,29 +1,49 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { HELD_CURRENCY, heldToShown, shownCurrency, shownToHeld } from "@/lib/money";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { cn } from "@/lib/utils";
-import { Lightbulb, Plus, Rocket, Sparkles } from "lucide-react";
+import {
+  Archive,
+  CheckCircle2,
+  ChevronRight,
+  Gauge,
+  Layers,
+  Lightbulb,
+  PauseCircle,
+  PencilLine,
+  Plus,
+  Rocket,
+  SearchX,
+  Sparkles,
+  Trophy,
+} from "lucide-react";
 import { toast } from "sonner";
 import { getSeedDB } from "@/data/seed";
 import { TODAY } from "@/data/selectors";
-import type { Brief, Campaign, Idea } from "@/data/types";
-import { aiService } from "@/services/ai";
+import type { AuditRecord, Campaign, Idea, IdeaStatus, Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
+import { aiService } from "@/services/ai";
 import { useRole, type AppRole } from "@/lib/rbac";
 import {
-  IDEA_CRITERIA,
   SOURCE_CREDIBILITY,
   scoreIdea,
   scoreOrigin,
-  type ScorableIdea,
   type ScoreOrigin,
 } from "@/lib/ideaScoring";
 import { agencyScopeForRole } from "@/lib/agencyScope";
 import {
+  CAMPAIGN_OWNER_ROLE,
+  campaignCreateRefusal,
+  campaignCreatedNotice,
+  canCreateCampaigns,
+} from "@/lib/campaignCreate";
+import {
   PROMOTABLE_IDEA_STATUSES,
   PROMOTE_ROLES,
+  canPromoteIdea,
 } from "@/lib/ideaPromotion";
 import { useScope } from "@/lib/scope";
-import { fmtCurrency } from "@/lib/format";
+import { fmtCurrency, fmtPct, plural } from "@/lib/format";
 import { lifecycleStageFor } from "@/lib/lifecycle";
 import { originOf, proposedCount } from "@/data/selectors/originSelectors";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
@@ -34,6 +54,11 @@ import { LifecycleStepper } from "@/components/marcomm/LifecycleStepper";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { StrategyPanel } from "@/components/marcomm/StrategyPanel";
+import { KpiTile } from "@/components/marcomm/KpiTile";
+import { filterTone } from "@/components/platform/tones";
+import { RequiredMark } from "@/components/campaigns/RequiredMark";
+import { CriteriaTable } from "@/components/ideas/CriteriaTable";
+import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -64,6 +89,19 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
+import { brandLabel } from "@/data/enterprise/accessUsers";
+import { routablePeople } from "@/data/enterprise/access";
+import { BRIEF_COLLECTIONS, campaignStarterBrief, getCreativeSeed, type CreativeBrief } from "@/data/enterprise/creative";
+import {
+  defaultIdeaOwner, ideaCampaignNotice, ideaOwnerOptions, ideaPlanLinks, requestFromIdea,
+} from "@/data/enterprise/ideaPlan";
+import {
+  PLAN_APPROVER_ROLE, getPlanningSeed, lineFromRequest, unitOfFocusArea, type PlanRequest,
+} from "@/data/enterprise/planning";
+import { usePlanFlow } from "@/components/planning/usePlanFlow";
+import { usePlanLineCampaign } from "@/components/campaigns/usePlanLineCampaign";
+import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
 
 function ideaInScope(
   idea: Idea,
@@ -87,10 +125,34 @@ interface PromoteForm {
   name: string;
   objective: string;
   budget: string;
+  /** IDEA-002: the brand's Brand Manager by default. */
+  ownerId: string;
 }
 
 /** Proposed-vs-authored list filter (item 1). */
 type OriginFilter = "all" | "proposed" | "authored";
+
+/** The status cards over the list: every status, or one. View state only. */
+type StatusFilter = "all" | IdeaStatus;
+
+/** Pipeline order, which is the order the cards read in. */
+const IDEA_STATUSES: readonly IdeaStatus[] = [
+  "Draft",
+  "Scored",
+  "Approved",
+  "Promoted",
+  "Parked",
+  "Archived",
+];
+
+const IDEA_STATUS_ICONS: Record<IdeaStatus, ReactNode> = {
+  Draft: <PencilLine />,
+  Scored: <Gauge />,
+  Approved: <CheckCircle2 />,
+  Promoted: <Rocket />,
+  Parked: <PauseCircle />,
+  Archived: <Archive />,
+};
 
 /* ------------------------------------------------------------------ */
 /* Capture — the New idea intake                                       */
@@ -107,7 +169,8 @@ type OriginFilter = "all" | "proposed" | "authored";
  * Excluded, and why: Agency User (blueprint hard-scopes agencies to their
  * assigned campaigns, and this page only ever shows them ideas that already
  * produced one), Executive and Legal/Compliance Reviewer (oversight personas —
- * they read and rule on the pipeline rather than feed it).
+ * they read and rule on the pipeline rather than feed it), and the Platform Admin
+ * (IDEA-004, XC-020: it configures the platform and reads the pipeline).
  */
 const CAPTURE_ROLES: readonly AppRole[] = [
   "CMO",
@@ -117,7 +180,6 @@ const CAPTURE_ROLES: readonly AppRole[] = [
   "Brand Manager",
   "PR Manager",
   "Internal Comms Manager",
-  "Platform Admin",
 ];
 
 /**
@@ -157,50 +219,6 @@ const EMPTY_CAPTURE: CaptureForm = {
 /* Score breakdown                                                     */
 /* ------------------------------------------------------------------ */
 
-/** One criterion row: what it is worth, what this idea earned, and off what. */
-function CriteriaTable({ idea }: { idea: ScorableIdea }) {
-  const score = scoreIdea(idea);
-  return (
-    <div className="space-y-2">
-      {score.criteria.map((c) => (
-        <div key={c.key} className="space-y-1">
-          <div className="flex items-baseline justify-between gap-2">
-            {/* The rationale lives in the title attribute rather than on the
-                row: five criteria each with a sentence of justification would
-                bury the numbers the popover exists to show. */}
-            <span
-              className="text-xs font-medium"
-              title={IDEA_CRITERIA.find((d) => d.key === c.key)?.rationale}
-            >
-              {c.label}
-            </span>
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-              <span className="font-medium text-foreground">
-                {c.points.toFixed(1)}
-              </span>
-              {" / "}
-              {c.weight}
-            </span>
-          </div>
-          <div className="h-1 overflow-hidden rounded-full bg-muted">
-            <div
-              className="h-full rounded-full bg-primary"
-              style={{ width: `${Math.round(c.ratio * 100)}%` }}
-            />
-          </div>
-          <div className="text-[11px] leading-tight text-muted-foreground">
-            {c.detail}
-          </div>
-        </div>
-      ))}
-      <div className="flex items-baseline justify-between border-t pt-2 text-xs font-medium">
-        <span>Rubric composite</span>
-        <span className="tabular-nums">{score.total} / 100</span>
-      </div>
-    </div>
-  );
-}
-
 /**
  * The score cell — the number, where it came from, and the criteria behind it.
  *
@@ -221,7 +239,7 @@ function ScoreCell({ idea, origin }: { idea: Idea; origin: ScoreOrigin }) {
           aria-label={`Score ${idea.score} (${origin}) — show the criteria breakdown`}
         >
           <span className="tabular-nums">{idea.score}</span>
-          <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
             {origin === "seeded" ? "seeded" : "rubric"}
           </span>
         </button>
@@ -266,15 +284,16 @@ function inferCampaignType(idea: Idea): Campaign["campaignType"] {
 }
 
 export default function IdeationHub() {
-  const db = getSeedDB();
+  const db = useLiveDB();
   const navigate = useNavigate();
   const { role } = useRole();
   // Agency users are hard-scoped to their agency's assigned campaigns
   // (blueprint) — no market/competitor intelligence, and only ideas that
   // produced one of those campaigns.
   const agencyScope = agencyScopeForRole(db, role);
-  const { brandId, businessUnitId, regionId, setScope } = useScope();
+  const { brandId, businessUnitId, regionId, setScope, permitted, limited } = useScope();
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   /* Global search links here as `/ideas?id=<IDE-…>`. There is no idea detail
      sheet to open, so the row is highlighted and scrolled to — the result
      behaves like the link to a record it presents itself as, rather than
@@ -295,13 +314,25 @@ export default function IdeationHub() {
     name: "",
     objective: "",
     budget: "",
+    ownerId: "",
   });
+  /* WF-001 variant: a promoted idea enters the planning chain (request, CMO, finance, campaign). */
+  const flow = usePlanFlow();
+  const lineCampaign = usePlanLineCampaign();
+  const people = routablePeople();
 
-  const ideasCol = useCollection<Idea>("ideas", getSeedDB().ideas);
-  const briefsCol = useCollection<Brief>("briefs", getSeedDB().briefs);
-  const campaignsCol = useCollection<Campaign>("campaigns", getSeedDB().campaigns);
+  const ideasCol = useHeldCollection<Idea>("ideas", getSeedDB().ideas);
+  const briefsCol = useHeldCollection<CreativeBrief>(BRIEF_COLLECTIONS.briefs, getCreativeSeed().briefs);
+  const campaignsCol = useHeldCollection<Campaign>("campaigns", getSeedDB().campaigns);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  /* Not held: an audit line is written whatever the writer can read. */
+  const auditCol = useCollection<AuditRecord>("auditRecords", getSeedDB().auditRecords);
 
-  const canPromote = PROMOTE_ROLES.includes(role);
+  /* Promoting creates a campaign, so it also passes the create rule (CAMP-009). */
+  const canPromote = PROMOTE_ROLES.includes(role) && canCreateCampaigns(role, agencyScope);
+  /* IDEA-004: a Brand Manager promotes only the ideas of the brands they hold. */
+  const heldBrandIds = people.find((p) => p.id === flow.actorId)?.brandIds ?? [];
+  const promotesIdea = (idea: Idea): boolean => canPromote && canPromoteIdea(role, heldBrandIds, idea.brandId);
   const canCapture = CAPTURE_ROLES.includes(role);
 
   /**
@@ -354,8 +385,40 @@ export default function IdeationHub() {
     return originFilter === "proposed" ? isProposed : !isProposed;
   });
 
+  /* The status cards narrow the list the origin filter leaves, and count what
+     each status holds within it, so a card's number is the number of rows the
+     click shows. A status keeps its card at zero while it is the one picked. */
+  const shownIdeas =
+    statusFilter === "all" ? ideas : ideas.filter((i) => i.status === statusFilter);
+  const statusCards = [
+    { value: "all" as StatusFilter, label: "All", count: ideas.length, icon: <Layers /> },
+    ...IDEA_STATUSES.filter(
+      (status) => ideas.some((i) => i.status === status) || statusFilter === status,
+    ).map((status) => ({
+      value: status as StatusFilter,
+      label: status as string,
+      count: ideas.filter((i) => i.status === status).length,
+      tone: filterTone(status, "Idea"),
+      icon: IDEA_STATUS_ICONS[status],
+    })),
+  ];
+
+  /* Headline figures, taken from the ideas in scope before either list filter:
+     they describe the pipeline, not the current view of it. `scopedIdeas` is
+     sorted by score, so its first entry is the top idea. */
+  const topIdea = scopedIdeas[0];
+  const averageScore =
+    scopedIdeas.length > 0
+      ? Math.round(scopedIdeas.reduce((sum, i) => sum + i.score, 0) / scopedIdeas.length)
+      : 0;
+  // Counted by status, so the tile and the Promoted card below it are one number.
+  const promotedCount = scopedIdeas.filter((i) => i.status === "Promoted").length;
+  const promotableCount = scopedIdeas.filter((i) =>
+    PROMOTABLE_IDEA_STATUSES.includes(i.status),
+  ).length;
+
   const brandName = (id: string): string =>
-    db.brands.find((b) => b.id === id)?.name ?? id;
+    brandLabel(db.brands, id);
 
   /**
    * The live rubric result for whatever is currently typed into the capture
@@ -380,6 +443,8 @@ export default function IdeationHub() {
   };
 
   const confirmCapture = (): void => {
+    /* The button is the first guard, not the only one. */
+    if (!canCapture) return;
     // The dataset's fixed clock, matching the promote path below — a wall-clock
     // stamp would put the new idea outside the seed's date universe and make it
     // score differently from the preview the user just approved.
@@ -406,6 +471,23 @@ export default function IdeationHub() {
       "IDE-",
     );
 
+    /* IDEA-005: the capture is recorded with its actor, so the idea names who captured it. */
+    if (newId) {
+      auditCol.createIn(
+        {
+          actorStakeholderId: flow.actorId,
+          action: "idea.captured",
+          entityType: "Idea",
+          entityId: newId,
+          at: now,
+          detail: `Captured "${captureForm.title.trim()}"`,
+          createdAt: now,
+          updatedAt: now,
+        },
+        "ADT-",
+      );
+    }
+
     setCaptureOpen(false);
     toast.success(`Idea captured — rubric scored it ${scored.total}/100`, {
       description: `${newId} · ${captureForm.title.trim()}`,
@@ -421,14 +503,43 @@ export default function IdeationHub() {
     setPromoteForm({
       name: p.name,
       objective: p.objective,
-      budget: String(p.budgetEstimate),
+      budget: String(Math.round(heldToShown(p.budgetEstimate, HELD_CURRENCY))),
+      ownerId: defaultIdeaOwner(people, idea.brandId, flow.actorId),
     });
     setPromoteIdea(idea);
   };
 
+  /** IDEA-001 and IDEA-002: what a promoted idea carries, shown in the dialog and written on confirm. */
+  const promotePlan = (idea: Idea) => {
+    const links = ideaPlanLinks(idea, lineCampaign.focusAreas, lineCampaign.goals);
+    const draft = { id: "", focusAreaId: links.focusAreaId, goalId: links.goalId } as PlanRequest;
+    const seed = lineCampaign.seedOf(
+      { name: idea.title, brandId: idea.brandId, businessUnitId: idea.businessUnitId, regionIds: [idea.regionId], planned: 0 },
+      draft,
+    );
+    return { links, seed, ownerId: defaultIdeaOwner(people, idea.brandId, flow.actorId) };
+  };
+  const promoting = promoteIdea ? promotePlan(promoteIdea) : null;
+
   const confirmPromote = (): void => {
     if (!promoteIdea) return;
     const idea = promoteIdea;
+    // Belt and braces against a stale dialog: the button is only rendered for
+    // a promoting role, and the write refuses anyone else with the reason.
+    const refusal = !PROMOTE_ROLES.includes(role)
+      ? `Only these roles promote ideas: ${PROMOTE_ROLES.join(", ")}.`
+      : !canPromoteIdea(role, heldBrandIds, idea.brandId)
+      ? `You do not hold ${brandName(idea.brandId)}, so you cannot promote its ideas.`
+      : campaignCreateRefusal(
+          role,
+          agencyScope,
+          { id: idea.brandId, name: brandName(idea.brandId) },
+          limited ? permitted.brands.map((b) => b.id) : null,
+        );
+    if (refusal) {
+      toast.error("Campaign not created", { description: refusal });
+      return;
+    }
     // Anchor all derived dates to the dataset's fixed TODAY, not the wall clock,
     // so promoted campaigns land inside the seed's date universe.
     const now = `${TODAY}T00:00:00.000Z`;
@@ -437,47 +548,71 @@ export default function IdeationHub() {
     const end = new Date(start);
     end.setUTCDate(end.getUTCDate() + 90);
     const toIso = (d: Date): string => d.toISOString().slice(0, 10);
-    const budget = Number(promoteForm.budget);
-    const ownerStakeholderId =
-      db.stakeholders.find((s) => s.role === role)?.id ?? db.stakeholders[0]?.id ?? "";
+    /* XC-006: typed in the reporting currency, held in USD. */
+    const budget = Math.round(shownToHeld(Number(promoteForm.budget), HELD_CURRENCY));
+    const heldBudget = Number.isFinite(budget) && budget > 0 ? Math.round(budget) : 0;
+    const name = promoteForm.name.trim() || idea.title;
+    const plan = promotePlan(idea);
+    /* IDEA-002: the chosen owner, the brand's Brand Manager by default. */
+    const ownerStakeholderId = promoteForm.ownerId || plan.ownerId;
 
     const newId = campaignsCol.createIn(
       {
-        name: promoteForm.name.trim() || idea.title,
+        name,
         campaignType: inferCampaignType(idea),
         status: "Draft",
         classification: "Internal",
         ideaId: idea.id,
+        ...(plan.seed.strategyId ? { strategyId: plan.seed.strategyId } : {}),
         brandId: idea.brandId,
         businessUnitId: idea.businessUnitId,
         regionIds: [idea.regionId],
-        budgetAllocation: Number.isFinite(budget) && budget > 0 ? Math.round(budget) : 0,
+        budgetAllocation: heldBudget,
         ownerStakeholderId,
         startDate: toIso(start),
         endDate: toIso(end),
-        kpiIds: [],
+        /* IDEA-001: the KPI the idea's goal is measured on. */
+        kpiIds: plan.seed.kpiIds,
         workflowId: CAMPAIGN_LAUNCH_WORKFLOW_ID,
         createdAt: now,
         updatedAt: now,
       },
       "CMP-",
     );
+    /* IDEA-001: the campaign carries the idea's focus area and goal. */
+    lineCampaign.afterCreate({
+      campaignId: newId, campaignName: name, ownerId: ownerStakeholderId,
+      creatorId: flow.actorId, creatorName: flow.actorName, choice: null, goalId: plan.links.goalId,
+    });
+
+    /* WF-001 variant: the budget estimate enters the plan as a request. The CMO's own promotion
+       is the CMO's decision, so its line is in the plan "Awaiting finance" at once; anyone
+       else's waits on the CMO like any submitted request. */
+    const { request } = requestFromIdea(idea, {
+      name, budget: heldBudget, ownerId: ownerStakeholderId, promoterId: flow.actorId, promoterRole: role,
+      campaignId: newId, focusAreaId: plan.links.focusAreaId, goalId: plan.links.goalId,
+      requiredBy: toIso(start), weights: flow.weights.records[0]?.weights ?? getPlanningSeed().weights[0].weights, at: now,
+    });
+    const requestId = flow.requests.createIn(request, "REQ-");
+    const stored = { ...request, id: requestId } as PlanRequest;
+    if (stored.status === "Approved") {
+      flow.enterPlan(stored, lineFromRequest(stored, unitOfFocusArea(stored.focusAreaId, flow.focusAreas, db.strategies) ?? idea.businessUnitId));
+      flow.tellFinance(stored);
+    } else {
+      flow.submitted(stored);
+    }
 
     // The objective the user edited belongs on a Brief — Campaign has no such
     // field, and dropping it would make the dialog input a lie.
     const objective = promoteForm.objective.trim();
     if (objective) {
+      /* IDEA-003 / CRE-014: the brief goes to the one brief store, so Briefs & testing lists it. */
       briefsCol.createIn(
-        {
-          title: `${promoteForm.name.trim() || idea.title} — campaign brief`,
-          objective,
-          keyMessages: [],
-          campaignId: newId,
-          authorStakeholderId: ownerStakeholderId,
-          status: "Draft",
-          createdAt: now,
-          updatedAt: now,
-        },
+        campaignStarterBrief(
+          { id: newId, brandId: idea.brandId, businessUnitId: idea.businessUnitId, regionIds: [idea.regionId] },
+          { title: `${name} — campaign brief`, objective },
+          ownerStakeholderId,
+        ),
         "BRF-",
       );
     }
@@ -488,9 +623,26 @@ export default function IdeationHub() {
       updatedAt: now,
     });
 
+    /* WF-001 variant: the owner hears the campaign is theirs. */
+    const ownerNotice = ideaCampaignNotice({
+      campaignId: newId, campaignName: name, ideaTitle: idea.title,
+      creatorId: flow.actorId, creatorName: flow.actorName, ownerId: ownerStakeholderId, at: now,
+    });
+    if (ownerNotice) notifications.createIn(ownerNotice);
+    /* Anyone but the Campaign Manager opening a campaign tells the Campaign Manager, unless that is the owner just told. */
+    const notice = campaignCreatedNotice({
+      creatorRole: role,
+      creatorName: flow.actorName,
+      campaignId: newId,
+      campaignName: name,
+      ownerRoleStakeholderId: db.stakeholders.find((s) => s.role === CAMPAIGN_OWNER_ROLE)?.id,
+      at: now,
+    });
+    if (notice && notice.recipientStakeholderId !== ownerNotice?.recipientStakeholderId) notifications.createIn(notice);
+
     setPromoteIdea(null);
     toast.success("Idea promoted — campaign created as draft", {
-      description: `${newId} · ${promoteForm.name.trim() || idea.title}`,
+      description: `${newId} · ${name} · ${requestId} ${stored.status === "Approved" ? "in the annual plan, awaiting finance" : `waiting on the ${PLAN_APPROVER_ROLE}`}`,
       action: {
         label: "View campaign",
         onClick: () => navigate(`/campaigns/${newId}`),
@@ -567,7 +719,7 @@ export default function IdeationHub() {
         actions={
           <div className="flex items-center gap-2">
             {proposedInScope > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+              <span className="inline-flex items-center gap-1 rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
                 {proposedInScope} proposed awaiting review
               </span>
@@ -615,9 +767,64 @@ export default function IdeationHub() {
           )}
         </div>
 
-        <TabsContent value="ideas" className="mt-4">
+        <TabsContent value="ideas" className="mt-4 space-y-4">
+          {ideas.length > 0 && topIdea && (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <KpiTile
+                  label="Ideas in scope"
+                  value={scopedIdeas.length}
+                  icon={<Lightbulb />}
+                  sub={
+                    agencyScope
+                      ? `behind campaigns assigned to ${agencyScope.agencyName ?? "your agency"}`
+                      : `across ${scopeLabelOf({ brandId, businessUnitId, regionId }, db)}`
+                  }
+                />
+                <KpiTile
+                  label="Average score"
+                  value={averageScore}
+                  icon={<Gauge />}
+                  sub={`out of 100, the mean across ${plural(scopedIdeas.length, "idea")}`}
+                />
+                <KpiTile
+                  label="Top score"
+                  value={topIdea.score}
+                  icon={<Trophy />}
+                  sub={
+                    <span className="line-clamp-1" title={topIdea.title}>
+                      {topIdea.title}
+                    </span>
+                  }
+                />
+                <KpiTile
+                  label="Promoted to a campaign"
+                  value={promotedCount}
+                  icon={<Rocket />}
+                  count={`${promotableCount} ready to promote`}
+                  sub={`${fmtPct(promotedCount / scopedIdeas.length)} of the ideas in scope`}
+                />
+              </div>
+              <StatusFilterCards<StatusFilter>
+                label="Filter ideas by status"
+                options={statusCards}
+                value={statusFilter}
+                onChange={setStatusFilter}
+              />
+              <p className="text-xs tabular-nums text-muted-foreground">
+                Showing {shownIdeas.length} of {scopedIdeas.length} in scope, highest score first
+              </p>
+            </>
+          )}
           {ideas.length === 0 ? (
             renderIdeasEmptyState()
+          ) : shownIdeas.length === 0 ? (
+            <EmptyState
+              icon={SearchX}
+              title={`No ideas are ${statusFilter}`}
+              hint="The status picked above matches nothing with the origin filter that is set. The rest of the list is still there."
+              action={{ label: "Show all statuses", onClick: () => setStatusFilter("all") }}
+            />
           ) : (
             <Card>
               <CardContent className="p-0">
@@ -640,17 +847,20 @@ export default function IdeationHub() {
                       <TableHead className="w-56 text-right">
                         <span className="sr-only">Actions</span>
                       </TableHead>
+                      <TableHead className="w-10">
+                        <span className="sr-only">Open</span>
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {ideas.map((idea) => {
+                    {shownIdeas.map((idea) => {
                       const promoted = idea.promotedToCampaignId
                         ? campaignsCol.records.find(
                             (c) => c.id === idea.promotedToCampaignId,
                           )
                         : undefined;
                       const promotable =
-                        canPromote && PROMOTABLE_IDEA_STATUSES.includes(idea.status);
+                        promotesIdea(idea) && PROMOTABLE_IDEA_STATUSES.includes(idea.status);
                       const origin = originOf(db, "Idea", idea.id);
                       return (
                         <TableRow
@@ -669,11 +879,14 @@ export default function IdeationHub() {
                             <div className="flex flex-wrap items-center gap-2">
                               <Link
                                 to={`/ideas/${idea.id}`}
-                                className="font-medium text-primary hover:underline"
+                                className="font-medium text-info hover:underline"
                               >
                                 {idea.title}
                               </Link>
                               <OriginChip info={origin} />
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {idea.id}
+                              </span>
                             </div>
                             <div
                               className="mt-0.5 line-clamp-1 text-xs text-muted-foreground"
@@ -700,7 +913,7 @@ export default function IdeationHub() {
                             {promoted ? (
                               <Link
                                 to={`/campaigns/${promoted.id}`}
-                                className="text-sm text-primary hover:underline"
+                                className="text-sm text-info hover:underline"
                               >
                                 {promoted.name}
                               </Link>
@@ -742,6 +955,19 @@ export default function IdeationHub() {
                               )}
                             </div>
                           </TableCell>
+                          <TableCell className="px-2 text-right">
+                            {/* The idea title is the way in for the keyboard
+                                and for a screen reader. This repeats it for the
+                                pointer only. */}
+                            <Link
+                              to={`/ideas/${idea.id}`}
+                              tabIndex={-1}
+                              aria-hidden="true"
+                              className="inline-flex rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              <ChevronRight className="h-4 w-4" />
+                            </Link>
+                          </TableCell>
                         </TableRow>
                       );
                     })}
@@ -781,11 +1007,15 @@ export default function IdeationHub() {
           <div className="grid gap-6 md:grid-cols-[1fr_18rem]">
             <div className="space-y-3 text-sm">
               <div className="space-y-1.5">
-                <Label htmlFor="idea-title">Title</Label>
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="idea-title">Title</Label>
+                  <RequiredMark />
+                </div>
                 <Input
                   id="idea-title"
                   value={captureForm.title}
                   placeholder="What is the idea, in one line?"
+                  aria-required="true"
                   onChange={(e) =>
                     setCaptureForm((f) => ({ ...f, title: e.target.value }))
                   }
@@ -823,14 +1053,17 @@ export default function IdeationHub() {
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="idea-brand">Brand</Label>
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="idea-brand">Brand</Label>
+                    <RequiredMark />
+                  </div>
                   <Select
                     value={captureForm.brandId}
                     onValueChange={(v) =>
                       setCaptureForm((f) => ({ ...f, brandId: v }))
                     }
                   >
-                    <SelectTrigger id="idea-brand">
+                    <SelectTrigger id="idea-brand" aria-required="true">
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
@@ -843,14 +1076,17 @@ export default function IdeationHub() {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="idea-bu">Business unit</Label>
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="idea-bu">Business unit</Label>
+                    <RequiredMark />
+                  </div>
                   <Select
                     value={captureForm.businessUnitId}
                     onValueChange={(v) =>
                       setCaptureForm((f) => ({ ...f, businessUnitId: v }))
                     }
                   >
-                    <SelectTrigger id="idea-bu">
+                    <SelectTrigger id="idea-bu" aria-required="true">
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
@@ -863,14 +1099,17 @@ export default function IdeationHub() {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="idea-region">Region</Label>
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="idea-region">Region</Label>
+                    <RequiredMark />
+                  </div>
                   <Select
                     value={captureForm.regionId}
                     onValueChange={(v) =>
                       setCaptureForm((f) => ({ ...f, regionId: v }))
                     }
                   >
-                    <SelectTrigger id="idea-region">
+                    <SelectTrigger id="idea-region" aria-required="true">
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1027,7 +1266,7 @@ export default function IdeationHub() {
                   ))}
                 </ul>
               </div>
-              <p className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
+              <p className="rounded-md border border-info/20 bg-info/5 px-3 py-2 text-xs text-muted-foreground">
                 Preview only — use Promote to campaign to create the draft.
               </p>
             </div>
@@ -1070,10 +1309,14 @@ export default function IdeationHub() {
           {promoteIdea && (
             <div className="space-y-3 text-sm">
               <div className="space-y-1.5">
-                <Label htmlFor="promote-name">Campaign name</Label>
+                <div className="flex items-center gap-1">
+                  <Label htmlFor="promote-name">Campaign name</Label>
+                  <RequiredMark />
+                </div>
                 <Input
                   id="promote-name"
                   value={promoteForm.name}
+                  aria-required="true"
                   onChange={(e) =>
                     setPromoteForm((f) => ({ ...f, name: e.target.value }))
                   }
@@ -1092,7 +1335,7 @@ export default function IdeationHub() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label htmlFor="promote-budget">Budget estimate</Label>
+                  <Label htmlFor="promote-budget">Budget estimate ({shownCurrency(HELD_CURRENCY)})</Label>
                   <Input
                     id="promote-budget"
                     type="number"
@@ -1119,7 +1362,33 @@ export default function IdeationHub() {
                   </div>
                 </div>
               </div>
-              <p className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
+              <div className="space-y-1.5">
+                <Label htmlFor="promote-owner">Owner</Label>
+                <Select value={promoteForm.ownerId} onValueChange={(ownerId) => setPromoteForm((f) => ({ ...f, ownerId }))}>
+                  <SelectTrigger id="promote-owner" aria-label="Owner"><SelectValue placeholder="Choose the owner" /></SelectTrigger>
+                  <SelectContent>
+                    {ideaOwnerOptions(people, promoteIdea.brandId).map((p) => (
+                      <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                    ))}
+                    {!ideaOwnerOptions(people, promoteIdea.brandId).some((p) => p.id === promoteForm.ownerId) && promoteForm.ownerId && (
+                      <SelectItem value={promoteForm.ownerId}>{people.find((p) => p.id === promoteForm.ownerId)?.name ?? promoteForm.ownerId}</SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+              {promoting && (
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" data-testid="promote-plan">
+                  <dt className="text-muted-foreground">Focus area</dt>
+                  <dd>{promoting.links.focusAreaId ? lineCampaign.focusName(promoting.links.focusAreaId) : "None planned for this brand and market"}</dd>
+                  <dt className="text-muted-foreground">Goal</dt>
+                  <dd>{promoting.links.goalId ? lineCampaign.goalTitle(promoting.links.goalId) : "None"}</dd>
+                  <dt className="text-muted-foreground">KPI</dt>
+                  <dd>{promoting.seed.kpiIds.map((id) => db.kpis.find((k) => k.id === id)?.name ?? id).join(", ") || "None"}</dd>
+                  <dt className="text-muted-foreground">Plan line</dt>
+                  <dd>{role === PLAN_APPROVER_ROLE ? "New, awaiting finance" : `New request, waiting on the ${PLAN_APPROVER_ROLE}, then finance`}</dd>
+                </dl>
+              )}
+              <p className="rounded-md border border-info/20 bg-info/5 px-3 py-2 text-xs text-muted-foreground">
                 The idea stays linked — the campaign records its origin.
               </p>
             </div>

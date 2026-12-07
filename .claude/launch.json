@@ -10,6 +10,18 @@
       ],
       "port": 8091,
       "autoPort": true
+    },
+    {
+      "name": "marcomm-embedded",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "VITE_IS_MENU_VISIBLE=false",
+        "PORT=8093",
+        "npm",
+        "run",
+        "dev"
+      ],
+      "port": 8093
     }
   ]
 }

@@ -1,19 +1,23 @@
 import { useMemo, useState } from "react";
-import { ArrowRight, Bot, GitBranch, History, Pencil, Save, Workflow as WorkflowIcon, X } from "lucide-react";
+import {
+  ArrowRight, Bot, ChevronRight, GitBranch, History, Pencil, Route, Save, Workflow as WorkflowIcon, X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { getSeedDB } from "@/data/seed";
 import type { AppRole, Workflow, WorkflowStage } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { CountChip } from "@/components/platform/CountChip";
+import { WorkflowPreview, type WorkflowStep } from "@/components/platform/WorkflowPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 import {
   Select,
   SelectContent,
@@ -21,6 +25,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
+import {
+  WORKFLOW_APPROVERS_LABEL, WORKFLOW_CHANGE_COLLECTION, awaitingLabel, lineageIdOf, proposeWorkflowChange,
+  stageSlaProblem, versionLabel, waitingChangeOf, type WorkflowChange,
+} from "@/data/enterprise/workflowChange";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import { useRole } from "@/lib/rbac";
+import { useCollection } from "@/store/DataStore";
 
 /** The one role vocabulary — all 11 AppRoles, selectable as stage assignees. */
 const APP_ROLES: AppRole[] = [
@@ -70,21 +83,17 @@ function fmtHours(hours: number): string {
   return Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
 }
 
-/** Highest numeric suffix for a given id prefix, e.g. maxIdNumber(rows, 'WFS-') → 10. */
-function maxIdNumber(rows: ReadonlyArray<{ id: string }>, prefix: string): number {
-  let max = 0;
-  for (const r of rows) {
-    if (r.id.startsWith(prefix)) {
-      const n = parseInt(r.id.slice(prefix.length), 10);
-      if (!Number.isNaN(n)) max = Math.max(max, n);
-    }
-  }
-  return max;
-}
+const NO_CHANGES: WorkflowChange[] = [];
 
 function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
-  const workflows = useCollection<Workflow>("workflows", getSeedDB().workflows);
-  const stages = useCollection<WorkflowStage>("workflowStages", getSeedDB().workflowStages);
+  const workflows = useHeldCollection<Workflow>("workflows", getSeedDB().workflows);
+  const stages = useHeldCollection<WorkflowStage>("workflowStages", getSeedDB().workflowStages);
+  /* ADMIN-003: Publish stores a proposal here. The workflow moves when the CMO or a VP
+     approves it on the approvals page. */
+  const changes = useCollection<WorkflowChange>(WORKFLOW_CHANGE_COLLECTION, NO_CHANGES);
+  const { role } = useRole();
+  const db = useLiveDB();
+  const raisedBy = db.stakeholders.find((s) => s.role === role)?.id ?? "";
 
   // Published workflows are immutable — a lineage is every version sharing a name.
   const lineages = useMemo(() => {
@@ -105,17 +114,32 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
   );
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, StageDraft>>({});
+  /* Which version the route preview draws. View state only: null follows the
+     current version, so a fresh publish is what the preview shows next. */
+  const [previewId, setPreviewId] = useState<string | null>(null);
 
   const versions = selectedName ? lineages.get(selectedName) ?? [] : [];
   const current = versions[0]; // latest published version of the lineage
+  const previewed = versions.find((v) => v.id === previewId) ?? current;
+  /* One id across versions: "WF-001 v2", whatever row the store keeps v2 under. */
+  const lineageId = lineageIdOf(versions);
+  const pending = waitingChangeOf(changes.records, lineageId);
 
-  const currentStages = useMemo(() => {
-    if (!current) return [];
-    return current.stageIds
-      .map((id) => stages.records.find((s) => s.id === id))
-      .filter((s): s is WorkflowStage => s !== undefined)
-      .sort((a, b) => a.order - b.order);
-  }, [current, stages.records]);
+  const stagesOf = useMemo(() => {
+    const byId = new Map(stages.records.map((s) => [s.id, s]));
+    return (wf: Workflow | undefined): WorkflowStage[] =>
+      (wf?.stageIds ?? [])
+        .map((id) => byId.get(id))
+        .filter((s): s is WorkflowStage => s !== undefined)
+        .sort((a, b) => a.order - b.order);
+  }, [stages.records]);
+
+  const currentStages = useMemo(() => stagesOf(current), [current, stagesOf]);
+  const previewStages = useMemo(() => stagesOf(previewed), [previewed, stagesOf]);
+
+  /* A version's SLA is summed from its own stages for the same reason the
+     header's is: the stored figure on older rows understates the chain. */
+  const publishedSla = (wf: Workflow): number => slaTotalOf(stagesOf(wf).map((s) => s.slaHours));
 
   /* Derived, so editing a stage SLA moves the headline immediately instead of
      leaving a number on screen that no stage could deliver. */
@@ -144,10 +168,31 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
     [editing, currentStages, drafts],
   );
 
+  /* The same check the proposal runs, so the line on screen and the refusal agree. */
+  const slaProblem = editing ? stageSlaProblem(currentStages, drafts) : null;
+
+  /* The preview follows an open edit of the current version, so the route on
+     screen is the one Publish would write. A definition has no position of its
+     own, so every step is drawn as not yet reached. */
+  const followsDraft = editing && previewed !== undefined && previewed.id === current?.id;
+  const routeSteps: WorkflowStep[] = previewStages.map((stage) => {
+    const draft = followsDraft ? drafts[stage.id] : undefined;
+    return {
+      id: stage.id,
+      label: stage.name,
+      state: "upcoming",
+      owner: draft?.assigneeRole ?? stage.assigneeRole,
+      meta: `SLA ${fmtHours(draft?.slaHours ?? stage.slaHours)}h`,
+      note: stage.mode === "parallel-group" ? "Parallel group" : undefined,
+    };
+  });
+  const routeSla = followsDraft ? slaTotal : previewed ? publishedSla(previewed) : 0;
+
   const selectLineage = (name: string): void => {
     setSelectedName(name);
     setEditing(false);
     setDrafts({});
+    setPreviewId(null);
   };
 
   const startEdit = (): void => {
@@ -172,64 +217,24 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
     setDrafts((d) => ({ ...d, [stageId]: { ...d[stageId], ...patch } }));
 
   /**
-   * Publishing never mutates the prior record — it snapshots the drafts as new
-   * WorkflowStage rows and a new Workflow row with version + 1. In-flight
-   * Approvals stay pinned to the stage ids of the version they started on
-   * (BLUEPRINT Part 9: versioned definitions, append-only history).
+   * Publishing never mutates the prior record, and never happens on one person's say
+   * (ADMIN-003): it stores the edit as a proposal. When the CMO or a VP approves it on
+   * the approvals page, `buildWorkflowVersion` writes new WorkflowStage rows and a new
+   * Workflow row with version + 1. In-flight Approvals stay pinned to the stage ids of
+   * the version they started on (BLUEPRINT Part 9: versioned definitions, append-only
+   * history).
    */
   const publishNewVersion = (): void => {
-    if (!current) return;
-    const now = new Date().toISOString();
-    const nextVersion = versions[0].version + 1;
-
-    // Explicit sequential ids: the store's nextId reads a stale snapshot when
-    // several creates land in one handler, so we allocate the block up front.
-    let stageSeq = maxIdNumber(stages.records, "WFS-");
-    const newStageIds: string[] = [];
-    const publishedSlaHours: number[] = [];
-    for (const s of currentStages) {
-      stageSeq += 1;
-      const newId = `WFS-${String(stageSeq).padStart(3, "0")}`;
-      newStageIds.push(newId);
-      const draft = drafts[s.id];
-      publishedSlaHours.push(draft?.slaHours ?? s.slaHours);
-      stages.createIn({
-        id: newId,
-        workflowId: "", // patched below once the workflow id is known
-        order: s.order,
-        name: s.name,
-        mode: s.mode,
-        assigneeRole: draft?.assigneeRole ?? s.assigneeRole,
-        slaHours: draft?.slaHours ?? s.slaHours,
-        // `?? s.automation` would be wrong here: the draft carries null when the
-        // editor deliberately removed the gate, so the stage's own value may
-        // only stand in when there is no draft for it at all.
-        automation: draft ? draft.automation : s.automation ?? null,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-
-    const newWorkflowId = `WF-${String(maxIdNumber(workflows.records, "WF-") + 1).padStart(3, "0")}`;
-    workflows.createIn({
-      id: newWorkflowId,
-      name: current.name,
-      appliesTo: current.appliesTo,
-      version: nextVersion,
-      stageIds: newStageIds,
-      /* Derived from the stages just published, not copied from the previous
-         version: copying meant an editor could raise every stage SLA and watch
-         the workflow's headline SLA never move. */
-      slaHours: slaTotalOf(publishedSlaHours),
-      createdAt: now,
-      updatedAt: now,
+    const outcome = proposeWorkflowChange({
+      versions, stages: currentStages, drafts, changes: changes.records, raisedBy, at: DEMO_NOW_ISO,
     });
-    for (const id of newStageIds) stages.updateIn(id, { workflowId: newWorkflowId });
-
+    if (outcome.ok === false) return void toast.error(outcome.error);
+    changes.createIn(outcome.change, "WFC-");
     setEditing(false);
     setDrafts({});
-    toast.success(`Published v${nextVersion} — previous versions remain pinned to in-flight items`, {
-      description: `${current.name} · ${newStageIds.length} stages · ${newWorkflowId}`,
+    setPreviewId(null);
+    toast.info(`v${outcome.change.toVersion} sent for approval. Nothing changes until the ${WORKFLOW_APPROVERS_LABEL} approves it.`, {
+      description: outcome.change.summary,
     });
   };
 
@@ -240,13 +245,24 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
           <X className="mr-1 h-3.5 w-3.5" />
           Cancel
         </Button>
-        <Button size="sm" onClick={publishNewVersion} disabled={!dirty}>
+        <Button
+          size="sm"
+          onClick={publishNewVersion}
+          disabled={!dirty || slaProblem !== null}
+          aria-describedby={slaProblem ? "workflow-sla-problem" : undefined}
+        >
           <Save className="mr-1 h-3.5 w-3.5" />
           Publish v{current.version + 1}
         </Button>
       </>
     ) : (
-      <Button size="sm" variant="outline" onClick={startEdit}>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={startEdit}
+        disabled={pending !== undefined}
+        aria-describedby={pending ? "workflow-pending" : undefined}
+      >
         <Pencil className="mr-1 h-3.5 w-3.5" />
         Edit
       </Button>
@@ -273,12 +289,19 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
         />
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+      <div className="grid gap-3 lg:grid-cols-[280px_minmax(0,1fr)]">
         {/* ------------------------------------------------ Workflow list */}
         <Card className="h-fit">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Workflows</CardTitle>
-          </CardHeader>
+          <CardHeading
+            title="Workflows"
+            description="One entry per lifecycle, at its latest version."
+            right={
+              <>
+                <CountChip className="shrink-0">{plural(lineageNames.length, "definition")}</CountChip>
+              </>
+            }
+            className="pb-2"
+          />
           <CardContent className="space-y-1 p-2 pt-0">
             {lineageNames.map((name) => {
               const latest = lineages.get(name)?.[0];
@@ -289,8 +312,9 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
                   key={name}
                   type="button"
                   onClick={() => selectLineage(name)}
+                  aria-pressed={active}
                   className={cn(
-                    "w-full rounded-md border px-3 py-2 text-left transition-colors",
+                    "w-full rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "border-primary/40 bg-primary/5"
                       : "border-transparent hover:bg-muted/60",
@@ -328,28 +352,47 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
           ) : (
             <>
               <Card>
-                <CardHeader className="pb-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <CardTitle className="text-sm font-medium">{current.name}</CardTitle>
-                    <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
-                      applies to {current.appliesTo}
-                    </Badge>
-                    <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
-                      v{current.version} · current
-                    </Badge>
-                    {editing && (
-                      <Badge className="h-5 px-1.5 text-[10px] font-normal">
-                        editing → will publish v{current.version + 1}
+                <CardHeading
+                  title={<>{current.name}</>}
+                  beside={
+                    <>
+                      <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
+                        applies to {current.appliesTo}
                       </Badge>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Stage structure is locked for published definitions — SLA, assignee role and
-                    automation are editable. Overall SLA {fmtHours(slaTotal)}h — the sum of
-                    the {currentStages.length} stage SLAs below.
-                  </p>
-                </CardHeader>
+                      <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
+                        v{current.version} · current
+                      </Badge>
+                      {editing && (
+                        <Badge className="h-5 px-1.5 text-[10px] font-normal">
+                          editing → will publish v{current.version + 1}
+                        </Badge>
+                      )}
+                      {pending && (
+                        <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
+                          v{pending.toVersion} · {awaitingLabel()}
+                        </Badge>
+                      )}
+                    </>
+                  }
+                  description={
+                    <>
+                      Stage structure is locked for published definitions — SLA, assignee role and
+                      automation are editable. Overall SLA {fmtHours(slaTotal)}h — the sum of
+                      the {currentStages.length} stage SLAs below.
+                    </>
+                  }
+                />
                 <CardContent>
+                  {pending && (
+                    <p id="workflow-pending" className="mb-3 rounded-md border p-2 text-xs text-muted-foreground" data-testid="workflow-pending">
+                      {awaitingLabel()}: {pending.summary}. v{current.version} stays current until then.
+                    </p>
+                  )}
+                  {slaProblem && (
+                    <p id="workflow-sla-problem" role="alert" className="mb-3 text-xs text-destructive" data-testid="workflow-sla-problem">
+                      {slaProblem}
+                    </p>
+                  )}
                   <div className="flex items-stretch gap-2 overflow-x-auto pb-2">
                     {currentStages.map((stage, i) => {
                       const draft = drafts[stage.id];
@@ -429,12 +472,16 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
                                     min={1}
                                     className="h-7 text-xs"
                                     value={draft.slaHours}
+                                    aria-invalid={
+                                      draft.slaHours !== stage.slaHours && !(draft.slaHours >= 1)
+                                        ? true
+                                        : undefined
+                                    }
+                                    /* What is typed is kept, so a zero is refused on
+                                       screen instead of quietly becoming an hour. */
                                     onChange={(e) =>
                                       patchDraft(stage.id, {
-                                        slaHours: Math.max(
-                                          1,
-                                          parseInt(e.target.value, 10) || 1,
-                                        ),
+                                        slaHours: parseInt(e.target.value, 10) || 0,
                                       })
                                     }
                                   />
@@ -496,42 +543,125 @@ function WorkflowDesignerCore({ embedded = false }: { embedded?: boolean }) {
                 </CardContent>
               </Card>
 
+              {/* ------------------------------------------ Route preview */}
+              {previewed && (
+                <Card data-testid="workflow-route">
+                  <CardHeading
+                    title="Route preview"
+                    icon={<Route />}
+                    beside={
+                      <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
+                        v{previewed.version}
+                      </Badge>
+                    }
+                    description={
+                      followsDraft
+                        ? `The route v${previewed.version + 1} would publish: each stage in order, with its assignee role and SLA as edited above.`
+                        : "Each stage in order, with its assignee role and SLA. Read-only: pick a version in the history below to see the route it defined."
+                    }
+                    right={
+                      <CountChip className="shrink-0">
+                        {plural(previewStages.length, "stage")} · {fmtHours(routeSla)}h SLA
+                      </CountChip>
+                    }
+                  />
+                  <CardContent className="pt-0">
+                    {routeSteps.length === 0 ? (
+                      <p className="py-4 text-center text-xs text-muted-foreground">
+                        No stages are on record for this version.
+                      </p>
+                    ) : (
+                      <WorkflowPreview
+                        steps={routeSteps}
+                        label={`Route of ${previewed.name}, version ${previewed.version}`}
+                      />
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+
               {/* ------------------------------------------ Version history */}
               <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
-                    <History className="h-3.5 w-3.5 text-muted-foreground" />
-                    Version history
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="pt-0">
-                  <div className="space-y-0">
-                    {versions.map((v, i) => (
-                      <div key={v.id}>
-                        {i > 0 && <Separator />}
-                        <div className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                          <Badge
-                            variant={i === 0 ? "default" : "secondary"}
-                            className="h-5 px-1.5 text-[10px] font-normal"
-                          >
-                            v{v.version}
-                          </Badge>
-                          <span className="text-xs text-muted-foreground">{v.id}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {v.stageIds.length} stages
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            published {fmtDate(v.createdAt)}
-                          </span>
-                          <span className="ml-auto text-[11px] text-muted-foreground">
-                            {i === 0
-                              ? "Current — new submissions use this version"
-                              : "Pinned to in-flight items that started on it"}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                <CardHeading
+                  title="Version history"
+                  icon={<History />}
+                  description="Every published version of this workflow, newest first. Preview one to draw its route above."
+                  right={<CountChip className="shrink-0">{plural(versions.length, "version")}</CountChip>}
+                  className="pb-2"
+                />
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="h-9 text-xs">Version</TableHead>
+                        <TableHead className="h-9 text-xs">Workflow</TableHead>
+                        <TableHead className="h-9 text-right text-xs">Stages</TableHead>
+                        <TableHead className="h-9 whitespace-nowrap text-right text-xs">Overall SLA</TableHead>
+                        <TableHead className="h-9 text-xs">Published</TableHead>
+                        <TableHead className="h-9 text-xs">Status</TableHead>
+                        <TableHead className="h-9 text-xs">Use</TableHead>
+                        <TableHead className="h-9 w-28">
+                          <span className="sr-only">Route</span>
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {versions.map((v, i) => {
+                        const shown = v.id === previewed?.id;
+                        return (
+                          <TableRow key={v.id} data-state={shown ? "selected" : undefined}>
+                            <TableCell className="py-2">
+                              <Badge
+                                variant={i === 0 ? "default" : "secondary"}
+                                className="h-5 px-1.5 text-[10px] font-normal"
+                              >
+                                v{v.version}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="py-2 font-mono text-xs text-muted-foreground">{versionLabel(lineageId, v.version)}</TableCell>
+                            {/* The unit and the verb stay in the cell for a screen
+                                reader, which meets it without the column header. */}
+                            <TableCell className="py-2 text-right tabular-nums">
+                              {v.stageIds.length}
+                              <span className="sr-only"> stages</span>
+                            </TableCell>
+                            <TableCell className="py-2 text-right tabular-nums">{fmtHours(publishedSla(v))}h</TableCell>
+                            <TableCell className="whitespace-nowrap py-2 text-xs">
+                              <span className="sr-only">published </span>
+                              {fmtDate(v.createdAt)}
+                            </TableCell>
+                            <TableCell className="py-2">
+                              {/* The shared tone map has no word for a version, so it
+                                  borrows the live and archived tones and keeps its own label. */}
+                              <StatusBadge status={i === 0 ? "Live" : "Archived"}>
+                                {i === 0 ? "Current" : "Pinned"}
+                              </StatusBadge>
+                            </TableCell>
+                            {/* Narrow enough to wrap: at 14rem this column pushed the Preview
+                                button off the right edge of the card at 1440px. */}
+                            <TableCell className="min-w-[9rem] py-2 text-[11px] text-muted-foreground">
+                              {i === 0
+                                ? "Current — the latest published version"
+                                : "Pinned to in-flight items that started on it"}
+                            </TableCell>
+                            <TableCell className="py-2 text-right">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs"
+                                aria-pressed={shown}
+                                aria-label={`Preview the route of v${v.version}`}
+                                onClick={() => setPreviewId(v.id)}
+                              >
+                                {shown ? "Shown" : "Preview"}
+                                <ChevronRight className="ml-0.5 h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
                 </CardContent>
               </Card>
             </>

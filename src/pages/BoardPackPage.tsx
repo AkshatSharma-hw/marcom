@@ -15,15 +15,18 @@
 import { useMemo } from "react";
 import {
   AlertTriangle,
+  BarChart3,
   CheckSquare,
   FileText,
+  Layers,
   Lock,
   Printer,
   ShieldAlert,
+  Wallet,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -32,21 +35,28 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { AttainmentChart, BudgetChart } from "@/components/boardpack/PackCharts";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { KpiTile } from "@/components/marcomm/KpiTile";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { CountChip } from "@/components/platform/CountChip";
+import type { SectionTone } from "@/components/platform/SectionHeading";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 
 import { useLiveDB } from "@/data/useLiveDB";
+import { useOpenApprovals } from "@/components/approvals/useOpenApprovals";
+import { kpiResults, kpiStatusCounts, kpiStatusRows } from "@/data/selectors/kpiStatus";
 import {
+  applyScope,
   atRiskCampaigns,
-  budgetUtilization,
   campaignKpiIds,
   campaignsInScope,
   kpiAttainment,
   kpiSummary,
+  totalReachText,
   pipelineByStatus,
-  totalPlannedVsCommitted,
   TODAY,
   type Rag,
   type Scope,
@@ -59,11 +69,19 @@ import type {
   SeedDB,
 } from "@/data/types";
 import { aiService } from "@/services/ai";
-import { fmtCompact, fmtCurrency, fmtDate } from "@/lib/format";
+import { fmtCompact, fmtCurrency, fmtDate, fmtUnitMoney, plural } from "@/lib/format";
+import { isMoneyUnit } from "@/lib/money";
+import { Masked } from "@/components/marcomm/Masked";
 import { useRole, type AppRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { useBudgetBook } from "@/components/finance/useBudgetBook";
+import {
+  campaignAllocation, campaignBurn, reasonsWithBookBurn, scopeTotal, unitPlan, type BookScope,
+} from "@/data/enterprise/budgetBook";
+import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
+import { canSeeBudgetLine } from "@/lib/budgetAccess";
 
 /* ------------------------------------------------------------------ */
 /* Access control                                                      */
@@ -99,7 +117,7 @@ function formatPct(value: number, digits = 0): string {
 /** Actual/target rendered in the KPI's own unit. */
 function formatKpiValue(value: number, unit: string): string {
   if (unit === "%") return formatPct(value, 1);
-  if (unit === "USD") return fmtCurrency(value);
+  if (isMoneyUnit(unit)) return fmtUnitMoney(value, unit);
   return fmtCompact(value);
 }
 
@@ -135,13 +153,6 @@ function RagChip({ rag }: { rag: Rag }) {
 /* ------------------------------------------------------------------ */
 /* Shared bits                                                         */
 /* ------------------------------------------------------------------ */
-
-/** Approval statuses still awaiting a decision — mirrors myApprovals. */
-const PENDING_APPROVAL_STATUSES: readonly ApprovalStatus[] = [
-  "Requested",
-  "In Review",
-  "Escalated",
-];
 
 /** Severity sort for crisis incidents — most severe first. */
 const SEVERITY_ORDER: Record<CrisisIncident["severity"], number> = {
@@ -183,24 +194,50 @@ function approvalSubjectTitle(db: SeedDB, entity: EntityName, id: string): strin
 function SectionCard({
   number,
   title,
+  icon,
+  summary,
+  tone,
   children,
 }: {
   number: number;
   title: string;
+  icon: React.ReactNode;
+  /** The section's own total, so it can be read without the tables under it. */
+  summary: React.ReactNode;
+  tone?: SectionTone;
   children: React.ReactNode;
 }) {
   return (
     <section className="board-pack-section">
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            <span className="mr-2 text-muted-foreground tabular-nums">{number}.</span>
-            {title}
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title={
+            <>
+              <span className="mr-2 text-muted-foreground tabular-nums">{number}.</span>
+              {title}
+            </>
+          }
+          icon={icon}
+          tone={tone}
+          right={<span className="text-xs text-muted-foreground tabular-nums">{summary}</span>}
+          className="pb-2"
+        />
         <CardContent>{children}</CardContent>
       </Card>
     </section>
+  );
+}
+
+/** A table's own heading inside a section: its name, and how many rows it holds. */
+function TableHeading({ icon, title, count }: { icon?: React.ReactNode; title: string; count?: string }) {
+  return (
+    <div className="mb-2 flex items-center justify-between gap-3">
+      <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        {icon}
+        {title}
+      </div>
+      {count && <CountChip>{count}</CountChip>}
+    </div>
   );
 }
 
@@ -254,7 +291,25 @@ function BoardPackContent() {
   /* ---- Derived figures (all selector-driven) ---- */
 
   const scopedCampaigns = useMemo(() => campaignsInScope(db, scope), [db, scope]);
-  const summary = useMemo(() => kpiSummary(db, scope), [db, scope]);
+
+  /* XC-007: budget figures read the one budget book (the finance lines after applied
+     moves, committed = purchase orders + media bookings), for the same scope the Command
+     center and /budget read, so the three agree. */
+  const budgetBookEnv = useBudgetBook();
+  const bookScope = useMemo<BookScope>(() => ({ ...scope, ...budgetBookEnv.limits }), [scope, budgetBookEnv.limits]);
+  const scopedUnits = useMemo(
+    () => db.businessUnits.filter((bu) => !scope.businessUnitId || bu.id === scope.businessUnitId),
+    [db.businessUnits, scope.businessUnitId],
+  );
+  const bookTotal = useMemo(
+    () => scopeTotal(budgetBookEnv.book, bookScope, scopedUnits.map((bu) => bu.id)),
+    [budgetBookEnv.book, bookScope, scopedUnits],
+  );
+  const summary = useMemo(
+    () => ({ ...kpiSummary(db, scope), budgetUtilizationPct: bookTotal.utilization * 100 }),
+    [db, scope, bookTotal],
+  );
+  const reach = useMemo(() => totalReachText(summary), [summary]);
   const pipeline = useMemo(() => pipelineByStatus(db, scope), [db, scope]);
   const pipelineRows = useMemo(
     () => (Object.entries(pipeline) as [string, number][]).filter(([, n]) => n > 0),
@@ -265,7 +320,25 @@ function BoardPackContent() {
     [pipelineRows],
   );
 
-  const atRisk = useMemo(() => atRiskCampaigns(db, scope), [db, scope]);
+  /* The rating is the health rule's; its budget-burn reason quotes the book (XC-007),
+     as the campaign page and the Command center at-risk card do. */
+  const showBudgetMoney = canSeeBudgetLine(role);
+  const atRisk = useMemo(
+    () =>
+      atRiskCampaigns(db, scope).map(({ campaign, health }) => ({
+        campaign,
+        health: {
+          ...health,
+          reasons: reasonsWithBookBurn(
+            health.reasons,
+            campaignBurn(budgetBookEnv.book, campaign.id),
+            health.scheduleProgress,
+            showBudgetMoney ? fmtCurrency : null,
+          ),
+        },
+      })),
+    [db, scope, budgetBookEnv.book, showBudgetMoney],
+  );
   const ragByCampaignId = useMemo(
     () => new Map(atRisk.map(({ campaign, health }) => [campaign.id, health.rag])),
     [atRisk],
@@ -286,57 +359,70 @@ function BoardPackContent() {
     [db, scopedCampaigns],
   );
 
-  /** KPI attainment for every KPI attached to an in-scope campaign. */
-  const kpiRows = useMemo(() => {
-    return scopedCampaigns
-      .flatMap((campaign) =>
-        campaignKpiIds(db, campaign.id).map((kpiId) => {
-          const kpi = db.kpis.find((k) => k.id === kpiId);
-          const result = kpiAttainment(db, kpiId, campaign.id);
-          return kpi && result ? { campaign, kpi, result } : null;
-        }),
-      )
-      .filter((row): row is NonNullable<typeof row> => row !== null)
-      .sort(
-        (a, b) =>
-          a.campaign.name.localeCompare(b.campaign.name, DEFAULT_LOCALE) ||
-          a.kpi.name.localeCompare(b.kpi.name, DEFAULT_LOCALE),
-      );
-  }, [db, scopedCampaigns]);
+  /* XC-007, BOARD-001: every KPI in scope, read by the same selector Performance uses, so
+     "KPI attainment" here and "KPIs on track" there count the same KPIs. §3 lists those
+     with a result; the mean is taken across them. */
+  const kpiStatus = useMemo(() => kpiStatusRows(db, scopedCampaigns), [db, scopedCampaigns]);
+  const kpiOnTrack = useMemo(() => kpiStatusCounts(kpiStatus)["On track"], [kpiStatus]);
+  const kpiRows = useMemo(
+    () =>
+      kpiResults(kpiStatus)
+        .rows.map(({ kpi, attainment }) => ({
+          kpi,
+          result: attainment,
+          campaign: scopedCampaigns.find((c) => c.id === kpi.attachedTo?.campaignId) ?? null,
+        }))
+        .sort(
+          (a, b) =>
+            (a.campaign?.name ?? "").localeCompare(b.campaign?.name ?? "", DEFAULT_LOCALE) ||
+            a.kpi.name.localeCompare(b.kpi.name, DEFAULT_LOCALE),
+        ),
+    [kpiStatus, scopedCampaigns],
+  );
 
   const attainmentMeanPct = useMemo(() => {
-    if (kpiRows.length === 0) return null;
-    return (
-      (kpiRows.reduce((s, r) => s + r.result.attainment, 0) / kpiRows.length) * 100
-    );
-  }, [kpiRows]);
+    const mean = kpiResults(kpiStatus).mean;
+    return mean === null ? null : mean * 100;
+  }, [kpiStatus]);
 
-  /** Per-BU planned vs committed; the totals row sums the same columns. */
+  /** Per-BU planned vs committed from the budget book, as /budget reads them. */
   const buRows = useMemo(
     () =>
-      db.businessUnits.map((bu) => ({
-        bu,
-        utilization: budgetUtilization(db, bu.id),
-      })),
-    [db],
+      scopedUnits
+        .map((bu) => {
+          const plan = unitPlan(budgetBookEnv.book, bu.id, bookScope);
+          const allocated = applyScope(db.campaigns, { ...scope, businessUnitId: bu.id }).reduce(
+            (sum, c) => sum + (campaignAllocation(budgetBookEnv.book, c.id) ?? 0),
+            0,
+          );
+          return {
+            bu,
+            utilization: {
+              amountPlanned: plan.planned,
+              allocated,
+              committed: plan.committed,
+              utilizationPct: plan.planned > 0 ? (plan.committed / plan.planned) * 100 : 0,
+            },
+          };
+        })
+        .filter(({ utilization }) => utilization.amountPlanned > 0 || utilization.committed > 0),
+    [scopedUnits, budgetBookEnv.book, bookScope, db.campaigns, scope],
   );
+  /* The Total row is the scope's total, the figure §1 and the Command center show. For the
+     whole company that is the /finance total, part of which is in no budget line yet. */
   const buTotals = useMemo(
-    () =>
-      buRows.reduce(
-        (acc, { utilization }) => ({
-          amountPlanned: acc.amountPlanned + utilization.amountPlanned,
-          allocated: acc.allocated + utilization.allocated,
-          committed: acc.committed + utilization.committed,
-        }),
-        { amountPlanned: 0, allocated: 0, committed: 0 },
-      ),
-    [buRows],
+    () => ({
+      amountPlanned: bookTotal.planned,
+      allocated: buRows.reduce((sum, { utilization }) => sum + utilization.allocated, 0),
+      committed: bookTotal.committed,
+    }),
+    [bookTotal, buRows],
   );
-  const scopedBudget = useMemo(() => totalPlannedVsCommitted(db, scope), [db, scope]);
-
-  /* True when the scope narrows on a dimension budgets are not held on, which
-     is exactly when the §1 utilization tile and the §4 table stop reconciling. */
-  const narrowedBeyondBusinessUnit = Boolean(scope.brandId || scope.regionId);
+  const notInUnitLines = Math.max(
+    0,
+    bookTotal.planned - buRows.reduce((sum, { utilization }) => sum + utilization.amountPlanned, 0),
+  );
+  const buUtilizationPct = bookTotal.utilization * 100;
 
   /** Active crisis incidents, most severe first, ABAC-masked as needed. */
   const activeCrises = useMemo(
@@ -348,19 +434,9 @@ function BoardPackContent() {
     [db],
   );
 
-  /** All pending approvals org-wide whose SLA due date has passed. */
-  const overdueApprovals = useMemo(
-    () =>
-      db.approvals
-        .filter(
-          (a) =>
-            PENDING_APPROVAL_STATUSES.includes(a.status) &&
-            Date.parse(a.slaDueAt) < Date.parse(TODAY),
-        )
-        .slice()
-        .sort((a, b) => a.slaDueAt.localeCompare(b.slaDueAt, DEFAULT_LOCALE)),
-    [db],
-  );
+  /* XC-007: open approvals past SLA, counted by the one rule Governance and the Command
+     center use (pending, due before the end of the demo's today, both approval stores). */
+  const overdueApprovals = useOpenApprovals(undefined).counts.pastSla;
 
   const liveCampaignCount = useMemo(
     () => scopedCampaigns.filter((c) => c.status === "Live").length,
@@ -378,14 +454,18 @@ function BoardPackContent() {
         ? `mean KPI attainment stands at ${formatPct(attainmentMeanPct)}`
         : "KPI attainment is not yet reported";
     const performance = `${liveCampaignCount} campaign${liveCampaignCount === 1 ? " is" : "s are"} live, ${attainmentClause}, and budget utilization is at ${formatPct(summary.budgetUtilizationPct)} of plan.`;
-    const reach = `The portfolio has delivered ${fmtCompact(summary.totalReach)} impressions and ${fmtCompact(summary.conversions)} conversions to date.`;
-    const risk = `Risk watch: ${atRisk.length} campaign${atRisk.length === 1 ? "" : "s"} at risk, ${activeCrises.length} active crisis incident${activeCrises.length === 1 ? "" : "s"}, and ${overdueApprovals.length} pending approval${overdueApprovals.length === 1 ? "" : "s"} past SLA.`;
-    return `${opener} ${performance} ${reach} ${risk}`;
+    const delivered = reach.phrase
+      ? `The portfolio delivered ${reach.phrase}.`
+      : "No impressions are recorded in your scope.";
+    const reachClause = `${delivered} Conversions reported to date: ${fmtCompact(summary.conversions)}.`;
+    const risk = `Risk watch: ${atRisk.length} campaign${atRisk.length === 1 ? "" : "s"} at risk in scope; organization-wide, ${activeCrises.length} active crisis incident${activeCrises.length === 1 ? "" : "s"} and ${overdueApprovals.length} pending approval${overdueApprovals.length === 1 ? "" : "s"} past SLA.`;
+    return `${opener} ${performance} ${reachClause} ${risk}`;
   }, [
     scopedCampaigns,
     attainmentMeanPct,
     liveCampaignCount,
     summary,
+    reach,
     atRisk,
     activeCrises,
     overdueApprovals,
@@ -443,63 +523,52 @@ function BoardPackContent() {
       />
 
       {/* 1. Executive summary */}
-      <SectionCard number={1} title="Executive summary">
+      <SectionCard
+        number={1}
+        title="Executive summary"
+        icon={<FileText />}
+        summary={`${plural(scopedCampaigns.length, "campaign")} in scope · ${liveCampaignCount} live`}
+      >
         <p className="text-sm leading-relaxed">{narrative}</p>
-        <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <div className="rounded-lg border p-3">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">
-              Total reach
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {fmtCompact(summary.totalReach)}
-            </div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">
-              Conversions
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {fmtCompact(summary.conversions)}
-            </div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">
-              KPI attainment
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {attainmentMeanPct !== null ? formatPct(attainmentMeanPct) : "—"}
-            </div>
-          </div>
-          <div className="rounded-lg border p-3">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground">
-              Budget utilization
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {formatPct(summary.budgetUtilizationPct)}
-            </div>
-            <div className="mt-1 text-[11px] leading-snug text-muted-foreground">
-              of business-unit plan
-            </div>
-          </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile
+            className="shadow-none"
+            label="Total reach"
+            value={reach.value}
+            sub={reach.sub}
+          />
+          <KpiTile
+            className="shadow-none"
+            label="Conversions"
+            value={fmtCompact(summary.conversions)}
+            sub="Reported against conversion KPIs, campaigns in scope, to date"
+          />
+          <KpiTile
+            className="shadow-none"
+            label="KPI attainment"
+            value={attainmentMeanPct !== null ? formatPct(attainmentMeanPct) : "—"}
+            sub={
+              kpiRows.length > 0
+                ? `${kpiOnTrack} of ${plural(kpiRows.length, "KPI")} on track · mean across the ${plural(kpiRows.length, "KPI")} with results in §3`
+                : "No KPI results reported in scope yet"
+            }
+          />
+          <KpiTile
+            className="shadow-none"
+            label="Budget utilization"
+            value={formatPct(summary.budgetUtilizationPct)}
+            sub={`${bookTotal.isCompanyTotal ? "Committed vs total budget" : "Committed vs planned"}, ${scopeLabelOf(scope, db)}`}
+          />
         </div>
-        {/* Budgets are held per business unit, so a brand or region filter
-            narrows the committed spend above the line but not the plan below
-            it. §4 carries the same caveat on its own table; without it here the
-            same printed pack showed §1 at 6% and §4's total at 71% under a
-            brand scope with nothing to explain the gap. */}
-        {narrowedBeyondBusinessUnit && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            Budgets are held per business unit. The current scope narrows
-            committed spend by brand or region, but the fiscal-year plan it is
-            measured against stays whole — read this figure alongside §4, where
-            campaign budgets in scope total {fmtCurrency(scopedBudget.planned)}{" "}
-            planned against {fmtCurrency(scopedBudget.committed)} committed.
-          </p>
-        )}
       </SectionCard>
 
       {/* 2. Portfolio */}
-      <SectionCard number={2} title="Portfolio">
+      <SectionCard
+        number={2}
+        title="Portfolio"
+        icon={<Layers />}
+        summary={`${plural(pipelineTotal, "campaign")} · ${plural(portfolioRows.length, "brand")} · ${plural(pipelineRows.length, "status", "statuses")}`}
+      >
         {pipelineTotal === 0 ? (
           <EmptyState
             icon={FileText}
@@ -509,9 +578,7 @@ function BoardPackContent() {
         ) : (
           <div className="space-y-5">
             <div>
-              <div className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Pipeline by status
-              </div>
+              <TableHeading title="Pipeline by status" count={plural(pipelineRows.length, "status", "statuses")} />
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -537,9 +604,7 @@ function BoardPackContent() {
             </div>
 
             <div>
-              <div className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Campaigns by brand
-              </div>
+              <TableHeading title="Campaigns by brand" count={plural(pipelineTotal, "campaign")} />
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -566,7 +631,7 @@ function BoardPackContent() {
                           {fmtDate(campaign.startDate)} – {fmtDate(campaign.endDate)}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {fmtCurrency(campaign.budgetAllocation)}
+                          <Masked field="budget.line" value={fmtCurrency(campaign.budgetAllocation)} />
                         </TableCell>
                         <TableCell>
                           <RagChip rag={ragByCampaignId.get(campaign.id) ?? "green"} />
@@ -582,14 +647,32 @@ function BoardPackContent() {
       </SectionCard>
 
       {/* 3. Performance */}
-      <SectionCard number={3} title="Performance">
+      <SectionCard
+        number={3}
+        title="Performance"
+        icon={<BarChart3 />}
+        summary={
+          attainmentMeanPct !== null
+            ? `${kpiOnTrack} of ${plural(kpiRows.length, "KPI")} on track · mean attainment ${formatPct(attainmentMeanPct)} across ${plural(kpiRows.length, "KPI")} with results`
+            : "No KPI results reported"
+        }
+      >
         {kpiRows.length === 0 ? (
           <EmptyState
             icon={CheckSquare}
             title="No KPI results in scope"
-            hint="No metric results are reported yet for KPIs on in-scope campaigns."
+            hint="No metric results are reported yet for the KPIs in scope."
           />
         ) : (
+          <div className="space-y-5">
+          <AttainmentChart
+            meanPct={attainmentMeanPct}
+            rows={kpiRows.map(({ campaign, kpi, result }) => ({
+              id: `${campaign?.id ?? "enterprise"}-${kpi.id}`,
+              label: kpi.name,
+              attainmentPct: result.attainment * 100,
+            }))}
+          />
           <Table>
             <TableHeader>
               <TableRow>
@@ -603,9 +686,9 @@ function BoardPackContent() {
             </TableHeader>
             <TableBody>
               {kpiRows.map(({ campaign, kpi, result }) => (
-                <TableRow key={`${campaign.id}-${kpi.id}`}>
+                <TableRow key={`${campaign?.id ?? "enterprise"}-${kpi.id}`}>
                   <TableCell className="font-medium">{kpi.name}</TableCell>
-                  <TableCell className="text-muted-foreground">{campaign.name}</TableCell>
+                  <TableCell className="text-muted-foreground">{campaign?.name ?? "—"}</TableCell>
                   <TableCell className="text-right tabular-nums">
                     {formatKpiValue(result.target, kpi.unit)}
                   </TableCell>
@@ -622,11 +705,30 @@ function BoardPackContent() {
               ))}
             </TableBody>
           </Table>
+          </div>
         )}
       </SectionCard>
 
       {/* 4. Budget */}
-      <SectionCard number={4} title="Budget">
+      <SectionCard
+        number={4}
+        title="Budget"
+        icon={<Wallet />}
+        summary={`${formatPct(buUtilizationPct)} of plan committed · ${plural(buRows.length, "business unit")}`}
+      >
+        {buRows.length > 0 && (
+          <div className="mb-5">
+            <BudgetChart
+              utilizationPct={buUtilizationPct}
+              rows={buRows.map(({ bu, utilization }) => ({
+                id: bu.id,
+                name: bu.name,
+                planned: utilization.amountPlanned,
+                committed: utilization.committed,
+              }))}
+            />
+          </div>
+        )}
         <Table>
           <TableHeader>
             <TableRow>
@@ -655,6 +757,15 @@ function BoardPackContent() {
                 </TableCell>
               </TableRow>
             ))}
+            {notInUnitLines > 0 && (
+              <TableRow>
+                <TableCell className="text-muted-foreground">Not yet in a budget line</TableCell>
+                <TableCell className="text-right tabular-nums">{fmtCurrency(notInUnitLines)}</TableCell>
+                <TableCell className="text-right tabular-nums">—</TableCell>
+                <TableCell className="text-right tabular-nums">—</TableCell>
+                <TableCell className="text-right tabular-nums">—</TableCell>
+              </TableRow>
+            )}
             <TableRow className="font-medium">
               <TableCell>Total</TableCell>
               <TableCell className="text-right tabular-nums">
@@ -667,35 +778,36 @@ function BoardPackContent() {
                 {fmtCurrency(buTotals.committed)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {formatPct(
-                  buTotals.amountPlanned > 0
-                    ? (buTotals.committed / buTotals.amountPlanned) * 100
-                    : 0,
-                )}
+                {formatPct(buUtilizationPct)}
               </TableCell>
             </TableRow>
           </TableBody>
         </Table>
         <p className="mt-2 text-xs text-muted-foreground">
-          Business-unit figures are fiscal-year budgets org-wide. Within the current
-          report scope, campaign budgets total {fmtCurrency(scopedBudget.planned)} planned
-          against {fmtCurrency(scopedBudget.committed)} committed across{" "}
-          {scopedBudget.campaignCount} campaign
-          {scopedBudget.campaignCount === 1 ? "" : "s"}.
+          From the budget book, as on Budget: finance lines after applied moves, in the report
+          scope ({scopeLabelOf(scope, db)}). Committed is purchase orders plus media bookings;
+          allocated is what the campaigns' lines stand at.
         </p>
       </SectionCard>
 
       {/* 5. Risk & governance */}
-      <SectionCard number={5} title="Risk & governance">
+      <SectionCard
+        number={5}
+        title="Risk & governance"
+        icon={<ShieldAlert />}
+        tone={atRisk.length + activeCrises.length + overdueApprovals.length > 0 ? "warning" : "success"}
+        summary={`${atRisk.length} at risk in scope · ${activeCrises.length} active ${activeCrises.length === 1 ? "incident" : "incidents"} and ${overdueApprovals.length} past SLA organization-wide`}
+      >
         <div className="space-y-5">
           <div>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-              At-risk campaigns
-            </div>
+            <TableHeading
+              icon={<AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+              title="At-risk campaigns"
+              count={atRisk.length > 0 ? plural(atRisk.length, "campaign") : undefined}
+            />
             {atRisk.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Every campaign in scope is green on budget, schedule, and KPI attainment.
+                Every campaign in scope is green on budget burn, KPI attainment, and blocked activities.
               </p>
             ) : (
               <Table>
@@ -724,10 +836,11 @@ function BoardPackContent() {
           </div>
 
           <div>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-              Active crisis incidents
-            </div>
+            <TableHeading
+              icon={<ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />}
+              title="Active crisis incidents"
+              count={activeCrises.length > 0 ? plural(activeCrises.length, "incident") : undefined}
+            />
             {activeCrises.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No active crisis incidents.
@@ -776,10 +889,11 @@ function BoardPackContent() {
           </div>
 
           <div>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              Pending approvals past SLA
-            </div>
+            <TableHeading
+              icon={<CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />}
+              title="Pending approvals past SLA"
+              count={overdueApprovals.length > 0 ? plural(overdueApprovals.length, "approval") : undefined}
+            />
             {overdueApprovals.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No pending approvals are past their SLA.
@@ -796,28 +910,28 @@ function BoardPackContent() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {overdueApprovals.map((approval) => (
-                    <TableRow key={approval.id}>
+                  {overdueApprovals.map((item) => (
+                    <TableRow key={item.id}>
                       <TableCell className="font-medium">
-                        {approvalIsMasked(approval)
+                        {item.approval && approvalIsMasked(item.approval)
                           ? MASKED_INCIDENT_TITLE
                           : approvalSubjectTitle(
                               db,
-                              approval.subjectEntity,
-                              approval.subjectId,
+                              item.subjectEntity,
+                              item.subjectId,
                             )}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {stageName(approval.workflowStageId)}
+                        {item.approval ? stageName(item.approval.workflowStageId) : "Campaign asset approval"}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {stakeholderName(approval.approverStakeholderId)}
+                        {stakeholderName(item.approverStakeholderId)}
                       </TableCell>
                       <TableCell className="tabular-nums text-muted-foreground">
-                        {fmtDate(approval.slaDueAt)}
+                        {fmtDate(item.dueAt)}
                       </TableCell>
                       <TableCell>
-                        <StatusBadge status={approval.status} />
+                        <StatusBadge status={item.status} />
                       </TableCell>
                     </TableRow>
                   ))}
@@ -826,6 +940,11 @@ function BoardPackContent() {
             )}
           </div>
         </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          Active crisis incidents and pending approvals past SLA are counted across the
+          whole organization, whatever brand, business unit, or region is selected.
+          At-risk campaigns follow the report scope.
+        </p>
       </SectionCard>
 
       <footer className="border-t pt-3 text-center text-xs text-muted-foreground">

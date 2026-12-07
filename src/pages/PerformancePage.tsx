@@ -6,23 +6,31 @@
  * Live/Completed campaign's fact rows.
  */
 
+import { HELD_CURRENCY, fmtMoneyIn, isMoneyUnit } from "@/lib/money";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+
+import { BAR_LABEL } from "@/components/platform/chartKit";
 import {
   AlertTriangle,
   BarChart3,
   BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  CircleDashed,
   Coins,
   Filter,
   Gauge,
@@ -30,11 +38,13 @@ import {
   Info,
   Network,
   Scale,
+  Target,
   TrendingUp,
   Users,
+  XCircle,
 } from "lucide-react";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -57,8 +67,20 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
+import { CardHeading } from "@/components/performance/CardHeading";
+import { KpiDetailSheet, type KpiWeek } from "@/components/performance/KpiDetailSheet";
+import { ChartCard } from "@/components/platform/ChartCard";
+import { CountChip } from "@/components/platform/CountChip";
+import { DesignThumb, type DesignFormat } from "@/components/platform/DesignPreview";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import { SegmentedToggle } from "@/components/platform/SegmentedToggle";
+import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
+import type { TargetTone } from "@/components/scorecard/TargetBar";
 
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useStoreScope } from "@/data/useLiveDB";
+import { scopeText } from "@/data/enterprise/programs";
+import { storeHeld } from "@/data/enterprise/stores";
+import { getSeedDB } from "@/data/seed";
 import {
   ANOMALY_THRESHOLD_PCT,
   ANOMALY_TRAILING_WEEKS,
@@ -76,10 +98,14 @@ import {
   type AnomalyFlag,
   type BenchmarkComparison,
   type BenchmarkStanding,
+  type KpiAttainmentResult,
   type MessagePerformanceRow,
   type PersonaPerformanceRow,
   type Scope,
 } from "@/data/selectors";
+import {
+  AT_RISK_ATTAINMENT, ON_TRACK_ATTAINMENT, kpiStatusCounts, kpiStatusRows, type KpiStatus,
+} from "@/data/selectors/kpiStatus";
 import type { KPI, KpiTier, MetricResult, SeedDB } from "@/data/types";
 import {
   ATTRIBUTION_MODELS,
@@ -87,7 +113,13 @@ import {
   type AttributionModelKey,
 } from "@/services/attribution";
 import { CHART_MUTED, CHART_PRIMARY } from "@/lib/chartPalette";
-import { fmtDateShort, fmtPct } from "@/lib/format";
+import { fmtCurrencyShort, fmtDateShort, fmtPct, fmtUnitMoney, plural } from "@/lib/format";
+import { Masked } from "@/components/marcomm/Masked";
+import { canSeeBudgetLine, canSeeMediaMoney } from "@/lib/budgetAccess";
+import { useMediaReturns } from "@/components/performance/useMediaReturns";
+import { MediaCostCard, MediaRoiCard } from "@/components/performance/MediaReturnCards";
+import { mediaReturnTotal } from "@/data/enterprise/adtech";
+import { everyone } from "@/data/enterprise/accessUsers";
 import { canSeeNav, useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
@@ -104,17 +136,15 @@ const compactNumber = new Intl.NumberFormat("en-US", {
 
 const wholeNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
-const compactCurrency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
+/* XC-006: tiles and chart labels read the company's one short form. */
+const compactCurrency = { format: (value: number): string => fmtCurrencyShort(value) };
 
-/** Format a metric value according to its KPI unit ('%', 'USD', 'count'). */
+/** Format a metric value according to its KPI unit ('%', a currency code, 'count'). */
 function fmtByUnit(value: number, unit: string | undefined): string {
   if (unit === "%") return `${value.toFixed(1)}%`;
-  if (unit === "USD") return compactCurrency.format(value);
+  /* PERF-003: a multiple, media ROAS "3.2x". */
+  if (unit === "x") return `${value.toFixed(1)}x`;
+  if (isMoneyUnit(unit)) return fmtUnitMoney(value, unit, true);
   return value >= 10000 ? compactNumber.format(value) : wholeNumber.format(value);
 }
 
@@ -144,6 +174,9 @@ function roiToneClass(roi: number): string {
 
 function metricLabel(metricKey: string): string {
   if (METRIC_LABELS[metricKey]) return METRIC_LABELS[metricKey];
+  /* PERF-004: a KPI's own name reads better than its metric code ("gross margin gp in"). */
+  const named = getSeedDB().kpis.find((k) => k.metricKey === metricKey)?.name;
+  if (named) return named;
   const words = metricKey.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -193,38 +226,30 @@ const X_TICK_MARGIN = 10;
 /* Attainment RAG chip                                                 */
 /* ------------------------------------------------------------------ */
 
-type Rag = "green" | "amber" | "red";
+/* The status words of the attainment grid and their thresholds are one rule, shared with
+   the Board pack (XC-007, BOARD-001): src/data/selectors/kpiStatus.ts. */
 
-const RAG_STYLES: Record<Rag, string> = {
-  green: "border-success/20 bg-success/10 text-success",
-  amber: "border-warning/20 bg-warning/10 text-warning",
-  red: "border-destructive/20 bg-destructive/10 text-destructive",
+/** The tile, bar and filter-card tone for a status, matching its pill. */
+const KPI_STATUS_TONE: Record<KpiStatus, TargetTone> = {
+  "On track": "success",
+  "At risk": "warning",
+  "Off track": "destructive",
+  "No data yet": "neutral",
 };
 
-const RAG_LABELS: Record<Rag, string> = {
-  green: "On track",
-  amber: "At risk",
-  red: "Off track",
+type KpiFilter = "all" | KpiStatus;
+
+/** How many trailing weeks the trend charts draw. */
+type TrendWindow = "all" | "8" | "4";
+
+/** The frame a message is previewed in, from its content type. */
+const MESSAGE_FORMAT: Record<string, DesignFormat> = {
+  email: "email",
+  post: "social",
+  PR: "document",
+  script: "video",
+  page: "web",
 };
-
-function attainmentRag(attainment: number): Rag {
-  if (attainment >= 0.9) return "green";
-  if (attainment >= 0.6) return "amber";
-  return "red";
-}
-
-function RagChip({ rag }: { rag: Rag }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium",
-        RAG_STYLES[rag],
-      )}
-    >
-      {RAG_LABELS[rag]}
-    </span>
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /* Pure derivations over the SeedDB (page-local, no literals)          */
@@ -316,16 +341,46 @@ function campaignMetricSeries(
     .sort((a, b) => a.period.localeCompare(b.period, DEFAULT_LOCALE));
 }
 
+/**
+ * Weekly results of one KPI, from the same fact rows `kpiAttainment` reads: a
+ * campaign-attached KPI keeps to its own campaign, any other reads every row.
+ * The weeks therefore add up (or average) to the Actual the grid prints.
+ */
+function kpiWeeklyResults(db: SeedDB, kpi: KPI): KpiWeek[] {
+  const campaignId = kpi.attachedTo?.campaignId;
+  const rate = kpi.unit === "%";
+  const byPeriod = new Map<string, { total: number; count: number }>();
+  for (const row of db.metricResults) {
+    if (row.kpiId !== kpi.id) continue;
+    if (campaignId !== undefined && row.dimensions.campaignId !== campaignId) continue;
+    const bucket = byPeriod.get(row.period) ?? { total: 0, count: 0 };
+    bucket.total += row.value;
+    bucket.count += 1;
+    byPeriod.set(row.period, bucket);
+  }
+  return [...byPeriod.entries()]
+    .map(([period, { total, count }]) => ({
+      period,
+      value: rate && count > 0 ? total / count : total,
+      rows: count,
+    }))
+    .sort((a, b) => a.period.localeCompare(b.period, DEFAULT_LOCALE));
+}
+
+/** 'Jun 8 to Aug 10' for a weekly series; the window every chart basis states. */
+function weekSpan(series: readonly { period: string }[]): string {
+  if (series.length === 0) return "no weeks";
+  const first = fmtDateShort(series[0].period);
+  const last = fmtDateShort(series[series.length - 1].period);
+  return series.length === 1 ? first : `${first} to ${last}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* Cost efficiency + benchmark presentation                            */
 /* ------------------------------------------------------------------ */
 
 /** Cost-per-x is money per single action — shown to the cent, not compacted. */
-const exactCurrency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 2,
-});
+const exactCurrency = { format: (value: number): string => fmtMoneyIn(value, HELD_CURRENCY, { maximumFractionDigits: 2 }) };
 
 /** Rounded count for credited (split) volumes. */
 function fmtCount(value: number): string {
@@ -343,10 +398,12 @@ const BENCHMARK_STANDING_LABELS: Record<BenchmarkStanding, string> = {
   "below-median": "Below median",
 };
 
-const BENCHMARK_STANDING_STYLES: Record<BenchmarkStanding, string> = {
-  "top-quartile": "border-success/20 bg-success/10 text-success",
-  "above-median": "border-border bg-muted text-muted-foreground",
-  "below-median": "border-warning/20 bg-warning/10 text-warning",
+/* Standing borrows a status of the same tone from the shared taxonomy and
+   keeps its own words, so the green here is the green of every other pill. */
+const BENCHMARK_STANDING_TONE: Record<BenchmarkStanding, string> = {
+  "top-quartile": "On track",
+  "above-median": "Draft",
+  "below-median": "At risk",
 };
 
 /**
@@ -391,7 +448,7 @@ const MODEL_LIMITATIONS: Record<AttributionModelKey, string> = {
 
 /** Limits that hold for every model, because they are limits of the input data. */
 const SHARED_ATTRIBUTION_LIMITATIONS = [
-  "Only delivered channel executions are counted — no view-through, offline, retail, word-of-mouth, or competitor activity enters the model.",
+  "Only channel executions that did not fail are counted, each weighted by its status — no view-through, offline, retail, word-of-mouth, or competitor activity enters the model.",
   "Touch order comes from scheduled send times, not observed per-person journeys, so sequence is an approximation of exposure.",
   "There is no holdout or control group, so no model here measures incrementality — none of these numbers says what would have happened anyway.",
   "Credit is distributed inside one campaign at a time; influence flowing between campaigns, or from always-on brand spend, is invisible.",
@@ -542,7 +599,15 @@ function PerformanceContent() {
      PR Manager, Corporate Comms Manager or Executive clicks a persona name and
      lands on the restricted-area notice. */
   const { role } = useRole();
+  /* The organizational structure keeps budget actuals from store and specialist roles. */
+  const spendHidden = !canSeeBudgetLine(role);
+  /* PERF-002: media spend is media money, which the Performance Marketing Analyst reads (view only). */
+  const mediaHidden = !canSeeMediaMoney(role);
   const canOpenAudiences = canSeeNav(role, "audiences");
+  /* PERF-003 and PLAN-008: a store role reads its store's measures, under a scope line
+     naming the store, with no attribution models and no media cost table. */
+  const { storeIds, storeNames } = useStoreScope();
+  const storeRole = storeIds !== null;
 
   // Live DB, not the frozen seed: a campaign promoted on the Ideation hub, or
   // any other runtime mutation, must reach this page too — every other read
@@ -561,24 +626,27 @@ function PerformanceContent() {
   /* KPI attainment — only KPIs attached to something in the current scope, so
      the table agrees with the scoped header above it. Campaign-attached KPIs
      are scoped to their own campaign's fact rows. */
-  const kpiRows = useMemo(() => {
-    const inScopeCampaignIds = new Set(scopedCampaigns.map((c) => c.id));
-    const inScopeStrategyIds = new Set(
-      scopedCampaigns.map((c) => c.strategyId).filter((id): id is string => Boolean(id)),
-    );
-    return db.kpis
-      .filter((kpi) => {
-        const c = kpi.attachedTo?.campaignId;
-        const st = kpi.attachedTo?.strategyId;
-        if (c) return inScopeCampaignIds.has(c);
-        if (st) return inScopeStrategyIds.has(st);
-        return true;
-      })
-      .map((kpi) => ({
-        kpi,
-        attainment: kpiAttainment(db, kpi.id, kpi.attachedTo?.campaignId),
-      }));
-  }, [db, scopedCampaigns]);
+  const allKpiRows = useMemo(() => kpiStatusRows(db, scopedCampaigns), [db, scopedCampaigns]);
+  /* PERF-003: a role with its own measures opens on them; "Show all KPIs" lists every one. */
+  const myKpiRows = useMemo(
+    () =>
+      allKpiRows.filter(
+        (row) => row.kpi.focusRoles?.includes(role) && (row.kpi.storeId === undefined || storeHeld(row.kpi, storeIds)),
+      ),
+    [allKpiRows, role, storeIds],
+  );
+  const [showAllKpis, setShowAllKpis] = useState(false);
+  const kpiRows = myKpiRows.length > 0 && !showAllKpis ? myKpiRows : allKpiRows;
+
+  /* The status split the filter cards and the headline tile both read. */
+  const kpiCounts = useMemo(() => kpiStatusCounts(kpiRows), [kpiRows]);
+  const [kpiFilter, setKpiFilter] = useState<KpiFilter>("all");
+  const shownKpiRows = useMemo(
+    () => (kpiFilter === "all" ? kpiRows : kpiRows.filter((row) => row.status === kpiFilter)),
+    [kpiRows, kpiFilter],
+  );
+  const [openKpiId, setOpenKpiId] = useState<string | null>(null);
+  const openKpi = kpiRows.find((row) => row.kpi.id === openKpiId);
 
   /* Weekly trends — one series per metric key with in-scope fact rows. */
   const trendCharts = useMemo(
@@ -593,7 +661,37 @@ function PerformanceContent() {
     [db, scope],
   );
 
+  /* The window switch offers only cuts shorter than the longest series, so a
+     scope with four weeks of data is not offered "Last 8 weeks". */
+  const [trendWindow, setTrendWindow] = useState<TrendWindow>("all");
+  const longestSeries = trendCharts.reduce((max, chart) => Math.max(max, chart.series.length), 0);
+  const trendWindowOptions: { value: TrendWindow; label: string }[] = [
+    { value: "all", label: "All weeks" },
+    ...(longestSeries > 8 ? [{ value: "8" as const, label: "Last 8 weeks" }] : []),
+    ...(longestSeries > 4 ? [{ value: "4" as const, label: "Last 4 weeks" }] : []),
+  ];
+  const activeTrendWindow: TrendWindow = trendWindowOptions.some((o) => o.value === trendWindow)
+    ? trendWindow
+    : "all";
+  const shownTrendCharts = useMemo(
+    () =>
+      trendCharts.map((chart) => ({
+        ...chart,
+        series: activeTrendWindow === "all" ? chart.series : chart.series.slice(-Number(activeTrendWindow)),
+      })),
+    [trendCharts, activeTrendWindow],
+  );
+  /** Every week any shown trend chart draws, for the band's summary line. */
+  const trendWeeks = useMemo(
+    () =>
+      [...new Set(shownTrendCharts.flatMap((chart) => chart.series.map((point) => point.period)))]
+        .sort((a, b) => a.localeCompare(b, DEFAULT_LOCALE))
+        .map((period) => ({ period })),
+    [shownTrendCharts],
+  );
+
   const mix = useMemo(() => channelMix(db, scope), [db, scope]);
+  const mixTotal = mix.reduce((sum, slice) => sum + slice.value, 0);
 
   /* Funnel drilldown — Live/Completed campaigns in scope. */
   const drillCampaigns = useMemo(
@@ -616,6 +714,15 @@ function PerformanceContent() {
     [db, drillCampaigns],
   );
 
+  /* PERF-001: a company that sells to consumers measures paid media by its purchases.
+     AdTech's spend, conversions and sales value replace the lead-based measures. */
+  const { consumerOnly, returns: mediaReturns } = useMediaReturns(db, scopedCampaigns);
+  const mediaRows = useMemo(
+    () => drillCampaigns.map((campaign) => ({ campaign, media: mediaReturns.get(campaign.id) })),
+    [drillCampaigns, mediaReturns],
+  );
+  const mediaTotal = useMemo(() => mediaReturnTotal([...mediaReturns.values()]), [mediaReturns]);
+
   /* Cost efficiency — CPL / CAC / CPA / ROAS per campaign, nulls preserved. */
   const costRows = useMemo(
     () =>
@@ -635,6 +742,9 @@ function PerformanceContent() {
 
   /* Benchmarks — measured rate metrics against the reference data. */
   const benchmarks = useMemo(() => benchmarkComparisons(db, scope), [db, scope]);
+  const benchmarked = benchmarks.filter((row) => row.standing !== null);
+  const topQuartileCount = benchmarked.filter((row) => row.standing === "top-quartile").length;
+  const belowMedianCount = benchmarked.filter((row) => row.standing === "below-median").length;
 
   /* Playbook patterns — reference data, strongest observed lift first. */
   const patterns = useMemo(
@@ -727,6 +837,8 @@ function PerformanceContent() {
     [attributionByModel, attributionModelKey],
   );
   const attributionConversionTotal = selectedAttribution?.conversion.value ?? 0;
+  const attributionModelLabel =
+    ATTRIBUTION_MODELS.find((model) => model.key === attributionModelKey)?.label ?? attributionModelKey;
   const attributionTouchpointCount =
     selectedAttribution?.touchpoints.length ?? 0;
 
@@ -782,6 +894,11 @@ function PerformanceContent() {
         </span>
       );
     }
+    /* PERF-005: a KPI with neither names the person accountable for it. */
+    const person = kpi.ownerStakeholderId
+      ? everyone().find((p) => p.id === kpi.ownerStakeholderId)
+      : undefined;
+    if (person) return <span className="text-sm">{person.name}</span>;
     return <span className="text-sm text-muted-foreground">—</span>;
   };
 
@@ -791,36 +908,96 @@ function PerformanceContent() {
     <div className="space-y-4 p-6">
       <PageHeader
         title="Performance"
-        description="KPI attainment, weekly trends, and channel mix across the current scope"
+        description={
+          storeRole && storeNames.length > 0
+            ? `KPI attainment, weekly trends, and channel mix. Scope: ${scopeText(scope, db, storeNames)}`
+            : "KPI attainment, weekly trends, and channel mix across the current scope"
+        }
       />
 
       {/* Headline ROI — derived from the shared campaignRoi join */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {consumerOnly ? (
+          /* PERF-001: paid media's sales value against its spend, from AdTech. */
+          <KpiTile
+            label="Estimated ROI"
+            icon={<Coins />}
+            tone={mediaTotal.roi === null ? "neutral" : mediaTotal.roi >= 0 ? "success" : "destructive"}
+            value={
+              mediaTotal.roi !== null ? (
+                <span className={roiToneClass(mediaTotal.roi)}>{fmtSignedPct(mediaTotal.roi)}</span>
+              ) : (
+                "Not available"
+              )
+            }
+            sub={
+              mediaTotal.roi !== null
+                ? `${compactCurrency.format(mediaTotal.value)} sales value attributed${mediaHidden ? "" : ` vs ${compactCurrency.format(mediaTotal.spend)} media spend`} · ${plural(mediaTotal.measured, "campaign")} measured`
+                : "No attributed sales value yet"
+            }
+          />
+        ) : (
+          <KpiTile
+            label="Estimated ROI"
+            icon={<Coins />}
+            tone={scopedRoi.roi === null ? "neutral" : scopedRoi.roi >= 0 ? "success" : "destructive"}
+            value={
+              scopedRoi.roi !== null ? (
+                <span className={roiToneClass(scopedRoi.roi)}>
+                  {fmtSignedPct(scopedRoi.roi)}
+                </span>
+              ) : (
+                "—"
+              )
+            }
+            sub={
+              scopedRoi.roi !== null
+                ? `${compactCurrency.format(scopedRoi.attributedValue)} attributed${spendHidden ? "" : ` vs ${compactCurrency.format(scopedRoi.spend)} spend`} · ${scopedRoi.measuredCampaignCount} campaign${scopedRoi.measuredCampaignCount === 1 ? "" : "s"} measured`
+                : "No campaigns with attributed business value in scope"
+            }
+          />
+        )}
         <KpiTile
-          label="Estimated ROI"
+          label="KPIs on track"
+          icon={<Target />}
+          value={kpiRows.length > 0 ? `${kpiCounts["On track"]} of ${kpiRows.length}` : "—"}
+          sub={
+            kpiRows.length > 0
+              ? `${kpiCounts["At risk"]} at risk · ${kpiCounts["Off track"]} off track · ${kpiCounts["No data yet"]} with no data yet`
+              : "No KPIs defined in scope"
+          }
+        />
+        <KpiTile
+          label="Anomalies flagged"
+          icon={<AlertTriangle />}
+          tone={anomalies.length > 0 ? "warning" : "neutral"}
+          value={anomalies.length}
+          sub={`Latest week more than ${ANOMALY_THRESHOLD_PCT}% off its own trailing ${ANOMALY_TRAILING_WEEKS}-week mean`}
+        />
+        <KpiTile
+          label="Rates at or above median"
+          icon={<Scale />}
           value={
-            scopedRoi.roi !== null ? (
-              <span className={roiToneClass(scopedRoi.roi)}>
-                {fmtSignedPct(scopedRoi.roi)}
-              </span>
-            ) : (
-              "—"
-            )
+            benchmarked.length > 0
+              ? `${benchmarked.length - belowMedianCount} of ${benchmarked.length}`
+              : "—"
           }
           sub={
-            scopedRoi.roi !== null
-              ? `${compactCurrency.format(scopedRoi.attributedValue)} attributed vs ${compactCurrency.format(scopedRoi.spend)} spend · ${scopedRoi.measuredCampaignCount} campaign${scopedRoi.measuredCampaignCount === 1 ? "" : "s"} measured`
-              : "No campaigns with attributed business value in scope"
+            benchmarked.length > 0
+              ? `${topQuartileCount} in the industry top quartile · ${belowMedianCount} below median`
+              : "No rate metrics to benchmark in scope"
           }
         />
       </div>
 
       {/* KPI attainment */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">KPI attainment</CardTitle>
-        </CardHeader>
-        <CardContent>
+        <CardHeading
+          title="KPI attainment"
+          description={`Each target against its measured result: on track at ${fmtPct(ON_TRACK_ATTAINMENT)} attainment or more, at risk from ${fmtPct(AT_RISK_ATTAINMENT)}. Open a KPI to see the weeks behind it.`}
+          action={kpiRows.length > 0 ? <CountChip>{plural(kpiRows.length, "KPI")}</CountChip> : undefined}
+        />
+        <CardContent className="space-y-3">
           {kpiRows.length === 0 ? (
             <EmptyState
               icon={Gauge}
@@ -828,6 +1005,55 @@ function PerformanceContent() {
               hint="The seed contains no KPI targets to report against."
             />
           ) : (
+            <StatusFilterCards<KpiFilter>
+              label="Filter KPIs by status"
+              value={kpiFilter}
+              onChange={setKpiFilter}
+              options={[
+                { value: "all", label: "All KPIs", count: kpiRows.length },
+                {
+                  value: "On track",
+                  label: "On track",
+                  count: kpiCounts["On track"],
+                  tone: "success",
+                  icon: <CheckCircle2 />,
+                },
+                {
+                  value: "At risk",
+                  label: "At risk",
+                  count: kpiCounts["At risk"],
+                  tone: "warning",
+                  icon: <AlertTriangle />,
+                },
+                {
+                  value: "Off track",
+                  label: "Off track",
+                  count: kpiCounts["Off track"],
+                  tone: "destructive",
+                  icon: <XCircle />,
+                },
+                {
+                  value: "No data yet",
+                  label: "No data yet",
+                  count: kpiCounts["No data yet"],
+                  icon: <CircleDashed />,
+                },
+              ]}
+            />
+          )}
+          {kpiRows.length > 0 && shownKpiRows.length === 0 && (
+            <p className="rounded-lg border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
+              No KPI in this scope is {kpiFilter.toLowerCase()}.{" "}
+              <button
+                type="button"
+                className="rounded-sm text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setKpiFilter("all")}
+              >
+                Show every status
+              </button>
+            </p>
+          )}
+          {shownKpiRows.length > 0 && (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -838,15 +1064,25 @@ function PerformanceContent() {
                   <TableHead className="text-right">Actual</TableHead>
                   <TableHead className="text-right">Attainment</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Open</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {kpiRows.map(({ kpi, attainment }) => (
+                {shownKpiRows.map(({ kpi, attainment, status }) => (
                   <TableRow key={kpi.id}>
                     <TableCell>
-                      <div className="text-sm font-medium">{kpi.name}</div>
+                      <button
+                        type="button"
+                        onClick={() => setOpenKpiId(kpi.id)}
+                        className="rounded-sm text-left text-sm font-medium transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {kpi.name}
+                      </button>
                       <div className="text-xs text-muted-foreground">
                         {metricLabel(kpi.metricKey)} · {kpi.period}
+                        {kpi.illustrative && " · Illustrative"}
                       </div>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
@@ -875,35 +1111,65 @@ function PerformanceContent() {
                       {attainment ? fmtPct(attainment.attainment) : "—"}
                     </TableCell>
                     <TableCell>
-                      {attainment ? (
-                        <RagChip rag={attainmentRag(attainment.attainment)} />
-                      ) : (
-                        <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                          No data yet
-                        </span>
-                      )}
+                      <StatusBadge status={status} />
+                    </TableCell>
+                    <TableCell className="w-8 text-right">
+                      <button
+                        type="button"
+                        aria-label={`Open ${kpi.name}`}
+                        onClick={() => setOpenKpiId(kpi.id)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
                     </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           )}
+          {kpiRows.length > 0 && (
+            <p className="text-xs text-muted-foreground tabular-nums">
+              Showing {shownKpiRows.length} of {kpiRows.length}
+              {myKpiRows.length > 0 && (
+                <>
+                  {" "}
+                  {showAllKpis ? "KPIs." : `KPIs for your role, of ${allKpiRows.length} in scope.`}{" "}
+                  <button
+                    type="button"
+                    className="rounded-sm text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => setShowAllKpis((all) => !all)}
+                  >
+                    {showAllKpis ? "Show my KPIs" : "Show all KPIs"}
+                  </button>
+                </>
+              )}
+            </p>
+          )}
         </CardContent>
       </Card>
 
+      {consumerOnly ? (
+        <>
+          {/* PERF-001: paid media's return and cost per purchase, from AdTech */}
+          <MediaRoiCard rows={mediaRows} hidden={mediaHidden} />
+          {!storeRole && <MediaCostCard rows={mediaRows} hidden={mediaHidden} />}
+        </>
+      ) : (
+      <>
       {/* Estimated ROI by campaign — same campaignRoi selector as the tile above */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Estimated ROI by campaign
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Estimated ROI by campaign"
+          description="Attributed business value against allocated spend, for live and completed campaigns in scope. A campaign name opens the campaign."
+          action={roiRows.length > 0 ? <CountChip>{plural(roiRows.length, "campaign")}</CountChip> : undefined}
+        />
         <CardContent>
           {roiRows.length === 0 ? (
             <EmptyState
               icon={Gauge}
               title="No live or completed campaigns in scope"
-              hint="ROI joins committed spend against attributed business value. Widen the filters to find a measured campaign."
+              hint="ROI joins allocated spend against attributed business value. Widen the filters to find a measured campaign."
             />
           ) : (
             <Table>
@@ -931,7 +1197,7 @@ function PerformanceContent() {
                       <StatusBadge status={campaign.status} />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {compactCurrency.format(spend)}
+                      <Masked locked={spendHidden} value={compactCurrency.format(spend)} />
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {roi !== null ? compactCurrency.format(attributedValue) : "—"}
@@ -962,17 +1228,17 @@ function PerformanceContent() {
 
       {/* Cost metrics — CPL / CAC / CPA / ROAS (FR-MA-04) */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Cost metrics by campaign
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Cost metrics by campaign"
+          description="Cost per lead, per acquisition and per conversion, and the return on what was allocated. A dash means the ratio has no volume behind it."
+          action={costRows.length > 0 ? <CountChip>{plural(costRows.length, "campaign")}</CountChip> : undefined}
+        />
         <CardContent>
           {costRows.length === 0 ? (
             <EmptyState
               icon={Coins}
               title="No live or completed campaigns in scope"
-              hint="Cost metrics divide committed spend by the volumes a campaign's own fact rows report. Widen the filters to find one."
+              hint="Cost metrics divide allocated spend by the volumes a campaign's own fact rows report. Widen the filters to find one."
             />
           ) : (
             <div className="space-y-3">
@@ -1017,7 +1283,7 @@ function PerformanceContent() {
                           </div>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {compactCurrency.format(cost.spend)}
+                          <Masked locked={spendHidden} value={compactCurrency.format(cost.spend)} />
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {fmtCostRatio(cost.cpl)}
@@ -1048,7 +1314,7 @@ function PerformanceContent() {
                 </TableBody>
               </Table>
               <p className="text-xs text-muted-foreground">
-                CPL is committed spend per lead-type conversion (registrations,
+                CPL is allocated spend per lead-type conversion (registrations,
                 sign-ups); CAC is spend per acquisition (pre-orders, orders);
                 CPA is spend per conversion-tier action of any kind; ROAS is
                 attributed business value per unit of spend. An em dash means
@@ -1060,11 +1326,16 @@ function PerformanceContent() {
         </CardContent>
       </Card>
 
+      </>
+      )}
+
       {/* Anomalies — each campaign judged against its own history (FR-MA-06) */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Anomalies</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Anomalies"
+          description={`The latest reported week against each campaign's own trailing ${ANOMALY_TRAILING_WEEKS}-week mean, largest deviation first.`}
+          action={anomalies.length > 0 ? <CountChip>{anomalies.length} flagged</CountChip> : undefined}
+        />
         <CardContent>
           {anomalies.length === 0 ? (
             <EmptyState
@@ -1124,7 +1395,27 @@ function PerformanceContent() {
 
       {/* Weekly trends */}
       <div>
-        <h2 className="mb-2 text-sm font-medium">Weekly trends</h2>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <SectionHeading
+            className="min-w-0 flex-1"
+            icon={<TrendingUp />}
+            tone="info"
+            title="Weekly trends"
+            summary={
+              trendCharts.length > 0
+                ? `${plural(trendCharts.length, "metric")} · ${plural(trendWeeks.length, "week")}, ${weekSpan(trendWeeks)}`
+                : undefined
+            }
+          />
+          {trendWindowOptions.length > 1 && (
+            <SegmentedToggle<TrendWindow>
+              label="Trend window"
+              options={trendWindowOptions}
+              value={activeTrendWindow}
+              onChange={setTrendWindow}
+            />
+          )}
+        </div>
         {trendCharts.length === 0 ? (
           <EmptyState
             icon={TrendingUp}
@@ -1133,14 +1424,27 @@ function PerformanceContent() {
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
-            {trendCharts.map(({ metricKey, unit, series }) => (
-              <Card key={metricKey}>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium">
-                    {metricLabel(metricKey)}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
+            {shownTrendCharts.map(({ metricKey, unit, series }) => {
+              const measure = unit === "%" ? "Weekly mean" : "Weekly total";
+              /* The dashed line is the series' own average over the window
+                 shown. A KPI target cannot stand in for it: several KPIs share
+                 one metric key and each target is for a whole period. */
+              const average =
+                series.reduce((sum, point) => sum + point.value, 0) / series.length;
+              return (
+              <ChartCard
+                key={metricKey}
+                title={metricLabel(metricKey)}
+                basis={`${measure} across campaigns in scope · ${plural(series.length, "week")}, ${weekSpan(series)}`}
+                legend={[
+                  { label: measure, colour: PRIMARY },
+                  {
+                    label: "Average for the window",
+                    colour: MUTED,
+                    value: fmtByUnit(average, unit),
+                  },
+                ]}
+              >
                   <div className="h-44">
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={series} margin={{ left: 8, right: 16, top: 8 }}>
@@ -1170,6 +1474,11 @@ function PerformanceContent() {
                             metricLabel(metricKey),
                           ]}
                         />
+                        <ReferenceLine
+                          y={average}
+                          stroke={MUTED}
+                          strokeDasharray="4 4"
+                        />
                         <Line
                           isAnimationActive={false}
                           type="monotone"
@@ -1182,19 +1491,24 @@ function PerformanceContent() {
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
-                </CardContent>
-              </Card>
-            ))}
+              </ChartCard>
+              );
+            })}
           </div>
         )}
       </div>
 
       {/* Channel mix */}
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Channel mix</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <ChartCard
+        title="Channel mix"
+        basis="Volume of additive metrics by channel, largest first, over every reported week in scope. Rates are left out so the shares add up."
+        action={mix.length > 0 ? <CountChip>{plural(mix.length, "channel")}</CountChip> : undefined}
+        legend={
+          mix.length > 0
+            ? [{ label: "Volume", colour: PRIMARY, value: compactNumber.format(mixTotal) }]
+            : undefined
+        }
+      >
           {mix.length === 0 ? (
             <EmptyState
               icon={BarChart3}
@@ -1205,7 +1519,7 @@ function PerformanceContent() {
             <div className="grid gap-4 lg:grid-cols-[1fr_240px]">
               <div className="h-56">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={mix} layout="vertical" margin={{ left: 8, right: 16 }}>
+                  <BarChart data={mix} layout="vertical" margin={{ left: 8, right: 44 }}>
                     <CartesianGrid horizontal={false} stroke="hsl(var(--border))" />
                     <XAxis
                       type="number"
@@ -1230,7 +1544,9 @@ function PerformanceContent() {
                         "Volume",
                       ]}
                     />
-                    <Bar isAnimationActive={false} dataKey="value" fill={PRIMARY} radius={[0, 4, 4, 0]} barSize={16} />
+                    <Bar isAnimationActive={false} dataKey="value" fill={PRIMARY} radius={[0, 6, 6, 0]} barSize={16}>
+                      <LabelList dataKey="value" position="right" formatter={(value: number) => compactNumber.format(value)} {...BAR_LABEL} />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1257,21 +1573,25 @@ function PerformanceContent() {
               </ul>
             </div>
           )}
-        </CardContent>
-      </Card>
+      </ChartCard>
 
       {/* By persona / by message — the same fact rows joined two ways (FR-MA-07) */}
       <div>
-        <h2 className="mb-2 text-sm font-medium">
-          Performance by persona and by message
-        </h2>
+        <SectionHeading
+          className="mb-2"
+          icon={<Users />}
+          title="Performance by persona and by message"
+          summary={`${plural(personaRows.length, "persona")} · ${plural(messageRows.length, "message")}`}
+        />
         {/* Stacked, not side-by-side: both tables carry long names and six
             columns, which cramp badly in a half-width column. */}
-        <div className="grid gap-4">
+        <div className="grid gap-3">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">By persona</CardTitle>
-            </CardHeader>
+            <CardHeading
+              title="By persona"
+              description="Reach, conversions and engagement credited to each persona through the audience its communications were sent to, most conversions first."
+              action={personaRows.length > 0 ? <CountChip>{plural(personaRows.length, "persona")}</CountChip> : undefined}
+            />
             <CardContent>
               {personaRows.length === 0 ? (
                 <EmptyState
@@ -1343,9 +1663,11 @@ function PerformanceContent() {
           </Card>
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">By message</CardTitle>
-            </CardHeader>
+            <CardHeading
+              title="By message"
+              description="The same results credited to the content item each communication carried. A message name opens the content."
+              action={messageRows.length > 0 ? <CountChip>{plural(messageRows.length, "message")}</CountChip> : undefined}
+            />
             <CardContent>
               {messageRows.length === 0 ? (
                 <EmptyState
@@ -1371,15 +1693,25 @@ function PerformanceContent() {
                           {index + 1}
                         </TableCell>
                         <TableCell>
-                          <Link
-                            to={`/content/${row.contentId}`}
-                            className="text-sm font-medium hover:underline"
-                          >
-                            {row.title}
-                          </Link>
-                          <div className="text-xs text-muted-foreground">
-                            {row.contentType} · {row.campaignIds.length} campaign
-                            {row.campaignIds.length === 1 ? "" : "s"}
+                          <div className="flex items-center gap-3">
+                            <DesignThumb
+                              format={MESSAGE_FORMAT[row.contentType] ?? "document"}
+                              seed={row.contentId}
+                              label={row.title}
+                              className="w-14 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <Link
+                                to={`/content/${row.contentId}`}
+                                className="text-sm font-medium hover:underline"
+                              >
+                                {row.title}
+                              </Link>
+                              <div className="text-xs text-muted-foreground">
+                                {row.contentType} · {row.campaignIds.length} campaign
+                                {row.campaignIds.length === 1 ? "" : "s"}
+                              </div>
+                            </div>
                           </div>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
@@ -1412,11 +1744,11 @@ function PerformanceContent() {
 
       {/* Benchmarks — measured rates against external reference data (FR-MA-10) */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Benchmarks — rate metrics vs industry
-          </CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Benchmarks — rate metrics vs industry"
+          description="Each campaign's average rate against the industry median and top quartile for the same metric and channel kind."
+          action={benchmarks.length > 0 ? <CountChip>{plural(benchmarks.length, "comparison")}</CountChip> : undefined}
+        />
         <CardContent>
           {benchmarks.length === 0 ? (
             <EmptyState
@@ -1479,14 +1811,9 @@ function PerformanceContent() {
                       </TableCell>
                       <TableCell>
                         {row.standing ? (
-                          <span
-                            className={cn(
-                              "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium",
-                              BENCHMARK_STANDING_STYLES[row.standing],
-                            )}
-                          >
+                          <StatusBadge status={BENCHMARK_STANDING_TONE[row.standing]}>
                             {BENCHMARK_STANDING_LABELS[row.standing]}
-                          </span>
+                          </StatusBadge>
                         ) : (
                           <span className="text-xs text-muted-foreground">
                             No benchmark
@@ -1513,26 +1840,29 @@ function PerformanceContent() {
 
       {/* Campaign funnel drilldown */}
       <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">Campaign funnel</CardTitle>
-          {drillCampaigns.length > 0 && selectedCampaign && (
-            <Select
-              value={selectedCampaign.id}
-              onValueChange={setSelectedCampaignId}
-            >
-              <SelectTrigger className="h-8 w-64 text-sm">
-                <SelectValue placeholder="Select a campaign" />
-              </SelectTrigger>
-              <SelectContent>
-                {drillCampaigns.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </CardHeader>
+        <CardHeading
+          title="Campaign funnel"
+          description="One campaign's volume by KPI tier, then its weekly series. Each bar is drawn against the largest stage; the figure beside it is the value."
+          action={
+            drillCampaigns.length > 0 && selectedCampaign ? (
+              <Select
+                value={selectedCampaign.id}
+                onValueChange={setSelectedCampaignId}
+              >
+                <SelectTrigger className="h-8 w-64 text-sm" aria-label="Funnel campaign">
+                  <SelectValue placeholder="Select a campaign" />
+                </SelectTrigger>
+                <SelectContent>
+                  {drillCampaigns.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : undefined
+          }
+        />
         <CardContent>
           {drillCampaigns.length === 0 || !selectedCampaign ? (
             <EmptyState
@@ -1581,7 +1911,7 @@ function PerformanceContent() {
                       </span>
                       <div className="h-5 min-w-0 flex-1 rounded bg-muted">
                         <div
-                          className="h-full rounded bg-primary"
+                          className="h-full rounded bg-info"
                           style={{
                             width: `${
                               funnelTop > 0
@@ -1604,11 +1934,16 @@ function PerformanceContent() {
 
               {drillSeries.length > 0 && (
                 <div className="grid gap-4 md:grid-cols-2">
-                  {drillSeries.map(({ metricKey, unit, series }) => (
-                    <div key={metricKey} className="rounded-lg border p-3">
-                      <div className="mb-1 text-xs font-medium text-muted-foreground">
-                        {metricLabel(metricKey)}
-                      </div>
+                  {drillSeries.map(({ metricKey, unit, series }) => {
+                    const measure = unit === "%" ? "Weekly mean" : "Weekly total";
+                    return (
+                    <ChartCard
+                      key={metricKey}
+                      className="shadow-none"
+                      title={metricLabel(metricKey)}
+                      basis={`${measure} for this campaign · ${plural(series.length, "week")}, ${weekSpan(series)}`}
+                      legend={[{ label: measure, colour: PRIMARY }]}
+                    >
                       <div className="h-32">
                         <ResponsiveContainer width="100%" height="100%">
                           <LineChart
@@ -1652,8 +1987,9 @@ function PerformanceContent() {
                           </LineChart>
                         </ResponsiveContainer>
                       </div>
-                    </div>
-                  ))}
+                    </ChartCard>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1661,34 +1997,39 @@ function PerformanceContent() {
         </CardContent>
       </Card>
 
-      {/* Attribution — pluggable calculators over identical touchpoint data */}
+      {/* Attribution — pluggable calculators over identical touchpoint data.
+          PERF-003: not for store roles. */}
+      {!storeRole && (
       <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">Attribution</CardTitle>
-          {drillCampaigns.length > 0 && attributionCampaign && (
-            <Select
-              value={attributionCampaign.id}
-              onValueChange={setAttributionCampaignId}
-            >
-              <SelectTrigger className="h-8 w-64 text-sm">
-                <SelectValue placeholder="Select a campaign" />
-              </SelectTrigger>
-              <SelectContent>
-                {drillCampaigns.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </CardHeader>
+        <CardHeading
+          title="Attribution"
+          description="One campaign's conversions split across its channels under five models, all reading the same touchpoints."
+          action={
+            drillCampaigns.length > 0 && attributionCampaign ? (
+              <Select
+                value={attributionCampaign.id}
+                onValueChange={setAttributionCampaignId}
+              >
+                <SelectTrigger className="h-8 w-64 text-sm" aria-label="Attribution campaign">
+                  <SelectValue placeholder="Select a campaign" />
+                </SelectTrigger>
+                <SelectContent>
+                  {drillCampaigns.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : undefined
+          }
+        />
         <CardContent>
           {drillCampaigns.length === 0 || !attributionCampaign ? (
             <EmptyState
               icon={Network}
               title="No live or completed campaigns in scope"
-              hint="Attribution runs over campaigns whose channel executions have shipped. Widen the filters to find one."
+              hint="Attribution runs over live and completed campaigns. Widen the filters to find one."
             />
           ) : attributionTouchpointCount === 0 ? (
             <EmptyState
@@ -1739,6 +2080,25 @@ function PerformanceContent() {
                 </TabsList>
               </Tabs>
 
+              <ChartCard
+                className="shadow-none"
+                title={`Credit by channel, ${attributionModelLabel}`}
+                basis={`${
+                  attributionConversionTotal > 0
+                    ? "Conversions credited to each channel"
+                    : "Share of credit given to each channel"
+                } under the chosen model, largest first · ${plural(attributionTouchpointCount, "touchpoint")}`}
+                legend={[
+                  {
+                    label: attributionConversionTotal > 0 ? "Credited conversions" : "Credit share",
+                    colour: PRIMARY,
+                    value:
+                      attributionConversionTotal > 0
+                        ? wholeNumber.format(attributionConversionTotal)
+                        : undefined,
+                  },
+                ]}
+              >
               <div className="h-48">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
@@ -1784,12 +2144,13 @@ function PerformanceContent() {
                       isAnimationActive={false}
                       dataKey="credit"
                       fill={PRIMARY}
-                      radius={[0, 4, 4, 0]}
+                      radius={[0, 6, 6, 0]}
                       barSize={16}
                     />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+              </ChartCard>
 
               <Table>
                 <TableHeader>
@@ -1832,7 +2193,9 @@ function PerformanceContent() {
 
               <p className="text-xs text-muted-foreground">
                 Same touchpoints, different lenses — models are pluggable
-                calculators over identical event data
+                calculators over identical event data. A touchpoint is any
+                channel execution that did not fail, weighted by its status:
+                sent 1, sending 0.75, queued 0.5, draft 0.25.
               </p>
 
               {/* Model limitations — what each lens cannot see (FR-MA-03) */}
@@ -1887,12 +2250,15 @@ function PerformanceContent() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Playbook patterns — what worked, with the evidence attached (FR-MA-10) */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Playbook patterns</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Playbook patterns"
+          description="What worked on past campaigns, strongest observed lift first, with the campaigns it was seen on."
+          action={patterns.length > 0 ? <CountChip>{plural(patterns.length, "pattern")}</CountChip> : undefined}
+        />
         <CardContent>
           {patterns.length === 0 ? (
             <EmptyState
@@ -1972,9 +2338,10 @@ function PerformanceContent() {
 
       {/* Learn loop — recommendations derived from this page's own numbers (FR-MA-08) */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Learn loop</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Learn loop"
+          className="pb-2"
+        />
         <CardContent>
           {learnings.length === 0 ? (
             <EmptyState
@@ -2026,6 +2393,28 @@ function PerformanceContent() {
           )}
         </CardContent>
       </Card>
+
+      {openKpi && (
+        <KpiDetailSheet
+          kpi={openKpi.kpi}
+          attainment={openKpi.attainment}
+          status={openKpi.status}
+          tone={KPI_STATUS_TONE[openKpi.status]}
+          metricName={metricLabel(openKpi.kpi.metricKey)}
+          tierName={TIER_LABELS[openKpi.kpi.tier]}
+          ownerLabel={
+            openKpi.kpi.attachedTo?.campaignId
+              ? "Campaign"
+              : openKpi.kpi.attachedTo?.strategyId
+                ? "Strategy"
+                : "Owner"
+          }
+          owner={kpiOwner(openKpi.kpi)}
+          weeks={kpiWeeklyResults(db, openKpi.kpi)}
+          formatValue={(value) => fmtByUnit(value, openKpi.kpi.unit)}
+          onClose={() => setOpenKpiId(null)}
+        />
+      )}
     </div>
   );
 }

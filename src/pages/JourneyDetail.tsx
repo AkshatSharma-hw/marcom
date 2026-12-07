@@ -37,12 +37,17 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { JourneyCanvas } from "@/components/marcomm/JourneyCanvas";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
+import { distinctKinds } from "@/components/communications/channelFormat";
+import { CommunicationPreview } from "@/components/communications/CommunicationPreview";
+import { SendSchedule } from "@/components/communications/SendSchedule";
+import { CountChip } from "@/components/platform/CountChip";
 import {
   RecordDetailHeader,
   RecordDetailPage,
   RecordNotFound,
 } from "@/components/marcomm/RecordDetail";
 import { Badge } from "@/components/ui/badge";
+import { CardHeading } from "@/components/platform/CardHeading";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
@@ -77,6 +82,7 @@ export default function JourneyDetail() {
       <RecordNotFound
         icon={GitBranch}
         noun="journey"
+        collection="journeys"
         id={id}
         backTo="/journeys"
         backLabel="journeys"
@@ -131,6 +137,23 @@ export default function JourneyDetail() {
       : null;
 
   const isCurrent = versions[0]?.id === journey.id;
+
+  /* The communications the send steps resolve to, each once, for the schedule
+     under the table. They are the records the table already lists, and every
+     label the schedule draws goes through `subjectOf`. */
+  const referencedCommunications = referenced
+    .map((r) => r.communication)
+    .filter((c): c is Communication => c !== null)
+    .filter((c, index, list) => list.findIndex((other) => other.id === c.id) === index);
+  const isMasked = (c: Communication): boolean => c.classification === "Restricted" && !canReadRestricted;
+  const channelNameOf = (cid: string): string => db.channels.find((ch) => ch.id === cid)?.name ?? cid;
+  const selectedKinds = selectedCommunication
+    ? distinctKinds(
+        db.channelExecutions
+          .filter((x) => x.communicationId === selectedCommunication.id)
+          .map((x) => db.channels.find((ch) => ch.id === x.channelId)?.channelKind),
+      )
+    : [];
 
   const facts: { label: string; value: string }[] = [
     { label: "Audience", value: audienceName },
@@ -208,12 +231,7 @@ export default function JourneyDetail() {
       {/* Version lineage. Published journeys are immutable, so an older version
           is not stale — it is pinned to whoever entered on it. */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-1.5 text-sm font-medium">
-            <History className="h-3.5 w-3.5" />
-            Version history
-          </CardTitle>
-        </CardHeader>
+        <CardHeading title="Version history" icon={<History />} className="pb-2" />
         <CardContent className="pb-4">
           {versions.length < (versions[0]?.version ?? 0) && (
             <p className="mb-2 text-xs tabular-nums text-muted-foreground">
@@ -239,7 +257,7 @@ export default function JourneyDetail() {
                   ) : (
                     <Link
                       to={`/journeys/${v.id}`}
-                      className="text-sm text-primary underline-offset-2 hover:underline"
+                      className="text-sm text-info underline-offset-2 hover:underline"
                     >
                       {v.id}
                     </Link>
@@ -290,7 +308,7 @@ export default function JourneyDetail() {
             <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {selectedNode ? "Selected step" : "Step inspector"}
             </div>
-            <CardTitle className="text-base font-medium">
+            <CardTitle>
               {selectedNode
                 ? selectedCommunication
                   ? subjectOf(selectedCommunication)
@@ -392,6 +410,20 @@ export default function JourneyDetail() {
                         {stakeholderName(selectedCommunication.ownerStakeholderId)}
                       </span>
                     </div>
+                    <div className="border-t pt-3">
+                      <CommunicationPreview
+                        seed={selectedCommunication.id}
+                        subject={subjectOf(selectedCommunication)}
+                        body={isMasked(selectedCommunication) ? undefined : selectedCommunication.body}
+                        masked={isMasked(selectedCommunication)}
+                        brand={
+                          db.brands.find(
+                            (b) => b.id === campaignForCommunication(selectedCommunication)?.brandId,
+                          )?.name ?? db.org.name
+                        }
+                        kinds={selectedKinds}
+                      />
+                    </div>
                   </>
                 )}
               </>
@@ -402,9 +434,18 @@ export default function JourneyDetail() {
 
       {/* Communications this journey references. */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Communications referenced</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Communications referenced"
+          description="One row per send step, with the communication it names. Select a subject to open its record."
+          right={
+            <>
+              <CountChip>
+                {referenced.length - unresolved.length} of {referenced.length} resolved
+              </CountChip>
+            </>
+          }
+          className="pb-2"
+        />
         <CardContent className="p-0 pt-0">
           {referenced.length === 0 ? (
             <div className="p-4">
@@ -439,7 +480,7 @@ export default function JourneyDetail() {
                       <TableRow key={node.id}>
                         <TableCell className="font-medium">
                           {node.label}
-                          <div className="mt-0.5 text-xs text-muted-foreground">
+                          <div className="mt-0.5 font-mono text-xs font-normal text-muted-foreground">
                             {node.id}
                           </div>
                         </TableCell>
@@ -452,7 +493,7 @@ export default function JourneyDetail() {
                                   this role cannot read. */}
                               <Link
                                 to={`/communications/${communication.id}`}
-                                className="text-primary underline-offset-2 hover:underline"
+                                className="text-info underline-offset-2 hover:underline"
                               >
                                 {subjectOf(communication)}
                               </Link>
@@ -471,7 +512,7 @@ export default function JourneyDetail() {
                           {campaign ? (
                             <Link
                               to={`/campaigns/${campaign.id}`}
-                              className="text-primary underline-offset-2 hover:underline"
+                              className="text-info underline-offset-2 hover:underline"
                             >
                               {campaign.name}
                             </Link>
@@ -537,11 +578,25 @@ export default function JourneyDetail() {
         </CardContent>
       </Card>
 
+      {/* When the referenced communications are scheduled to send. The journey
+          itself holds waits, not dates, so these are the only dates it touches. */}
+      {referencedCommunications.length > 0 && (
+        <SendSchedule
+          title="Scheduled sends of the referenced communications"
+          communications={referencedCommunications}
+          executions={db.channelExecutions}
+          subjectFor={subjectOf}
+          audienceName={audienceNameOf}
+          channelName={channelNameOf}
+        />
+      )}
+
       {/* Audience the definition targets. */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Audience</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Audience"
+          className="pb-2"
+        />
         <CardContent className="pb-4">
           {!audience ? (
             <EmptyState
@@ -556,7 +611,7 @@ export default function JourneyDetail() {
                   {canSeeNav(role, "audiences") ? (
                     <Link
                       to="/audiences"
-                      className="text-primary underline-offset-2 hover:underline"
+                      className="text-info underline-offset-2 hover:underline"
                     >
                       {audience.name}
                     </Link>

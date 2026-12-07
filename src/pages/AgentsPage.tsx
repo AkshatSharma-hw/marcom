@@ -45,6 +45,7 @@ import { EmptyState } from "@/components/marcomm/EmptyState";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 
 import { useLiveDB } from "@/data/useLiveDB";
+import { agentsFor } from "@/data/enterprise/agentScope";
 import {
   acceptanceRate,
   agentStatus,
@@ -104,7 +105,7 @@ const TONE_STYLES: Record<Tone, string> = {
   warning: "bg-warning/10 text-warning border-warning/20",
   muted: "bg-muted text-muted-foreground border-border",
   destructive: "bg-destructive/10 text-destructive border-destructive/20",
-  info: "bg-primary/10 text-primary border-primary/20",
+  info: "bg-info/10 text-info border-info/20",
 };
 
 /**
@@ -357,7 +358,7 @@ function AgentOperations({
               aria-label={`${acceptance.accepted} of ${acceptance.produced} produced records accepted`}
             >
               <div
-                className="h-full rounded-full bg-primary"
+                className="h-full rounded-full bg-info"
                 style={{ width: `${acceptance.rate * 100}%` }}
               />
             </div>
@@ -430,7 +431,7 @@ function AgentOperations({
           {output && (
             <Link
               to={output.to}
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
             >
               {output.label}
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -546,7 +547,7 @@ function AgentCard({
             <Link
               key={surface.to}
               to={surface.to}
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
             >
               {surface.label}
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -574,21 +575,23 @@ function AgentsPageContent() {
   const db = useLiveDB();
   const { role } = useRole();
 
+  /* AGENT-001: an agency is shown the content and asset agents only. */
+  const agents = useMemo(() => agentsFor(role, db.marcomAgents), [db.marcomAgents, role]);
   const groups = useMemo(
-    () => groupByEntryStage(db.marcomAgents, db.lifecycleStages),
-    [db],
+    () => groupByEntryStage(agents, db.lifecycleStages),
+    [agents, db.lifecycleStages],
   );
 
-  const liveCount = db.marcomAgents.filter((a) => a.status === "live").length;
+  const liveCount = agents.filter((a) => a.status === "live").length;
 
   return (
     <div className="space-y-4 p-6">
       <PageHeader
         title="Agent catalogue"
-        description={`${db.marcomAgents.length} agents span the Brand to Demand lifecycle — every one proposes, a named approver decides.`}
+        description={`${agents.length} agents span the Brand to Demand lifecycle — every one proposes, a named approver decides.`}
       />
 
-      {db.marcomAgents.length === 0 ? (
+      {agents.length === 0 ? (
         <EmptyState
           icon={Bot}
           title="No agents defined"
@@ -603,14 +606,14 @@ function AgentsPageContent() {
                   className="h-4 w-4 text-violet-600 dark:text-violet-400"
                   aria-hidden="true"
                 />
-                <CardTitle className="text-sm font-medium">
+                <CardTitle>
                   How to read this catalogue
                 </CardTitle>
               </div>
             </CardHeader>
             <CardContent className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
               <p>
-                {db.marcomAgents.length} agents cover the {db.lifecycleStages.length}{" "}
+                {agents.length} agents cover the {db.lifecycleStages.length}{" "}
                 lifecycle stages; {liveCount} run end-to-end on seeded data today.
                 Agents are grouped by the stage they enter the lifecycle at, and each
                 card lists every stage it owns. No agent approves its own work — the

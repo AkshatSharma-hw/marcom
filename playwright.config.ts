@@ -1,9 +1,23 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
+ * The port the suite runs against.
+ *
+ * ENG-003: the suite always starts its own server, on the `default` pack, and
+ * never reuses one. A dev server started by hand on 8091 serves the pack in
+ * `.env.development`, so reusing it failed every named record (twelve failures
+ * instead of the true result). The suite's port is 8092 unless E2E_PORT names
+ * another, so a running dev server is left alone.
+ *
+ * ENG-006: the server binds to 127.0.0.1 and the suite browses 127.0.0.1, so a
+ * machine or CI runner without IPv6 still runs it.
+ */
+const PORT = process.env.E2E_PORT ? Number(process.env.E2E_PORT) : 8092;
+const HOST = "127.0.0.1";
+
+/**
  * E2E smoke config for the MarComm demo app.
- * The app serves under /marcomm/ on the Vite dev server (port 8091); an
- * already-running dev server is reused rather than restarted.
+ * The app serves under /marcomm/ on a Vite dev server of the suite's own.
  */
 export default defineConfig({
   testDir: "./e2e",
@@ -13,7 +27,7 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:8091/marcomm/",
+    baseURL: `http://${HOST}:${PORT}/marcomm/`,
     trace: "retain-on-failure",
   },
   projects: [
@@ -36,8 +50,9 @@ export default defineConfig({
      * Verifying a specific pack renders is a separate run:
      *   VITE_DEMO_PACK=renewable npm run dev   (then point Playwright at it)
      */
-    command: "VITE_DEMO_PACK=default npm run dev",
-    port: 8091,
-    reuseExistingServer: true,
+    // vite.config.ts takes its port from PORT and its host from VITE_HOST.
+    command: `PORT=${PORT} VITE_HOST=${HOST} VITE_DEMO_PACK=default npm run dev`,
+    url: `http://${HOST}:${PORT}/marcomm/`,
+    reuseExistingServer: false,
   },
 });

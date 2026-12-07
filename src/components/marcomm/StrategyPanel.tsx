@@ -31,7 +31,7 @@ import {
   Target,
   TriangleAlert,
 } from "lucide-react";
-import { getSeedDB } from "@/data/seed";
+import { useLiveDB } from "@/data/useLiveDB";
 import type { KPI, MessagingHouse } from "@/data/types";
 import {
   kpiAttainment,
@@ -39,7 +39,8 @@ import {
   strategiesInScope,
   strategyAlignment,
 } from "@/data/selectors";
-import { fmtCurrency } from "@/lib/format";
+import { fmtUnitMoney } from "@/lib/format";
+import { isMoneyUnit } from "@/lib/money";
 import { useScope } from "@/lib/scope";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
@@ -49,7 +50,8 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -62,8 +64,8 @@ import {
 } from "@/components/ui/table";
 
 function formatKpiValue(value: number, kpi: KPI): string {
-  if (kpi.unit === "USD") {
-    return fmtCurrency(value);
+  if (isMoneyUnit(kpi.unit)) {
+    return fmtUnitMoney(value, kpi.unit);
   }
   if (kpi.unit === "%") {
     return `${value.toFixed(1)}%`;
@@ -81,23 +83,23 @@ function formatKpiValue(value: number, kpi: KPI): string {
  * is exactly what they are — a term and the guidance for filling it in.
  */
 function FrameworkLibrary() {
-  const db = getSeedDB();
+  const db = useLiveDB();
   const frameworks = db.positioningFrameworks;
   if (frameworks.length === 0) return null;
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Library className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          Framework library ({frameworks.length})
-        </CardTitle>
-        <p className="text-sm text-muted-foreground">
-          The frameworks a strategist can author positioning against. A framework is
-          reference data — a named set of field prompts — so the same strategy can be
-          expressed in whichever frame the business unit already works in.
-        </p>
-      </CardHeader>
+      <CardHeading
+        icon={<Library />}
+        title={<>Framework library ({frameworks.length})</>}
+        description={
+          <>
+            The frameworks a strategist can author positioning against. A framework is
+            reference data — a named set of field prompts — so the same strategy can be
+            expressed in whichever frame the business unit already works in.
+          </>
+        }
+      />
       <CardContent>
         <Accordion type="multiple" className="w-full">
           {frameworks.map((framework) => (
@@ -220,7 +222,7 @@ function MarketIntelLink() {
       <Radar className="mr-1.5 inline h-3.5 w-3.5 align-text-bottom" aria-hidden="true" />
       Market sizing, trends, share of voice and competitor watch now sit under Understand
       on{" "}
-      <Link to="/market" className="font-medium text-primary hover:underline">
+      <Link to="/market" className="font-medium text-info hover:underline">
         Market intelligence
       </Link>
       , alongside audiences and personas.
@@ -239,7 +241,7 @@ function OrphanChip() {
 }
 
 export function StrategyPanel() {
-  const db = getSeedDB();
+  const db = useLiveDB();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = { brandId, businessUnitId, regionId };
 
@@ -281,15 +283,17 @@ export function StrategyPanel() {
         const house = db.messagingHouses.find((h) => h.strategyId === strategy.id);
         return (
           <Card key={strategy.id}>
-            <CardHeader className="pb-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-base">{strategy.title}</CardTitle>
-                <Badge variant="outline">{strategy.horizon}</Badge>
-                <span className="text-xs text-muted-foreground">
-                  {businessUnitName(strategy.businessUnitId)}
-                </span>
-              </div>
-            </CardHeader>
+            <CardHeading
+              title={<>{strategy.title}</>}
+              beside={
+                <>
+                  <Badge variant="outline">{strategy.horizon}</Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {businessUnitName(strategy.businessUnitId)}
+                  </span>
+                </>
+              }
+            />
             <CardContent className="space-y-4">
               {/* Positioning */}
               {strategy.positioning && (
@@ -428,7 +432,7 @@ export function StrategyPanel() {
                         <li key={campaign.id} className="flex items-center gap-2 text-sm">
                           <Link
                             to={`/campaigns/${campaign.id}`}
-                            className="text-primary hover:underline"
+                            className="text-info hover:underline"
                           >
                             {campaign.name}
                           </Link>
@@ -447,19 +451,18 @@ export function StrategyPanel() {
       {/* Orphan campaigns */}
       {orphans.length > 0 && (
         <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <TriangleAlert className="h-4 w-4 text-warning" aria-hidden="true" />
-              Campaigns without a strategy ({orphans.length})
-            </CardTitle>
-          </CardHeader>
+          <CardHeading
+            icon={<TriangleAlert />}
+            tone="warning"
+            title={<>Campaigns without a strategy ({orphans.length})</>}
+          />
           <CardContent>
             <ul className="space-y-1.5">
               {orphans.map((campaign) => (
                 <li key={campaign.id} className="flex flex-wrap items-center gap-2 text-sm">
                   <Link
                     to={`/campaigns/${campaign.id}`}
-                    className="text-primary hover:underline"
+                    className="text-info hover:underline"
                   >
                     {campaign.name}
                   </Link>

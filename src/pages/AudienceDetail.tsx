@@ -37,6 +37,7 @@ import type {
 import { useRole, type AppRole } from "@/lib/rbac";
 import { isAgencyRestricted, agencyScopeForRole } from "@/lib/agencyScope";
 import { fmtCompact, fmtDate, plural } from "@/lib/format";
+import { ruleText } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 import {
   KindChip,
@@ -44,6 +45,7 @@ import {
   LowConsentChip,
   ReasonChip,
 } from "@/components/marcomm/AudienceChips";
+import { CHART_PRIMARY } from "@/lib/chartPalette";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 
 import {
@@ -51,12 +53,17 @@ import {
   RecordDetailPage,
   RecordNotFound,
 } from "@/components/marcomm/RecordDetail";
+import { MaskMark } from "@/components/marcomm/Masked";
+import { ChartCard } from "@/components/platform/ChartCard";
+import { CountChip } from "@/components/platform/CountChip";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { canSeeField } from "@/data/enterprise/accessMasking";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { OriginChip } from "@/components/marcomm/OriginChip";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import {
   Table,
@@ -137,6 +144,7 @@ export default function AudienceDetail() {
       <RecordNotFound
         icon={UsersRound}
         noun="audience"
+        collection="audiences"
         id={id}
         backTo="/audiences"
         backLabel="audiences"
@@ -159,6 +167,11 @@ export default function AudienceDetail() {
     (sid) => !db.segments.some((s) => s.id === sid),
   );
   const totalPopulation = audienceTotalSize(db, audience);
+  /* The same per-segment figure the table under the chart prints, ranked. */
+  const segmentBars = segments
+    .map((segment) => ({ segment, size: segmentSize(db, segment.id) }))
+    .sort((a, b) => b.size - a.size);
+  const largestSegment = Math.max(1, ...segmentBars.map((bar) => bar.size));
 
   const comms = communicationsTargeting(db, audience.id);
   const personas = db.customerPersonas
@@ -274,12 +287,35 @@ export default function AudienceDetail() {
         {/* Composition — the segments, and who they describe            */}
         {/* ---------------------------------------------------------- */}
         <TabsContent value="composition" className="space-y-4">
+          {/* Only with two or more segments: one bar is not a comparison. */}
+          {segments.length > 1 && (
+            <ChartCard
+              title="Population by segment"
+              basis="Population of each composed segment as recorded now, largest first. The audience figure is their sum and is not deduplicated."
+              action={<CountChip>{plural(segments.length, "segment")}</CountChip>}
+              legend={[{ label: "Segment population", colour: CHART_PRIMARY }]}
+            >
+              <ul className="space-y-1.5" data-testid="segment-population-chart">
+                {segmentBars.map(({ segment, size }) => (
+                  <li key={segment.id} className="grid grid-cols-[minmax(6rem,14rem)_1fr_4rem] items-center gap-2 text-xs">
+                    <span className="truncate">{segment.name}</span>
+                    <span className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                      <span
+                        className="block h-full rounded-full"
+                        style={{ width: `${(size / largestSegment) * 100}%`, backgroundColor: CHART_PRIMARY }}
+                      />
+                    </span>
+                    <span className="text-right tabular-nums">{fmtCompact(size)}</span>
+                  </li>
+                ))}
+              </ul>
+            </ChartCard>
+          )}
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Segments ({segments.length})
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Segments ({segments.length})</>}
+              className="pb-2"
+            />
             <CardContent className="p-0 pt-0">
               {segments.length === 0 ? (
                 <div className="p-4">
@@ -313,8 +349,8 @@ export default function AudienceDetail() {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <span className="break-all font-mono text-xs text-muted-foreground">
-                              {s.criteria}
+                            <span className="text-xs text-muted-foreground" title={s.criteria}>
+                              {ruleText(s.criteria, db)}
                             </span>
                           </TableCell>
                           <TableCell
@@ -357,11 +393,10 @@ export default function AudienceDetail() {
           </Card>
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Customer personas ({personas.length})
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Customer personas ({personas.length})</>}
+              className="pb-2"
+            />
             <CardContent className="pb-4">
               {personas.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
@@ -386,12 +421,16 @@ export default function AudienceDetail() {
                           {p.demographics}
                         </div>
                       </div>
-                      <span
-                        className="text-xs tabular-nums text-muted-foreground"
-                        title={`${p.cohortSize.toLocaleString(DEFAULT_LOCALE)} profiles in the cohort, ${p.consentedPct}% consented`}
-                      >
-                        {fmtCompact(p.cohortSize)} cohort · {p.consentedPct}% consented
-                      </span>
+                      {canSeeField(role, "persona.cohort") ? (
+                        <span
+                          className="text-xs tabular-nums text-muted-foreground"
+                          title={`${p.cohortSize.toLocaleString(DEFAULT_LOCALE)} profiles in the cohort, ${p.consentedPct}% consented`}
+                        >
+                          {fmtCompact(p.cohortSize)} cohort · {p.consentedPct}% consented
+                        </span>
+                      ) : (
+                        <MaskMark />
+                      )}
                       {p.consentedPct < LOW_CONSENT_PCT && <LowConsentChip />}
                     </li>
                   ))}
@@ -406,11 +445,10 @@ export default function AudienceDetail() {
         {/* ---------------------------------------------------------- */}
         <TabsContent value="targeting" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Targeted by communications ({comms.length})
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Targeted by communications ({comms.length})</>}
+              className="pb-2"
+            />
             <CardContent className="p-0 pt-0">
               {comms.length === 0 ? (
                 <div className="p-4">
@@ -444,7 +482,7 @@ export default function AudienceDetail() {
                                 "font-medium",
                                 masked
                                   ? "italic text-muted-foreground hover:underline"
-                                  : "text-primary hover:underline",
+                                  : "text-info hover:underline",
                               )}
                             >
                               {subjectFor(c)}
@@ -467,7 +505,7 @@ export default function AudienceDetail() {
                             {campaign ? (
                               <Link
                                 to={`/campaigns/${campaign.id}`}
-                                className="text-primary hover:underline"
+                                className="text-info hover:underline"
                               >
                                 {campaign.name}
                               </Link>
@@ -493,11 +531,10 @@ export default function AudienceDetail() {
         {/* ---------------------------------------------------------- */}
         <TabsContent value="consent" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Consent by segment and channel ({consentRows.length})
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Consent by segment and channel ({consentRows.length})</>}
+              className="pb-2"
+            />
             <CardContent className="p-0 pt-0">
               {consentRows.length === 0 ? (
                 <div className="p-4">
@@ -576,11 +613,10 @@ export default function AudienceDetail() {
           </Card>
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Suppression ({applyingSuppressions.length} applying)
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Suppression ({applyingSuppressions.length} applying)</>}
+              className="pb-2"
+            />
             <CardContent className="p-0 pt-0">
               {applyingSuppressions.length === 0 ? (
                 <div className="p-4">

@@ -16,19 +16,23 @@
  * dimensions, no checksum — and no visual brand evaluation, because nothing
  * visual exists to evaluate. The page says so rather than drawing an empty
  * image frame where a thumbnail would go.
+ *
+ * The one picture on the page is the placement mock-up, and it is not of the
+ * file: it draws the content that embeds the asset, whose type, title and copy
+ * are on record, with placeholder artwork where the asset would sit, and it is
+ * labelled as that.
  */
 
 import { Link, useParams } from "react-router-dom";
 import { Images, ShieldCheck } from "lucide-react";
 
 import { useLiveDB } from "@/data/useLiveDB";
-import { seedAssets } from "@/data/seed/content";
 import { assetImpact } from "@/data/selectors";
 import { EXPIRY_WARNING_DAYS, daysUntil } from "@/lib/assetRights";
 import { ExpiryChip } from "@/components/marcomm/ExpiryChip";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
 import { originOf } from "@/data/selectors/originSelectors";
-import { agencyScopeForRole } from "@/lib/agencyScope";
+import { agencyMaySeeAsset, agencyScopeForRole } from "@/lib/agencyScope";
 import { useRole, type AppRole } from "@/lib/rbac";
 import { fmtDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -44,8 +48,12 @@ import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { OriginChip } from "@/components/marcomm/OriginChip";
 import { AgentActivityRail } from "@/components/marcomm/AgentActivityRail";
+import { AssetPlacementCard } from "@/components/assets/AssetPlacementCard";
+import { useAssetRegister } from "@/components/assets/useAssetRegister";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { cardIconFor } from "@/components/platform/cardIcon";
+import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 /* ------------------------------------------------------------------ */
@@ -135,13 +143,19 @@ function SectionCard({
   count: number;
   children: React.ReactNode;
 }) {
+  // The count rides in the title, so the mark is chosen from the title's words here.
+  const Icon = cardIconFor(title);
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-medium">
-          {title} <span className="tabular-nums text-muted-foreground">({count})</span>
-        </CardTitle>
-      </CardHeader>
+      <CardHeading
+        title={
+          <>
+            {title} <span className="tabular-nums text-muted-foreground">({count})</span>
+          </>
+        }
+        icon={<Icon />}
+        className="pb-2"
+      />
       <CardContent className="space-y-2 pb-4">{children}</CardContent>
     </Card>
   );
@@ -165,7 +179,7 @@ function RelatedRow({
     <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border p-2">
       <span className="flex min-w-0 flex-col gap-0.5">
         {to ? (
-          <Link to={to} className="truncate text-sm font-medium text-primary hover:underline">
+          <Link to={to} className="truncate text-sm font-medium text-info hover:underline">
             {label}
           </Link>
         ) : (
@@ -189,6 +203,8 @@ export default function AssetDetail() {
   const { id } = useParams<{ id: string }>();
   const db = useLiveDB();
   const { role } = useRole();
+  /* ASSET-006: the record shows the shared register's status, as the library row does. */
+  const register = useAssetRegister();
 
   /* Agency users are hard-scoped to assets embedded by their agency's assigned
      campaigns. Runtime uploads (ids outside the seed) stay reachable so an
@@ -198,16 +214,14 @@ export default function AssetDetail() {
      link should still reach a record the list happens to be filtering out. */
   const agencyScope = agencyScopeForRole(db, role);
   const asset = db.assets.find((a) => a.id === id);
-  const isSeedAsset = seedAssets.some((a) => a.id === id);
-  const permitted =
-    asset !== undefined &&
-    (!agencyScope || !isSeedAsset || agencyScope.assetIds.has(asset.id));
+  const permitted = asset !== undefined && (!agencyScope || agencyMaySeeAsset(asset, agencyScope));
 
   if (!asset || !permitted) {
     return (
       <RecordNotFound
         icon={Images}
         noun="asset"
+        collection="assets"
         id={id}
         backTo="/assets"
         backLabel="asset library"
@@ -219,7 +233,8 @@ export default function AssetDetail() {
 
   const brand = db.brands.find((b) => b.id === asset.brandId);
   const brandLabel = brand?.name ?? asset.brandId;
-  const blocker = blockerFor(db, "Asset", asset.id, asset.status);
+  const status = register.statusOf(asset).status;
+  const blocker = blockerFor(db, "Asset", asset.id, status);
   const origin = originOf(db, "Asset", asset.id);
 
   /* ---------------- impact traversal ---------------- */
@@ -308,6 +323,20 @@ export default function AssetDetail() {
       label: "Last updated",
       value: <span className="tabular-nums">{fmtDate(asset.updatedAt)}</span>,
     },
+    /* XC-004: who put it in market, and the note they gave in the confirm. */
+    ...(asset.placedBy
+      ? [{
+          label: "Marked in use",
+          value: (
+            <span>
+              {db.stakeholders.find((s) => s.id === asset.placedBy)?.name ?? asset.placedBy}
+              {asset.placedOn ? `, ${fmtDate(asset.placedOn)}` : ""}
+              {asset.placementNote ? `: ${asset.placementNote}` : ""}
+            </span>
+          ),
+          title: asset.placementNote,
+        }]
+      : []),
   ];
 
   return (
@@ -318,7 +347,7 @@ export default function AssetDetail() {
         id={asset.id}
         title={asset.filename}
         description={`${asset.mediaType} · ${brandLabel}`}
-        status={asset.status}
+        status={status}
         blocker={blocker}
         backTo="/assets"
         backLabel="Asset library"
@@ -361,9 +390,10 @@ export default function AssetDetail() {
 
       {/* Rights exposure — the question this page exists to answer. */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Rights exposure</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Rights exposure"
+          className="pb-2"
+        />
         <CardContent className="space-y-2 pb-4">
           {rightsExpiry === undefined ? (
             <p className="text-sm text-muted-foreground">
@@ -425,10 +455,10 @@ export default function AssetDetail() {
                 </p>
               )}
 
-              {lapsed && asset.status !== "Expired" && asset.status !== "Archived" && (
+              {lapsed && status !== "Expired" && status !== "Archived" && (
                 <p className="text-sm text-destructive">
                   The rights window closed {relativeDayPhrase(days ?? 0)} but the asset is
-                  still recorded as {asset.status}. "Mark expired" on the library row is
+                  still recorded as {status}. "Mark expired" on the library row is
                   what reconciles the two.
                 </p>
               )}
@@ -436,6 +466,20 @@ export default function AssetDetail() {
           )}
         </CardContent>
       </Card>
+
+      {/* The frame the asset sits in, with its rights and usage beside it. It is
+          handed the lists already narrowed for this role, so it can name
+          nothing the Impact tab below would not. */}
+      <AssetPlacementCard
+        asset={asset}
+        brandLabel={brandLabel}
+        contents={contents}
+        contentVersions={contentVersions}
+        campaignCount={campaigns.length}
+        communicationCount={communications.length}
+        inMarketCount={inMarketCount}
+        days={days}
+      />
 
       <Tabs defaultValue="impact">
         <TabsList>
@@ -543,7 +587,7 @@ export default function AssetDetail() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Link
                         to={`/content/${v.contentId}`}
-                        className="min-w-0 truncate font-medium text-primary hover:underline"
+                        className="min-w-0 truncate font-medium text-info hover:underline"
                       >
                         {contentTitle(v.contentId)} · {v.versionNumber}
                       </Link>
@@ -562,9 +606,10 @@ export default function AssetDetail() {
         {/* ---------------------------------------------------------- */}
         <TabsContent value="record" className="space-y-4">
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">What this record holds</CardTitle>
-            </CardHeader>
+            <CardHeading
+              title="What this record holds"
+              className="pb-2"
+            />
             <CardContent className="space-y-3 pb-4 text-sm text-muted-foreground">
               <p>
                 This is a catalog entry, not a file. Adding an asset to this library records
@@ -598,12 +643,7 @@ export default function AssetDetail() {
           </Card>
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="flex items-center gap-2 text-sm font-medium">
-                <ShieldCheck className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                Brand check coverage
-              </CardTitle>
-            </CardHeader>
+            <CardHeading title="Brand check coverage" icon={<ShieldCheck />} className="pb-2" />
             <CardContent className="space-y-3 pb-4 text-sm text-muted-foreground">
               {brand === undefined ? (
                 <p>
@@ -647,9 +687,9 @@ export default function AssetDetail() {
           <SectionCard title="Approvals on this asset" count={rawImpact.approvals.length}>
             {rawImpact.approvals.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No approval record names this asset. The library&rsquo;s approval gate is a
-                reviewer checklist that moves the status directly, so an Approval row only
-                exists where one was raised explicitly.
+                No approval record names this asset. A submission from the library is
+                reviewed on the asset register&rsquo;s own route (Asset operations,
+                Approval), so an Approval row only exists where one was raised explicitly.
               </p>
             ) : (
               rawImpact.approvals.map((a) => (

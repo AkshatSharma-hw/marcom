@@ -1,22 +1,28 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   Ban,
+  CheckCircle2,
+  Filter,
   GitBranch,
   History,
+  Inbox,
   ListChecks,
+  OctagonAlert,
   Pause,
   Pencil,
   Play,
+  Radio,
   Save,
   ScanSearch,
   Send,
   ShieldCheck,
+  Truck,
   Undo2,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";
 import { campaignsInScope, segmentSize } from "@/data/selectors";
 import {
@@ -31,7 +37,19 @@ import {
   type SendGateDecision,
   type SendLedgerEntry,
 } from "@/data/selectors/sendGate";
+import { channelPushRefusal } from "@/data/selectors/channelPush";
+import {
+  journeyActionMessage,
+  journeyActionNotices,
+  journeyControlRefusal,
+  journeyNoticeRecipients,
+  journeySendBlock,
+} from "@/data/enterprise/journeyLifecycle";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import { useCollection } from "@/store/DataStore";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import type {
+  Brand,
   Brief,
   Campaign,
   Channel,
@@ -40,21 +58,26 @@ import type {
   Communication,
   Journey,
   JourneyNode,
+  Notification,
   Policy,
   SeedDB,
   Segment,
 } from "@/data/types";
 import type { AIReviewResult } from "@/services/ai";
 import { aiService } from "@/services/ai";
-import { useCollection } from "@/store/DataStore";
-import { canSeeNav, useRole, type AppRole } from "@/lib/rbac";
+import { canSeeNav, useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
-import { fmtCompact, fmtDate } from "@/lib/format";
+import { fmtCompact, fmtDate, plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { JourneyCanvas } from "@/components/marcomm/JourneyCanvas";
+import { PreSendSheet } from "@/components/journeys/PreSendSheet";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -76,6 +99,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { reviewPoliciesFor } from "@/lib/policySet";
 
 interface DeliveryRow {
   execution: ChannelExecution;
@@ -87,6 +111,22 @@ interface DeliveryRow {
   blockers: string[];
 }
 
+/** The cards above the delivery pipeline: where each execution stands with the gate. */
+type DeliveryFilter = "all" | "blocked" | "clear" | "launched";
+
+const DELIVERY_FILTER_EMPTY: Record<Exclude<DeliveryFilter, "all">, string> = {
+  blocked: "Nothing is blocked before send",
+  clear: "Nothing is waiting to be pushed",
+  launched: "Nothing has left for its channel yet",
+};
+
+/**
+ * Validation, recall and the gate are pre-launch concerns: an execution that
+ * has already left the building is history, not a draft.
+ */
+const isPreLaunch = (execution: ChannelExecution): boolean =>
+  execution.status === "draft" || execution.status === "queued" || execution.status === "sending";
+
 /**
  * Stable empty seed for the send ledger.
  *
@@ -97,13 +137,13 @@ interface DeliveryRow {
  */
 const NO_LEDGER_SEED: SendLedgerEntry[] = [];
 
-/** Roles allowed to run journey lifecycle controls (mirrors the journeys nav gate). */
-const JOURNEY_MANAGER_ROLES: readonly AppRole[] = [
-  "Campaign Manager",
-  "Internal Comms Manager",
-  "PR Manager",
-  "Platform Admin",
-];
+/**
+ * JRN-002. Journey lifecycle controls (Activate, Pause, Resume, Edit waits, Publish) are
+ * gated per journey by `journeyControlRefusal`: the Campaign Manager runs consumer
+ * journeys, the Internal Comms Manager employee journeys only. Push and recall are gated
+ * per channel by `channelPushRefusal` (JRN-001). The Platform Admin reads the page (XC-020).
+ */
+type JourneyAction = "Activate" | "Pause" | "Resume" | "Publish";
 
 /** Highest numeric suffix for a given id prefix, e.g. maxIdNumber(rows, 'JRN-') → 3. */
 function maxIdNumber(rows: ReadonlyArray<{ id: string }>, prefix: string): number {
@@ -397,9 +437,10 @@ function SegmentHandoff({
             <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               Segment handoff
             </div>
-            <CardTitle className="text-base font-medium">{title}</CardTitle>
+            <CardTitle>{title}</CardTitle>
           </div>
-          <div className="flex flex-wrap justify-end gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <CountChip>{plural(rows.length, "segment")}</CountChip>
             {kinds.map((k) => (
               <Badge key={k} variant="outline" className="shrink-0 capitalize">
                 {k}
@@ -432,7 +473,7 @@ function SegmentHandoff({
                     <TableCell>
                       <div className="font-medium">{r.segment.name}</div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
-                        {r.segment.id} · {r.segment.criteria}
+                        <span className="font-mono">{r.segment.id}</span> · {r.segment.criteria}
                       </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
@@ -471,9 +512,13 @@ function SegmentHandoff({
                 </span>{" "}
                 — {suppressedProfiles} suppressed profile
                 {suppressedProfiles === 1 ? "" : "s"} match this audience and channel
-                mix, and each is removed from every segment export: {removals} removal
-                {removals === 1 ? "" : "s"} applied across {rows.length} segment
-                {rows.length === 1 ? "" : "s"}. Suppression is absolute: no approval,
+                mix, and each is taken away from every segment row: {removals} removal
+                {removals === 1 ? "" : "s"} across {rows.length} segment
+                {rows.length === 1 ? "" : "s"}, so a profile suppressed once can be
+                counted in several rows. The pre-send check removes each suppressed
+                profile once from the audience. Handoff is the figure before the
+                consent floor: the pre-send check holds back a segment under{" "}
+                {MIN_CONSENT_PCT}% opted in. Suppression is absolute: no approval,
                 campaign, or channel connector can re-include a suppressed profile.
                 {withheld.length > 0 && (
                   <>
@@ -487,7 +532,7 @@ function SegmentHandoff({
                 {canOpenAudiences ? (
                   <Link
                     to="/audiences"
-                    className="font-medium text-primary underline-offset-2 hover:underline"
+                    className="font-medium text-info underline-offset-2 hover:underline"
                   >
                     View consent &amp; suppression
                   </Link>
@@ -548,12 +593,11 @@ export default function JourneysChannels() {
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = { brandId, businessUnitId, regionId };
   const { role } = useRole();
-  const canManage = JOURNEY_MANAGER_ROLES.includes(role);
 
-  const journeys = useCollection<Journey>("journeys", getSeedDB().journeys);
+  const journeys = useHeldCollection<Journey>("journeys", getSeedDB().journeys);
   // Same collection id the governance crisis freeze writes to — a push here and
   // a freeze there move the same records.
-  const channelExecutions = useCollection<ChannelExecution>(
+  const channelExecutions = useHeldCollection<ChannelExecution>(
     "channelExecutions",
     getSeedDB().channelExecutions,
   );
@@ -563,7 +607,7 @@ export default function JourneysChannels() {
   // over delivery history the graph already records PLUS anything pushed in
   // this session, so the cap is right on first load rather than pretending
   // every audience is untouched until someone clicks something.
-  const sendLedger = useCollection<SendLedgerEntry>(SEND_LEDGER_COLLECTION, NO_LEDGER_SEED);
+  const sendLedger = useHeldCollection<SendLedgerEntry>(SEND_LEDGER_COLLECTION, NO_LEDGER_SEED);
   const ledger = useMemo(
     () => mergeSendLedger(openingSendLedger(db), sendLedger.records),
     [db, sendLedger.records],
@@ -572,6 +616,10 @@ export default function JourneysChannels() {
   /** Acting identity — the named approver behind every push, recall and launch. */
   const actor = db.stakeholders.find((s) => s.role === role);
   const actorName = actor?.name ?? role;
+
+  // JRN-002. Each lifecycle action tells the journey's owner, its brand's Brand Manager
+  // and, during an incident, the incident lead.
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
   // Published journeys are immutable — a lineage is every version sharing a name.
   // The card grid shows only the latest version per lineage; older versions stay
@@ -599,6 +647,9 @@ export default function JourneysChannels() {
     [lineages],
   );
 
+  const [deliveryFilter, setDeliveryFilter] = useState<DeliveryFilter>("all");
+  /** The execution whose pre-send check is open in the side sheet. */
+  const [checkingId, setCheckingId] = useState<string | null>(null);
   const [selectedJourneyId, setSelectedJourneyId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [editingWaits, setEditingWaits] = useState(false);
@@ -666,11 +717,43 @@ export default function JourneysChannels() {
   /* Lifecycle transitions (Draft→Active, Active⇄Paused)            */
   /* ------------------------------------------------------------ */
 
-  const transition = (journey: Journey, next: Journey["status"], verb: string): void => {
+  /** JRN-002. Whether this role runs the selected journey, and what stops it sending again. */
+  const controlRefusal = selectedJourney ? journeyControlRefusal(db, role, selectedJourney) : null;
+  const canControl = selectedJourney !== null && controlRefusal === null;
+  const sendBlock = selectedJourney ? journeySendBlock(db, selectedJourney) : null;
+  const [confirming, setConfirming] = useState<JourneyAction | null>(null);
+
+  /** Re-checked in every handler, so a hidden or disabled button is not the only guard. */
+  const refuse = (journey: Journey, action: JourneyAction): boolean => {
+    const refusal =
+      journeyControlRefusal(db, role, journey) ??
+      (action === "Pause" ? null : journeySendBlock(db, journey));
+    if (refusal) toast.error(`${journey.name} — not changed`, { description: refusal });
+    return refusal !== null;
+  };
+
+  const notify = (journey: Journey, subject: Pick<Journey, "id" | "name">, action: string, reason: string): void => {
+    const message = journeyActionMessage({ actorName, action, journey: subject, at: DEMO_NOW_ISO, reason });
+    for (const notice of journeyActionNotices({
+      recipientIds: journeyNoticeRecipients(db, db.stakeholders, journey),
+      journey: subject,
+      message,
+      at: DEMO_NOW_ISO,
+      seq: notifications.records.length + 1,
+    })) {
+      notifications.createIn(notice);
+    }
+  };
+
+  const transition = (journey: Journey, action: Exclude<JourneyAction, "Publish">, reason: string): void => {
+    if (refuse(journey, action)) return;
+    const next: Journey["status"] = action === "Pause" ? "Paused" : "Active";
+    const verb = action === "Pause" ? "paused" : action === "Resume" ? "resumed" : "activated";
     journeys.updateIn(journey.id, {
       status: next,
-      updatedAt: new Date().toISOString(),
+      updatedAt: DEMO_NOW_ISO,
     });
+    notify(journey, journey, verb, reason);
     toast.success(`${journey.name} ${verb}`, {
       description: `${journey.id} · v${journey.version} · now ${next}`,
     });
@@ -699,9 +782,9 @@ export default function JourneysChannels() {
    * flight finish on the version they entered on (append-only history, same
    * pattern as the workflow designer).
    */
-  const publishWaitEdits = (): void => {
-    if (!selectedJourney) return;
-    const now = new Date().toISOString();
+  const publishWaitEdits = (reason: string): void => {
+    if (!selectedJourney || refuse(selectedJourney, "Publish")) return;
+    const now = DEMO_NOW_ISO;
     const nextVersion = (selectedVersions[0]?.version ?? selectedJourney.version) + 1;
     const newId = `JRN-${String(maxIdNumber(journeys.records, "JRN-") + 1).padStart(3, "0")}`;
 
@@ -726,6 +809,8 @@ export default function JourneysChannels() {
       createdAt: now,
       updatedAt: now,
     });
+
+    notify(selectedJourney, { id: newId, name: selectedJourney.name }, `published v${nextVersion} of`, reason);
 
     setSelectedJourneyId(newId);
     setSelectedNodeId(null);
@@ -764,6 +849,20 @@ export default function JourneysChannels() {
     .sort((a, b) =>
       (a.execution.scheduledAt ?? "9999").localeCompare(b.execution.scheduledAt ?? "9999", DEFAULT_LOCALE),
     );
+
+  /* Where each delivery stands with the gate, for the cards above the table.
+     The three groups split the rows without overlap, on the same two facts the
+     row itself reads: is it pre-launch, and does the gate hold a blocker. */
+  const deliveryGroup = (row: DeliveryRow): Exclude<DeliveryFilter, "all"> =>
+    !isPreLaunch(row.execution) ? "launched" : row.blockers.length > 0 ? "blocked" : "clear";
+  const deliveryCount = (group: Exclude<DeliveryFilter, "all">): number =>
+    deliveries.filter((row) => deliveryGroup(row) === group).length;
+  const shownDeliveries =
+    deliveryFilter === "all" ? deliveries : deliveries.filter((row) => deliveryGroup(row) === deliveryFilter);
+  const checking = deliveries.find((row) => row.execution.id === checkingId);
+  const checkingVersion = checking?.execution.contentVersionId
+    ? db.contentVersions.find((v) => v.id === checking.execution.contentVersionId)
+    : undefined;
 
   /* ------------------------------------------------------------ */
   /* FR-CO-01 · Brief → execution tasks                            */
@@ -804,6 +903,13 @@ export default function JourneysChannels() {
   /* ------------------------------------------------------------ */
 
   const pushDraft = (row: DeliveryRow): void => {
+    // JRN-001: a role pushes only to the channels it owns. The button is hidden
+    // otherwise, and the rule is re-checked here so no other path gets round it.
+    const refusal = channelPushRefusal(db, role, row.channel);
+    if (refusal) {
+      toast.error(`${row.channel.name} — draft not pushed`, { description: refusal });
+      return;
+    }
     // Re-run the gate at click time rather than trusting the rendered row: the
     // frequency cap counts pushes made in this session, so two clicks in quick
     // succession must be judged against the ledger as it is now, not as it was
@@ -818,7 +924,7 @@ export default function JourneysChannels() {
 
     channelExecutions.updateIn(row.execution.id, {
       status: "queued",
-      updatedAt: new Date().toISOString(),
+      updatedAt: DEMO_NOW_ISO,
     });
 
     // The ledger line is what makes the cap real. It records the contact — the
@@ -841,7 +947,13 @@ export default function JourneysChannels() {
   };
 
   const recallDraft = (row: DeliveryRow): void => {
-    const now = new Date().toISOString();
+    // The same per-channel rule as the push: who may not create it may not recall it.
+    const refusal = channelPushRefusal(db, role, row.channel);
+    if (refusal) {
+      toast.error(`${row.channel.name} — draft not recalled`, { description: refusal });
+      return;
+    }
+    const now = DEMO_NOW_ISO;
     channelExecutions.updateIn(row.execution.id, { status: "draft", updatedAt: now });
     toast.warning(`${row.channel.name} — draft recalled, nothing was published`, {
       description: `${row.execution.id} · ${row.execution.status} → draft · audit-logged to ${actorName} at ${new Date(now).toLocaleTimeString("en-US")}`,
@@ -854,12 +966,8 @@ export default function JourneysChannels() {
 
   const [validations, setValidations] = useState<Record<string, ValidationRun>>({});
 
-  /** Brand guardrails plus every block-enforcement policy (as on content detail). */
-  const reviewPolicies = (brandGuardrailIds: string[] | undefined): Policy[] => {
-    const ids = new Set<string>(brandGuardrailIds ?? []);
-    for (const p of db.policies) if (p.enforcement === "block") ids.add(p.id);
-    return db.policies.filter((p) => ids.has(p.id));
-  };
+  /** CONT-003: the brand's policy set, the same rule as on content detail. */
+  const reviewPolicies = (b: Pick<Brand, "id" | "guardrailPolicyIds">): Policy[] => reviewPoliciesFor(b, db.policies);
 
   const campaignForCommunication = (communication: Communication): Campaign | undefined => {
     const activity = communication.campaignActivityId
@@ -902,9 +1010,9 @@ export default function JourneysChannels() {
         locale: version.locale,
         channelKind: row.channel.channelKind,
         campaignStartDate: campaign?.startDate,
-        reviewDate: new Date().toISOString().slice(0, 10),
+        reviewDate: DEMO_NOW_ISO.slice(0, 10),
       },
-      reviewPolicies(brand.guardrailPolicyIds),
+      reviewPolicies(brand),
       { db },
     );
     setValidations((prev) => ({
@@ -914,7 +1022,7 @@ export default function JourneysChannels() {
         scanned,
         versionId: version.id,
         channelKind: row.channel.channelKind,
-        ranAt: new Date().toISOString(),
+        ranAt: DEMO_NOW_ISO,
       },
     }));
     const blocks = result.findings.filter((f) => f.severity === "block").length;
@@ -977,7 +1085,7 @@ export default function JourneysChannels() {
   }, [db, selectedJourney]);
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-4 p-6">
       <PageHeader
         title="Journeys & channels"
         description="Registered delivery channels and the executions flowing through them"
@@ -987,18 +1095,24 @@ export default function JourneysChannels() {
       {/* Channel registry                                              */}
       {/* ------------------------------------------------------------ */}
       <section className="space-y-3">
-        <h2 className="text-sm font-medium text-muted-foreground">Channel registry</h2>
+        <SectionHeading
+          icon={<Radio />}
+          title="Channel registry"
+          summary={`${plural(db.channels.length, "channel")} · ${plural(deliveries.length, "execution")} in scope`}
+        />
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {db.channels.map((channel) => (
             <Card key={channel.id}>
-              <CardHeader className="pb-2">
-                <div className="flex items-start justify-between gap-2">
-                  <CardTitle className="text-base font-medium">{channel.name}</CardTitle>
+              <CardHeading
+                title={channel.name}
+                icon={<Radio />}
+                right={
                   <Badge variant="outline" className="shrink-0 capitalize">
                     {channel.channelKind}
                   </Badge>
-                </div>
-              </CardHeader>
+                }
+                className="pb-2"
+              />
               <CardContent className="space-y-3">
                 <div className="flex flex-wrap gap-1.5">
                   {channel.capabilities.map((cap) => (
@@ -1034,9 +1148,11 @@ export default function JourneysChannels() {
       {/* Brief → execution tasks (FR-CO-01)                            */}
       {/* ------------------------------------------------------------ */}
       <section className="space-y-3">
-        <h2 className="text-sm font-medium text-muted-foreground">
-          Campaign orchestration
-        </h2>
+        <SectionHeading
+          icon={<ListChecks />}
+          title="Campaign orchestration"
+          summary={`${plural(scopedCampaigns.length, "campaign")} in scope`}
+        />
         {scopedCampaigns.length === 0 ? (
           <EmptyState
             icon={ListChecks}
@@ -1051,7 +1167,7 @@ export default function JourneysChannels() {
                   <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                     Execution plan
                   </div>
-                  <CardTitle className="text-base font-medium">
+                  <CardTitle>
                     Brief → channel-specific execution tasks
                   </CardTitle>
                 </div>
@@ -1158,12 +1274,49 @@ export default function JourneysChannels() {
       {/* Delivery pipeline                                             */}
       {/* ------------------------------------------------------------ */}
       <section className="space-y-3">
-        <h2 className="text-sm font-medium text-muted-foreground">Delivery pipeline</h2>
+        <SectionHeading
+          icon={<Truck />}
+          title="Delivery pipeline"
+          tone={deliveryCount("blocked") > 0 ? "destructive" : "neutral"}
+          summary={`${plural(deliveries.length, "execution")} · ${deliveryCount("blocked")} blocked before send`}
+        />
+        {deliveries.length > 0 && (
+          <StatusFilterCards
+            label="Filter the delivery pipeline by gate position"
+            value={deliveryFilter}
+            onChange={(next) => setDeliveryFilter(next)}
+            options={[
+              { value: "all", label: "All executions", count: deliveries.length, icon: <Inbox /> },
+              {
+                value: "blocked",
+                label: "Blocked before send",
+                count: deliveryCount("blocked"),
+                tone: "destructive",
+                icon: <OctagonAlert />,
+              },
+              {
+                value: "clear",
+                label: "Clear to push",
+                count: deliveryCount("clear"),
+                tone: "success",
+                icon: <CheckCircle2 />,
+              },
+              { value: "launched", label: "Past launch", count: deliveryCount("launched"), icon: <Send /> },
+            ]}
+          />
+        )}
         {deliveries.length === 0 ? (
           <EmptyState
             icon={GitBranch}
             title="No channel executions in this scope"
             hint="Widen the brand, business unit, or region filters in the top bar to see more deliveries."
+          />
+        ) : shownDeliveries.length === 0 && deliveryFilter !== "all" ? (
+          <EmptyState
+            icon={Filter}
+            title={DELIVERY_FILTER_EMPTY[deliveryFilter]}
+            hint={`${plural(deliveries.length, "execution")} in scope, and none is in this position with the gate.`}
+            action={{ label: "Show all executions", onClick: () => setDeliveryFilter("all") }}
           />
         ) : (
           <Card>
@@ -1182,21 +1335,20 @@ export default function JourneysChannels() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {deliveries.map((row) => {
+                  {shownDeliveries.map((row) => {
                     const { execution, communication, channel, blockers } = row;
                     const validation = validations[execution.id];
                     // Validation and recall are pre-launch actions — an execution
                     // that has already left the building is history, not a draft.
-                    const preLaunch =
-                      execution.status === "draft" ||
-                      execution.status === "queued" ||
-                      execution.status === "sending";
+                    const preLaunch = isPreLaunch(execution);
+                    // JRN-001: push and recall show only on the channels this role owns.
+                    const canPushHere = channelPushRefusal(db, role, channel) === null;
                     return (
                       <Fragment key={execution.id}>
                         <TableRow>
                           <TableCell>
                             <div className="font-medium">{subjectOf(communication)}</div>
-                            <div className="mt-0.5 text-xs text-muted-foreground">
+                            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
                               {execution.id}
                             </div>
                           </TableCell>
@@ -1250,6 +1402,14 @@ export default function JourneysChannels() {
                                   {r.reason}
                                 </span>
                               ))}
+                              <button
+                                type="button"
+                                onClick={() => setCheckingId(execution.id)}
+                                aria-label={`View the pre-send check for ${execution.id}`}
+                                className="rounded-sm text-xs text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                View the six checks
+                              </button>
                             </div>
                             )}
                           </TableCell>
@@ -1278,7 +1438,7 @@ export default function JourneysChannels() {
                                     : "no pre-launch action available"}
                                 </span>
                               )}
-                              {canManage && execution.status === "draft" && (
+                              {canPushHere && execution.status === "draft" && (
                                 <Button
                                   size="sm"
                                   className="h-auto justify-start whitespace-normal py-1.5 text-left"
@@ -1294,7 +1454,7 @@ export default function JourneysChannels() {
                                   Push as draft to {channel.name}
                                 </Button>
                               )}
-                              {canManage &&
+                              {canPushHere &&
                                 (execution.status === "queued" ||
                                   execution.status === "sending") && (
                                   <Button
@@ -1376,6 +1536,9 @@ export default function JourneysChannels() {
                   })}
                 </TableBody>
               </Table>
+              <p className="border-t px-4 py-2 text-xs text-muted-foreground tabular-nums">
+                Showing {shownDeliveries.length} of {deliveries.length}
+              </p>
             </CardContent>
           </Card>
         )}
@@ -1391,7 +1554,11 @@ export default function JourneysChannels() {
       {/* Journeys                                                      */}
       {/* ------------------------------------------------------------ */}
       <section className="space-y-3">
-        <h2 className="text-sm font-medium text-muted-foreground">Journeys</h2>
+        <SectionHeading
+          icon={<GitBranch />}
+          title="Journeys"
+          summary={`${plural(latestJourneys.length, "journey")} · ${latestJourneys.filter((j) => j.status === "Active").length} active`}
+        />
         {latestJourneys.length === 0 ? (
           <EmptyState
             icon={GitBranch}
@@ -1416,19 +1583,19 @@ export default function JourneysChannels() {
                       : "transition-colors hover:border-primary/50"
                   }
                 >
-                  <CardHeader className="pb-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <CardTitle className="text-base font-medium">
-                        <Link
-                          to={`/journeys/${journey.id}`}
-                          className="rounded-sm text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {journey.name}
-                        </Link>
-                      </CardTitle>
-                      <StatusBadge status={journey.status} entity="Journey" className="shrink-0" />
-                    </div>
-                  </CardHeader>
+                  <CardHeading
+                    title={
+                      <Link
+                        to={`/journeys/${journey.id}`}
+                        className="rounded-sm text-info underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {journey.name}
+                      </Link>
+                    }
+                    icon={<GitBranch />}
+                    right={<StatusBadge status={journey.status} entity="Journey" className="shrink-0" />}
+                    className="pb-2"
+                  />
                   <CardContent className="space-y-1 text-sm">
                     <div className="flex justify-between gap-2">
                       <span className="text-muted-foreground">Audience</span>
@@ -1463,12 +1630,14 @@ export default function JourneysChannels() {
             {selectedJourney && (
               <>
                 {/* -------------------------------- Lifecycle controls */}
-                {canManage && (
+                {canControl && (
+                  <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     {selectedJourney.status === "Draft" && (
                       <Button
                         size="sm"
-                        onClick={() => transition(selectedJourney, "Active", "activated")}
+                        disabled={sendBlock !== null}
+                        onClick={() => setConfirming("Activate")}
                       >
                         <Play className="mr-1 h-3.5 w-3.5" />
                         Activate
@@ -1478,7 +1647,7 @@ export default function JourneysChannels() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => transition(selectedJourney, "Paused", "paused")}
+                        onClick={() => setConfirming("Pause")}
                       >
                         <Pause className="mr-1 h-3.5 w-3.5" />
                         Pause
@@ -1487,7 +1656,8 @@ export default function JourneysChannels() {
                     {selectedJourney.status === "Paused" && (
                       <Button
                         size="sm"
-                        onClick={() => transition(selectedJourney, "Active", "resumed")}
+                        disabled={sendBlock !== null}
+                        onClick={() => setConfirming("Resume")}
                       >
                         <Play className="mr-1 h-3.5 w-3.5" />
                         Resume
@@ -1500,7 +1670,11 @@ export default function JourneysChannels() {
                             <X className="mr-1 h-3.5 w-3.5" />
                             Cancel
                           </Button>
-                          <Button size="sm" onClick={publishWaitEdits}>
+                          <Button
+                            size="sm"
+                            disabled={sendBlock !== null}
+                            onClick={() => setConfirming("Publish")}
+                          >
                             <Save className="mr-1 h-3.5 w-3.5" />
                             Publish v{(selectedVersions[0]?.version ?? selectedJourney.version) + 1}
                           </Button>
@@ -1512,6 +1686,40 @@ export default function JourneysChannels() {
                         </Button>
                       ))}
                   </div>
+                  {sendBlock &&
+                    (selectedJourney.status !== "Active" || editingWaits) && (
+                      <p className="text-xs text-destructive" data-testid="journey-send-block">
+                        {sendBlock}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {selectedJourney && confirming && (
+                  <DecisionConfirm
+                    open
+                    verb={confirming}
+                    object={
+                      confirming === "Publish"
+                        ? `v${(selectedVersions[0]?.version ?? selectedJourney.version) + 1} of ${selectedJourney.name}`
+                        : selectedJourney.name
+                    }
+                    consequence={
+                      confirming === "Publish"
+                        ? "New entrants will use it."
+                        : confirming === "Pause"
+                          ? `It stops sending to ${audienceName(selectedJourney.audienceId)}.`
+                          : `It sends to ${audienceName(selectedJourney.audienceId)}.`
+                    }
+                    reasonRequired={confirming === "Pause" || confirming === "Resume"}
+                    destructive={confirming === "Pause"}
+                    onConfirm={(reason) => {
+                      const action = confirming;
+                      setConfirming(null);
+                      if (action === "Publish") publishWaitEdits(reason);
+                      else transition(selectedJourney, action, reason);
+                    }}
+                    onCancel={() => setConfirming(null)}
+                  />
                 )}
 
                 {/* -------------------------------- Version history line */}
@@ -1574,7 +1782,7 @@ export default function JourneysChannels() {
                         <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                           Edit waits
                         </div>
-                        <CardTitle className="text-base font-medium">
+                        <CardTitle>
                           Wait durations
                         </CardTitle>
                         <p className="text-xs text-muted-foreground">
@@ -1619,7 +1827,7 @@ export default function JourneysChannels() {
                           <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                             Referenced communication
                           </div>
-                          <CardTitle className="text-base font-medium">
+                          <CardTitle>
                             {subjectOf(selectedCommunication)}
                           </CardTitle>
                         </CardHeader>
@@ -1703,7 +1911,7 @@ export default function JourneysChannels() {
                   {canSeeNav(role, "audiences") ? (
                     <Link
                       to="/audiences"
-                      className="font-medium text-primary underline-offset-2 hover:underline"
+                      className="font-medium text-info underline-offset-2 hover:underline"
                     >
                       View suppression &amp; consent
                     </Link>
@@ -1718,6 +1926,19 @@ export default function JourneysChannels() {
           </>
         )}
       </section>
+
+      {checking && (
+        <PreSendSheet
+          execution={checking.execution}
+          channel={checking.channel}
+          subject={subjectOf(checking.communication)}
+          gate={checking.gate}
+          versionLabel={
+            checkingVersion ? `${checkingVersion.versionNumber} · ${checkingVersion.locale}` : undefined
+          }
+          onClose={() => setCheckingId(null)}
+        />
+      )}
     </div>
   );
 }

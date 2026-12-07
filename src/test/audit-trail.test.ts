@@ -32,6 +32,7 @@ import {
   collectionForEntity,
   describeCollection,
   diffFields,
+  personalFieldsOf,
   nextAuditSequence,
   parseAuditLog,
   type AuditDraft,
@@ -44,6 +45,7 @@ import {
 } from '@/store/DataStore';
 import { RoleProvider } from '@/lib/rbac';
 import { activeDemoPackId } from '@/lib/demoPack';
+import { overlayStakeholders } from '@/data/enterprise/accessUsers';
 import { getSeedDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import type { AuditRecord, Campaign } from '@/data/types';
@@ -143,6 +145,11 @@ describe('audit record shape', () => {
     expect(getSeedDB().stakeholders.some((s) => s.id === actor)).toBe(true);
   });
 
+  it('names an on-ground role by its own person, not by the role', () => {
+    const actor = actorIdForRole('Sales Executive');
+    expect(overlayStakeholders().some((s) => s.id === actor)).toBe(true);
+  });
+
   it('stamps entries on the pinned demo clock, not the wall clock', () => {
     const stamp = auditStamp(1);
     expect(stamp.startsWith(TODAY)).toBe(true);
@@ -157,6 +164,35 @@ describe('audit record shape', () => {
 /* ------------------------------------------------------------------ */
 /* Diffs                                                               */
 /* ------------------------------------------------------------------ */
+
+describe('personal data', () => {
+  const person = { id: 'IND-001', name: 'Amara Costa', email: 'amara@example.com', phone: '+1 555 0142', regionId: 'REG-EMEA' };
+
+  it('FR-X1.04: an erasure leaves no personal value in the trail, and still records the change', () => {
+    const erased = { id: 'IND-001', name: '', email: '', phone: '', regionId: 'REG-EMEA' };
+    const out = diffFields(person, erased, personalFieldsOf('customers.individuals'));
+    expect(out).not.toContain('Amara');
+    expect(out).not.toContain('example.com');
+    expect(out).not.toContain('555');
+    expect(out).toContain('email: changed (value not logged)');
+  });
+
+  it('keeps non-personal fields readable on the same record', () => {
+    const moved = { ...person, regionId: 'REG-APAC' };
+    const out = diffFields(person, moved, personalFieldsOf('customers.individuals'));
+    expect(out).toContain('"REG-EMEA"');
+    expect(out).toContain('"REG-APAC"');
+  });
+
+  it('covers a record being created, not only updated', () => {
+    const out = diffFields({}, person, personalFieldsOf('customers.individuals'));
+    expect(out).not.toContain('Amara');
+  });
+
+  it('leaves every other collection unchanged', () => {
+    expect(personalFieldsOf('campaigns')).toEqual([]);
+  });
+});
 
 describe('diffFields', () => {
   it('reports only what changed, as before → after', () => {

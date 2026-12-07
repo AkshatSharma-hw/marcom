@@ -180,7 +180,7 @@ function RefLink({ db, refItem }: { db: SeedDB; refItem: TraceRef }) {
   return (
     <Link
       to={graphHref(refItem.entity, refItem.id)}
-      className="text-primary hover:underline"
+      className="text-info hover:underline"
       title={`Open ${refItem.entity} ${refItem.id} in the Graph explorer`}
     >
       {body}

@@ -8,12 +8,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  Line,
-  LineChart,
+  LabelList,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -21,6 +22,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+
+import { BAR_LABEL } from "@/components/platform/chartKit";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -31,15 +34,26 @@ import {
   ChevronRight,
   Clock,
   Compass,
+  Eye,
+  FileText,
+  Image as ImageIcon,
+  ListChecks,
+  Megaphone,
+  MousePointerClick,
   PieChart as PieChartIcon,
+  ScrollText,
   ShieldAlert,
-  Sparkles,
+  ShoppingCart,
   TrendingUp,
+  Wallet,
   X,
   type LucideIcon,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { cardIconFor } from "@/components/platform/cardIcon";
+import { IconBadge } from "@/components/platform/IconBadge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
@@ -51,26 +65,45 @@ import {
 } from "@/components/ui/table";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { KpiTile } from "@/components/marcomm/KpiTile";
+import { ChartCard } from "@/components/platform/ChartCard";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import { BrandHealthSummary } from "@/components/guardrails/BrandHealthSummary";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
-import { blockerFor } from "@/data/selectors/blockerSelectors";
+import { agencyBlockerView, blockerFor, type BlockerInfo } from "@/data/selectors/blockerSelectors";
 import { originOf } from "@/data/selectors/originSelectors";
 import { runsForRecord } from "@/data/selectors/agentRunSelectors";
 
-import { useLiveDB } from "@/data/useLiveDB";
+import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
+import { ownedWork, ownedWorkLine } from "@/data/selectors/ownedWork";
+import { EXECUTION_COLLECTIONS, campaignHealthOf, getExecutionSeed, isClosedStatus, recordOf, type ExecutionRecord, type ExecutionTask } from "@/data/enterprise/execution";
+import { BRIEF_COLLECTIONS, getCreativeSeed, type CreativeBrief } from "@/data/enterprise/creative";
+import { getAccountsSeed, type AccountPlan } from "@/data/enterprise/accounts";
+import { plansWithAccountOwner } from "@/data/enterprise/access";
+import { fmtDateShort } from "@/lib/format";
+import { useBudgetBook } from "@/components/finance/useBudgetBook";
+import { useOpenApprovals } from "@/components/approvals/useOpenApprovals";
+import { subjectTitleOf } from "@/data/enterprise/approvalGov";
+import { approvalCountsLine } from "@/data/selectors/approvalCounts";
+import { campaignBurn, reasonsWithBookBurn, scopeTotal, type BookScope } from "@/data/enterprise/budgetBook";
+import { canSeeBudgetLine } from "@/lib/budgetAccess";
+import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
+import { fmtCurrency } from "@/lib/format";
 import {
   atRiskCampaigns,
+  campaignHealth,
   campaignKpiIds,
   campaignsInScope,
   channelMix,
   kpiAttainment,
   kpiSummary,
+  totalReachText,
   metricSeries,
-  myApprovals,
   pipelineByStatus,
   TODAY,
   upcomingActivities,
@@ -79,7 +112,6 @@ import {
 } from "@/data/selectors";
 import type {
   AgentRun,
-  ApprovalStatus,
   CampaignActivity,
   CrisisIncident,
   EntityName,
@@ -88,7 +120,9 @@ import type {
 import { aiService } from "@/services/ai";
 import { CHART_MUTED, CHART_PRIMARY, CHART_SERIES } from "@/lib/chartPalette";
 import { agencyScopeForRole } from "@/lib/agencyScope";
-import { canSeeNav, useRole, type AppRole, type NavKey } from "@/lib/rbac";
+import { NAV_LABELS } from "@/lib/navLabels";
+import { RIGHT_LABELS, orgCodesOn, orgRoleOf, type RightCode } from "@/lib/orgRoles";
+import { canSeeNav, routeOfNav, useRole, type AppRole, type NavKey } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 
@@ -134,14 +168,19 @@ function formatPct(value: number, digits = 1): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* Chart palette — muted NST tones, accents used sparingly             */
+/* Chart palette — the platform series colours, blue first             */
 /* ------------------------------------------------------------------ */
 
 const PRIMARY = CHART_PRIMARY;
 const MUTED = CHART_MUTED;
 
-/** Donut slices: primary first, then the shared restrained accent series. */
-const DONUT_COLORS = [PRIMARY, ...CHART_SERIES, MUTED];
+/** Donut slices: the shared series in their fixed order, then grey for the rest. */
+const DONUT_COLORS = [...CHART_SERIES, MUTED];
+
+/** Card header laid out as title and description on the left, a count chip on the right. */
+const CARD_HEAD = "flex flex-row items-start justify-between gap-3 space-y-0 pb-2";
+/** The platform grid header: a light grey row in small grey text. */
+const GRID_HEAD = "bg-muted/50 hover:bg-muted/50 [&>th]:h-9 [&>th]:text-xs";
 
 const CHART_TOOLTIP_STYLE = {
   backgroundColor: "hsl(var(--popover))",
@@ -184,13 +223,6 @@ function RagChip({ rag }: { rag: Rag }) {
 /* Executive digest (Executive / CMO only)                             */
 /* ------------------------------------------------------------------ */
 
-/** Approval statuses still awaiting a decision — mirrors myApprovals. */
-const PENDING_APPROVAL_STATUSES: readonly ApprovalStatus[] = [
-  "Requested",
-  "In Review",
-  "Escalated",
-];
-
 /** Severity sort for crisis incidents — most severe first. */
 const SEVERITY_ORDER: Record<CrisisIncident["severity"], number> = {
   Critical: 0,
@@ -198,6 +230,9 @@ const SEVERITY_ORDER: Record<CrisisIncident["severity"], number> = {
   Medium: 2,
   Low: 3,
 };
+
+/** DASH-001: rows the My tasks card lists before it counts the rest. */
+const MY_TASKS_SHOWN = 8;
 
 function plural(count: number, noun: string, pluralForm?: string): string {
   return `${count} ${count === 1 ? noun : (pluralForm ?? `${noun}s`)}`;
@@ -230,7 +265,7 @@ interface StartHereAction {
   detail: string;
 }
 
-const START_HERE: Record<AppRole, readonly StartHereAction[]> = {
+const START_HERE: Partial<Record<AppRole, readonly StartHereAction[]>> = {
   CMO: [
     { to: "/reports", navKey: "reports", label: "Board pack", detail: "The roll-up you present from" },
     { to: "/performance", navKey: "performance", label: "Performance", detail: "KPI attainment against target" },
@@ -297,7 +332,64 @@ const START_HERE: Record<AppRole, readonly StartHereAction[]> = {
     { to: "/graph", navKey: "graph", label: "Graph explorer", detail: "How every record links up" },
     { to: "/lifecycle", navKey: "lifecycle", label: "Brand to Demand", detail: "The whole lifecycle, with live counts" },
   ],
+  "Sales Executive": [
+    { to: "/accounts", navKey: "accounts", label: "My accounts", detail: "The accounts you own, and their plays" },
+    { to: "/campaigns", navKey: "campaigns", label: "Campaigns", detail: "What marketing is running for your book" },
+    { to: "/events", navKey: "events", label: "Events", detail: "Where to meet your accounts" },
+    { to: "/market", navKey: "market", label: "Market", detail: "Competitor moves worth raising" },
+  ],
+  "Account Executive": [
+    { to: "/accounts", navKey: "accounts", label: "My accounts", detail: "The accounts you own, and their plays" },
+    { to: "/automation", navKey: "automation", label: "Lead handling", detail: "Leads routed to you and their response times" },
+    { to: "/events", navKey: "events", label: "Events", detail: "Where to meet your accounts" },
+    { to: "/content", navKey: "content", label: "Content studio", detail: "Approved material to share" },
+  ],
+  "Regional Marketing Lead": [
+    { to: "/campaigns", navKey: "campaigns", label: "Campaigns", detail: "What is running in your region" },
+    { to: "/planning", navKey: "planning", label: "Planning", detail: "Requests and the regional plan" },
+    { to: "/localization", navKey: "localization", label: "Localization", detail: "What is being adapted for your markets" },
+    { to: "/performance", navKey: "performance", label: "Performance", detail: "How your region is doing" },
+  ],
+  "Trade Marketer": [
+    { to: "/commerce", navKey: "commerce", label: "Commerce", detail: "Catalogue, retail feeds and sell-out" },
+    { to: "/calendar", navKey: "calendar", label: "Calendar", detail: "Promotions and retail moments" },
+    { to: "/assets", navKey: "assets", label: "Asset library", detail: "Approved trade and in-store assets" },
+    { to: "/planning", navKey: "planning", label: "Planning", detail: "Trade requests and the plan" },
+  ],
+  "Field and Store Team": [
+    { to: "/calendar", navKey: "calendar", label: "Calendar", detail: "What lands in store, and when" },
+    { to: "/assets", navKey: "assets", label: "Asset library", detail: "Approved in-store material" },
+    { to: "/events", navKey: "events", label: "Events", detail: "Local events you are supporting" },
+    { to: "/campaigns", navKey: "campaigns", label: "Campaigns", detail: "What customers are seeing" },
+  ],
+  "Finance Analyst": [
+    { to: "/finance", navKey: "finance", label: "Finance", detail: "Budget lines, forecast and reconciliation" },
+    { to: "/budget", navKey: "budget", label: "Budget", detail: "Committed versus planned spend" },
+    { to: "/attribution", navKey: "attribution", label: "Attribution", detail: "What the spend returned" },
+    { to: "/programs", navKey: "programs", label: "Programs", detail: "Reviews and their allocations" },
+  ],
+  "Customer Success Manager": [
+    { to: "/accounts", navKey: "accounts", label: "My accounts", detail: "The accounts you look after" },
+    { to: "/customers", navKey: "customers", label: "Customers", detail: "Profiles and audiences, masked as your role requires" },
+    { to: "/listening", navKey: "listening", label: "Listening", detail: "What customers are saying" },
+    { to: "/communications", navKey: "communications", label: "Communications", detail: "What your customers have been told" },
+  ],
 };
+
+/**
+ * A role with no list of its own starts from what the organizational structure grants
+ * it: the first modules its table names, with the rights held on each.
+ */
+function startHereFor(role: AppRole): readonly StartHereAction[] {
+  const listed = START_HERE[role];
+  if (listed) return listed;
+  return (Object.keys(orgRoleOf(role)?.rights ?? {}) as NavKey[]).slice(0, 4).map((navKey) => ({
+    to: routeOfNav(navKey),
+    navKey,
+    label: NAV_LABELS[navKey],
+    detail: [...orgCodesOn(role, navKey)].map((code) => RIGHT_LABELS[code as RightCode]).join(", "),
+  }));
+}
 
 /** Dismissal is per identity — each role gets its own orientation once. */
 const startHereKey = (role: AppRole): string => `marcomm-start-here:${role}`;
@@ -534,7 +626,7 @@ function CommandCenterContent() {
   }, [role]);
 
   const startHere = useMemo(
-    () => START_HERE[role].filter((action) => canSeeNav(role, action.navKey)),
+    () => startHereFor(role).filter((action) => canSeeNav(role, action.navKey)),
     [role],
   );
 
@@ -558,8 +650,26 @@ function CommandCenterContent() {
   // no Budget/KPI visibility (blueprint) — rows below filter to these sets,
   // and the KPI strip is replaced with a scoped-down tile row.
   const agencyScope = useMemo(() => agencyScopeForRole(db, role), [db, role]);
+  /* DASH-003: an agency reads its own deliverables' stage in neutral form, with no
+     approver's name, SLA breach or sign-off, and no link into the client's inbox. */
+  const shownBlocker = (blocker: BlockerInfo | null): BlockerInfo | null =>
+    agencyScope ? agencyBlockerView(blocker) : blocker;
 
-  const summary = useMemo(() => kpiSummary(db, scope), [db, scope]);
+  /* XC-007 / BUDG-001: budget utilization reads the one budget book, the same
+     finance lines after moves as /finance and /budget, so the three agree. */
+  const budgetBookEnv = useBudgetBook();
+  const bookTotal = useMemo(() => {
+    const scoped: BookScope = { ...scope, ...budgetBookEnv.limits };
+    const units = db.businessUnits
+      .filter((bu) => !scope.businessUnitId || bu.id === scope.businessUnitId)
+      .map((bu) => bu.id);
+    return scopeTotal(budgetBookEnv.book, scoped, units);
+  }, [db.businessUnits, scope, budgetBookEnv.book, budgetBookEnv.limits]);
+  const summary = useMemo(
+    () => ({ ...kpiSummary(db, scope), budgetUtilizationPct: bookTotal.utilization * 100 }),
+    [db, scope, bookTotal],
+  );
+  const reach = totalReachText(summary);
 
   const pipeline = useMemo(() => {
     if (agencyScope) {
@@ -584,11 +694,26 @@ function CommandCenterContent() {
   );
 
   const mix = useMemo(() => channelMix(db, scope), [db, scope]);
+  /** What the donut's shares are shares of: shown in the centre of the ring. */
+  const mixVolume = mix.reduce((sum, slice) => sum + slice.value, 0);
 
+  /* XC-007: one count of approvals, read the way the Approvals inbox reads it: what
+     waits on this person (including escalations to them and campaign-asset approvals)
+     and what is open on the brands they may see. */
+  const { counts: approvalCounts } = useOpenApprovals(currentStakeholder?.id);
   const approvals = useMemo(
-    () => (currentStakeholder ? myApprovals(db, currentStakeholder.id) : []),
-    [db, currentStakeholder],
+    () =>
+      approvalCounts.waitingOnYou.flatMap((item) =>
+        item.approval ? [{ approval: item.approval, subjectTitle: subjectTitleOf(item.subjectEntity, item.subjectId, db) }] : [],
+      ),
+    [approvalCounts, db],
   );
+  /** Campaign-asset approvals raised on /execution that wait on this person. */
+  const assetApprovalsWaiting = useMemo(
+    () => approvalCounts.waitingOnYou.filter((item) => item.source === "Execution"),
+    [approvalCounts],
+  );
+  const waitingCount = approvalCounts.waitingOnYou.length;
 
   const upcoming = useMemo(
     () =>
@@ -598,8 +723,50 @@ function CommandCenterContent() {
     [db, scope, agencyScope],
   );
 
+  /* XC-007: an at-risk campaign's budget-burn reason quotes the book's committed money
+     (purchase orders + media bookings over the line after moves), as the campaign page
+     does. The rating is the health rule's. Money only for a reader who may see budgets. */
+  const showBudgetMoney = canSeeBudgetLine(role);
+  /* DASH-002: the execution health rule that raises the late alert (a milestone past its
+     date) also puts the campaign on this card, with the milestone it missed. */
+  const executionRecords = useHeldCollection<ExecutionRecord>(EXECUTION_COLLECTIONS.records, getExecutionSeed().records);
+  const lateReasons = useMemo(() => {
+    const late = new Map<string, string[]>();
+    for (const campaign of campaignsInScope(db, scope)) {
+      if (isClosedStatus(campaign.status)) continue;
+      const record = recordOf(campaign.id, executionRecords.records);
+      if (campaignHealthOf(campaign, record, [], TODAY).status !== "Late") continue;
+      const missed = record.milestones
+        .filter((m) => !m.reachedOn && m.dueOn < TODAY)
+        .map((m) => `Late: ${m.name.charAt(0).toLowerCase()}${m.name.slice(1)} ${fmtDateShort(m.dueOn)} missed`);
+      late.set(campaign.id, missed.length > 0 ? missed : [`Late: still live after its end date of ${fmtDateShort(campaign.endDate)}`]);
+    }
+    return late;
+  }, [db, scope, executionRecords.records]);
   const atRisk = useMemo(() => {
-    const rows = atRiskCampaigns(db, scope);
+    const rated = atRiskCampaigns(db, scope);
+    const ratedIds = new Set(rated.map(({ campaign }) => campaign.id));
+    const lateOnly = campaignsInScope(db, scope)
+      .filter((campaign) => lateReasons.has(campaign.id) && !ratedIds.has(campaign.id))
+      .flatMap((campaign) => {
+        const health = campaignHealth(db, campaign.id);
+        return health ? [{ campaign, health: { ...health, rag: "amber" as const } }] : [];
+      });
+    const rows = [...rated, ...lateOnly].map(({ campaign, health }) => ({
+      campaign,
+      health: {
+        ...health,
+        reasons: [
+          ...(lateReasons.get(campaign.id) ?? []),
+          ...reasonsWithBookBurn(
+            health.reasons,
+            campaignBurn(budgetBookEnv.book, campaign.id),
+            health.scheduleProgress,
+            showBudgetMoney ? fmtCurrency : null,
+          ),
+        ],
+      },
+    }));
     if (!agencyScope) return rows;
     // Assigned campaigns only, with budget/KPI reasons stripped (no budget or
     // KPI visibility for agency users) — the RAG label stands in when every
@@ -613,7 +780,24 @@ function CommandCenterContent() {
           reasons: health.reasons.filter((r) => !/budget|kpi/i.test(r)),
         },
       }));
-  }, [db, scope, agencyScope]);
+  }, [db, scope, agencyScope, budgetBookEnv.book, showBudgetMoney, lateReasons]);
+
+  /* DASH-001: what this person owns besides approvals: sign-offs on their briefs, tasks
+     assigned to them and account-plan milestones past their date on plans they own. */
+  const execTasks = useHeldCollection<ExecutionTask>(EXECUTION_COLLECTIONS.tasks, getExecutionSeed().tasks);
+  const ownedBriefs = useHeldCollection<CreativeBrief>(BRIEF_COLLECTIONS.briefs, getCreativeSeed().briefs);
+  const accountPlans = useHeldCollection<AccountPlan>("accounts.plans", getAccountsSeed().plans);
+  const myWork = useMemo(() => {
+    const accounts = getAccountsSeed().accounts;
+    return ownedWork(currentStakeholder?.id ?? "", {
+      briefs: ownedBriefs.records,
+      openApprovals: approvalCounts.openOnYourBrands,
+      tasks: execTasks.records,
+      plans: plansWithAccountOwner(accountPlans.records, accounts),
+      accounts,
+    }, TODAY);
+  }, [currentStakeholder, ownedBriefs.records, approvalCounts, execTasks.records, accountPlans.records]);
+  const myWorkLine = ownedWorkLine(myWork);
 
   const reachSeries = useMemo(() => metricSeries(db, "impressions", scope), [db, scope]);
 
@@ -770,11 +954,8 @@ function CommandCenterContent() {
     [db, scope, agencyScope],
   );
 
-  /** Pending approvals org-wide — what an empty personal queue is measured against. */
-  const orgPendingApprovalCount = useMemo(
-    () => db.approvals.filter((a) => PENDING_APPROVAL_STATUSES.includes(a.status)).length,
-    [db],
-  );
+  /** Open approvals on the reader's brands — what an empty personal queue is measured against. */
+  const orgPendingApprovalCount = approvalCounts.openOnYourBrands.length;
 
   /**
    * The first in-scope activity beyond the 14-day strip. Nothing overlapping the
@@ -791,6 +972,29 @@ function CommandCenterContent() {
   }, [db, scope, agencyScope, upcoming]);
 
   /* ---- Executive digest (rendered for Executive / CMO only) ---- */
+
+  /** A quick action wears the mark of the page it opens, from the same list the cards use. */
+  const startIcon = (label: string) => {
+    const Icon = cardIconFor(label);
+    return <Icon />;
+  };
+
+  /* ---- Figures for the summary row ---- */
+
+  /** Campaigns in scope at one status, read from the same rows as the pipeline chart. */
+  const statusCount = (status: string): number =>
+    pipeline.find((row) => row.status === status)?.count ?? 0;
+  /** Of the approvals waiting on me, how many are past their due date. */
+  const myOverdueCount = approvalCounts.waitingOnYouPastSla.length;
+  const nextApprovalDue = approvalCounts.waitingOnYou[0]?.dueAt as string | undefined;
+  const upcomingByStatus = (status: string): number =>
+    upcoming.filter((a) => a.status === status).length;
+  const ragCount = (rag: "red" | "amber"): number =>
+    atRisk.filter(({ health }) => health.rag === rag).length;
+  const blockedBehindRisk = [...blockedActivitiesByCampaign.values()].reduce(
+    (sum, list) => sum + list.length,
+    0,
+  );
 
   const isExecutiveView = role === "Executive" || role === "CMO";
 
@@ -812,16 +1016,8 @@ function CommandCenterContent() {
     return (values.reduce((s, v) => s + v, 0) / values.length) * 100;
   }, [db, scopedCampaigns]);
 
-  /** All pending approvals org-wide whose SLA due date has already passed. */
-  const overdueApprovalCount = useMemo(
-    () =>
-      db.approvals.filter(
-        (a) =>
-          PENDING_APPROVAL_STATUSES.includes(a.status) &&
-          Date.parse(a.slaDueAt) < Date.parse(TODAY),
-      ).length,
-    [db],
-  );
+  /** Open approvals on the reader's brands past their SLA: the count Governance and the Board pack show. */
+  const overdueApprovalCount = approvalCounts.pastSla.length;
 
   /** Active crisis incidents, most severe first (SeedDB always carries the collection). */
   const activeCrises = useMemo(
@@ -858,7 +1054,7 @@ function CommandCenterContent() {
             .map(([severity, count]) => `${count} ${severity}`)
             .join(", ")})`
         : "no active crisis incidents";
-    const riskSentence = `Risk watch: ${approvalClause} and ${crisisClause}.`;
+    const riskSentence = `Risk watch, organization-wide: ${approvalClause} and ${crisisClause}.`;
 
     return `${campaignSentence} ${performanceSentence} ${riskSentence}`;
   }, [scopedCampaigns, liveCampaignCount, attainmentMeanPct, summary, overdueApprovalCount, activeCrises]);
@@ -885,7 +1081,7 @@ function CommandCenterContent() {
       });
     }
     for (const { approval, subjectTitle } of approvals) {
-      if (Date.parse(approval.slaDueAt) >= Date.parse(TODAY)) continue;
+      if (!approvalCounts.waitingOnYouPastSla.some((item) => item.id === approval.id)) continue;
       rows.push({
         key: approval.id,
         icon: Clock,
@@ -904,7 +1100,7 @@ function CommandCenterContent() {
       });
     }
     return rows.slice(0, 3);
-  }, [activeCrises, approvals, atRisk, crisisRoute]);
+  }, [activeCrises, approvals, approvalCounts, atRisk, crisisRoute]);
 
   const campaignName = (campaignId: string): string =>
     db.campaigns.find((c) => c.id === campaignId)?.name ?? campaignId;
@@ -926,7 +1122,7 @@ function CommandCenterContent() {
           proposedApprovalCount > 0 ? (
             <Link
               to="/approvals"
-              className="inline-flex items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary hover:underline"
+              className="inline-flex items-center rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info hover:underline"
             >
               {proposedApprovalCount} proposed awaiting review
             </Link>
@@ -934,19 +1130,109 @@ function CommandCenterContent() {
         }
       />
 
+      {/* KPI strip. It opens the page: the platform's pages lead with their
+          headline numbers, then the work that needs attention, then charts
+          and lists. Agency users get a scoped-down tile row instead (no
+          budget or KPI visibility per blueprint) */}
+      {agencyScope ? (
+        <>
+          <p className="text-xs text-muted-foreground">
+            Showing records assigned to {agencyScope.agencyName ?? "your agency"}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiTile
+              label="Assigned campaigns"
+              value={wholeNumber.format(agencyScope.campaignIds.size)}
+              icon={<Megaphone />}
+              sub="Campaigns your agency executes on"
+            />
+            <KpiTile
+              label="Assigned activities"
+              value={wholeNumber.format(agencyScope.activityIds.size)}
+              icon={<ListChecks />}
+              sub="Activities owned by your agency"
+            />
+            <KpiTile
+              label="Content items"
+              value={wholeNumber.format(agencyScope.contentIds.size)}
+              icon={<FileText />}
+              sub="Content on assigned campaigns"
+            />
+            <KpiTile
+              label="Assets"
+              value={wholeNumber.format(agencyScope.assetIds.size)}
+              icon={<ImageIcon />}
+              sub="Assets embedded by assigned content"
+            />
+          </div>
+        </>
+      ) : (
+        /* The CRM summary row: one tile for each thing the function runs, with
+           the count that matters and the four figures that explain it. Every
+           figure is counted from the same records as the lists further down,
+           so a tile and its list cannot disagree. */
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="command-summary">
+          <KpiTile
+            label="Campaigns"
+            value={wholeNumber.format(pipelineTotal)}
+            icon={<Megaphone />}
+            count={`${statusCount("Live")} live`}
+            metrics={[
+              { label: "Live", value: statusCount("Live"), tone: "success" },
+              { label: "In approval", value: statusCount("In Approval"), tone: statusCount("In Approval") > 0 ? "warning" : undefined },
+              { label: "At risk", value: atRisk.length, tone: atRisk.length > 0 ? "warning" : undefined, basis: `of ${assessedCampaigns.length}` },
+              { label: "Completed", value: statusCount("Completed") },
+            ]}
+          />
+          <KpiTile
+            label="Approvals"
+            value={wholeNumber.format(waitingCount)}
+            icon={<CheckSquare />}
+            count="waiting on you"
+            tone={myOverdueCount > 0 ? "destructive" : "neutral"}
+            metrics={[
+              { label: "Past SLA", value: myOverdueCount, tone: myOverdueCount > 0 ? "destructive" : undefined },
+              { label: "Next due", value: nextApprovalDue ? formatDate(nextApprovalDue) : "—" },
+              { label: "Open", value: orgPendingApprovalCount, basis: "on your brands" },
+              { label: "Open past SLA", basis: "on your brands", value: overdueApprovalCount, tone: overdueApprovalCount > 0 ? "destructive" : undefined },
+            ]}
+          />
+          <KpiTile
+            label="Activities"
+            value={wholeNumber.format(upcoming.length)}
+            icon={<CalendarDays />}
+            count="next 14 days"
+            metrics={[
+              { label: "In progress", value: upcomingByStatus("In Progress") },
+              { label: "Blocked", value: upcomingByStatus("Blocked"), tone: upcomingByStatus("Blocked") > 0 ? "destructive" : undefined },
+              { label: "Planned", value: upcomingByStatus("Planned") },
+              { label: "Campaigns", value: new Set(upcoming.map((a) => a.campaignId)).size },
+            ]}
+          />
+          <KpiTile
+            label="Risk watch"
+            value={wholeNumber.format(atRisk.length)}
+            icon={<ShieldAlert />}
+            count={`of ${plural(assessedCampaigns.length, "campaign")}`}
+            tone={ragCount("red") > 0 ? "destructive" : atRisk.length > 0 ? "warning" : "neutral"}
+            metrics={[
+              { label: "Off track", value: ragCount("red"), tone: ragCount("red") > 0 ? "destructive" : undefined },
+              { label: "At risk", value: ragCount("amber"), tone: ragCount("amber") > 0 ? "warning" : undefined },
+              { label: "Blocked work", value: blockedBehindRisk, tone: blockedBehindRisk > 0 ? "destructive" : undefined },
+              { label: "Incidents", value: activeCrises.length, tone: activeCrises.length > 0 ? "destructive" : undefined },
+            ]}
+          />
+        </div>
+      )}
+
       {/* Start here — role orientation, shown until dismissed */}
       {!startHereHidden && startHere.length > 0 && (
         <Card>
-          <CardHeader className="pb-2">
-            <div className="flex items-start gap-2">
-              <Compass className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <div className="min-w-0 flex-1">
-                <CardTitle className="text-sm font-medium">Start here as {role}</CardTitle>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  The pages this role works from. Everything else stays in the
-                  sidebar, grouped by lifecycle stage.
-                </p>
-              </div>
+          <CardHeading
+            title={`Start here as ${role}`}
+            icon={<Compass />}
+            description="The pages this role works from. Everything else stays in the sidebar, grouped by lifecycle stage."
+            right={
               <Button
                 variant="ghost"
                 size="sm"
@@ -956,20 +1242,22 @@ function CommandCenterContent() {
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </Button>
-            </div>
-          </CardHeader>
+            }
+            className="pb-2"
+          />
           <CardContent>
             <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               {startHere.map((action) => (
                 <li key={action.to} className="relative">
                   <Link
                     to={action.to}
-                    className="flex items-center gap-2 rounded-md border border-border p-2.5 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex items-center gap-2.5 rounded-lg border border-border p-2.5 transition-colors hover:border-info/40 hover:bg-info/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {/* Both lines truncate inside a 4-up grid, so each carries
                         its own title — at 1280 the detail line is cut (e.g.
                         "Committed versus planned spend" needs 205px in a
                         175px box) and the tooltip is the only way to read it. */}
+                    <IconBadge>{startIcon(action.label)}</IconBadge>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-medium" title={action.label}>
                         {action.label}
@@ -993,358 +1281,404 @@ function CommandCenterContent() {
         </Card>
       )}
 
-      {/* Executive digest — Executive / CMO only */}
+      {/* Executive view — Executive / CMO only. The digest with its attention
+          list takes two thirds and the brand health tile the last third: the
+          platform's main-panel-beside-a-side-panel row. The tile used to sit
+          alone on a row of its own at a third of the width. */}
       {isExecutiveView && (
-        <Card>
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Sparkles className="h-4 w-4 text-sky-500" aria-hidden="true" />
-              <CardTitle className="text-sm font-medium">Executive digest</CardTitle>
-              <span className="inline-flex items-center rounded-full border border-sky-600/20 bg-sky-600/10 px-2 py-0.5 text-xs font-medium text-sky-700 dark:text-sky-400">
-                AI summary
-              </span>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm leading-relaxed">{digestText}</p>
-            <p className="mt-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-              Generated from live data
-            </p>
-            {attentionRows.length > 0 && (
-              <div className="mt-3 border-t pt-3">
-                <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Needs your attention
+        <div className="grid items-start gap-3 lg:grid-cols-3">
+          {/* items-start: the brand health tile keeps its own height. Stretched
+              to the digest beside it, its figures sat at the foot under a
+              blank middle a third of the card tall. */}
+          <Card className="lg:col-span-2">
+            <CardHeading
+              title="Executive digest"
+              icon={<ScrollText />}
+              beside={
+                <span className="inline-flex items-center rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
+                  Automatic summary
+                </span>
+              }
+              className="pb-2"
+            />
+            <CardContent>
+              <p className="text-sm leading-relaxed">{digestText}</p>
+              <p className="mt-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                Generated from live data
+              </p>
+              {attentionRows.length > 0 && (
+                <div className="mt-3 border-t pt-3">
+                  <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                    Needs your attention
+                  </div>
+                  <ul className="mt-2 divide-y">
+                    {attentionRows.map((row) => (
+                      <li key={row.key} className="relative flex items-center gap-3 py-2">
+                        <row.icon
+                          className="h-4 w-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            to={row.to}
+                            className="text-sm font-medium after:absolute after:inset-0 hover:underline"
+                          >
+                            {row.title}
+                          </Link>
+                          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {row.detail}
+                          </p>
+                        </div>
+                        <ChevronRight
+                          className="h-4 w-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-                <ul className="mt-2 divide-y">
-                  {attentionRows.map((row) => (
-                    <li key={row.key} className="relative flex items-center gap-3 py-2">
-                      <row.icon
-                        className="h-4 w-4 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <Link
-                          to={row.to}
-                          className="text-sm font-medium after:absolute after:inset-0 hover:underline"
-                        >
-                          {row.title}
-                        </Link>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                          {row.detail}
-                        </p>
-                      </div>
-                      <ChevronRight
-                        className="h-4 w-4 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* KPI strip — agency users get a scoped-down tile row instead (no
-          budget or KPI visibility per blueprint) */}
-      {agencyScope ? (
-        <>
-          <p className="text-xs text-muted-foreground">
-            Showing records assigned to {agencyScope.agencyName ?? "your agency"}
-          </p>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <KpiTile
-              label="Assigned campaigns"
-              value={wholeNumber.format(agencyScope.campaignIds.size)}
-              sub="Campaigns your agency executes on"
-            />
-            <KpiTile
-              label="Assigned activities"
-              value={wholeNumber.format(agencyScope.activityIds.size)}
-              sub="Activities owned by your agency"
-            />
-            <KpiTile
-              label="Content items"
-              value={wholeNumber.format(agencyScope.contentIds.size)}
-              sub="Content on assigned campaigns"
-            />
-            <KpiTile
-              label="Assets"
-              value={wholeNumber.format(agencyScope.assetIds.size)}
-              sub="Assets embedded by assigned content"
-            />
-          </div>
-        </>
-      ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <KpiTile
-            label="Total reach"
-            value={compactNumber.format(summary.totalReach)}
-            sub="Impressions in scope"
-          />
-          <KpiTile
-            label="Avg engagement rate"
-            value={
-              summary.avgEngagementRate !== null
-                ? formatPct(summary.avgEngagementRate)
-                : "—"
-            }
-            sub="Mean of rate metrics in scope"
-          />
-          <KpiTile
-            label="Conversions"
-            value={compactNumber.format(summary.conversions)}
-            sub="Preorders and registrations"
-          />
-          <KpiTile
-            label="Budget utilization"
-            value={formatPct(summary.budgetUtilizationPct, 0)}
-            /* Budgets are held per business unit, so a brand or region filter
-               narrows the committed spend but not the plan it is measured
-               against. Saying only "Committed vs BU plan" let the tile read 6%
-               under a brand scope whose own BU is 62% utilised, with nothing on
-               screen to say the two sides were counted differently. */
-            sub={
-              brandId || regionId
-                ? "Committed in scope vs whole BU plan"
-                : "Committed vs BU plan"
-            }
-          />
+              )}
+            </CardContent>
+          </Card>
+          <BrandHealthSummary />
         </div>
       )}
 
       {/* Pipeline + channel mix (channel mix is metric-derived — hidden for
           agency users, who have no KPI visibility) */}
-      <div className={cn("grid gap-4", !agencyScope && "lg:grid-cols-2")}>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Campaign pipeline</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {pipelineTotal === 0 ? (
-              <EmptyState
-                icon={BarChart3}
-                title="No campaigns in scope"
-                hint={
-                  agencyScope
-                    ? `The pipeline counts campaigns assigned to ${agencyScope.agencyName ?? "your agency"}; none of the ${db.campaigns.length} campaigns is. Assignment happens on the campaign record.`
-                    : db.campaigns.length === 0
-                      ? "The pipeline counts campaigns, and none have been created yet."
-                      : `${db.campaigns.length} campaigns exist, and none match the current brand, business unit and region filter. Widen the scope in the topbar to see them.`
-                }
-                actionSlot={
-                  db.campaigns.length > 0 ? (
-                    <Link
-                      to="/campaigns"
-                      className="text-xs font-medium text-primary hover:underline"
-                    >
-                      Open campaigns
-                    </Link>
-                  ) : undefined
-                }
-              />
-            ) : (
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={pipeline} layout="vertical" margin={{ left: 8, right: 16 }}>
-                    <CartesianGrid horizontal={false} stroke="hsl(var(--border))" />
-                    <XAxis
-                      type="number"
-                      allowDecimals={false}
-                      tick={{ fill: MUTED, fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="status"
-                      width={88}
-                      tick={{ fill: MUTED, fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
-                      contentStyle={CHART_TOOLTIP_STYLE}
-                      formatter={(value: number) => [wholeNumber.format(value), "Campaigns"]}
-                    />
-                    <Bar isAnimationActive={false} dataKey="count" fill={PRIMARY} radius={[0, 4, 4, 0]} barSize={14} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      <SectionHeading
+        icon={<BarChart3 />}
+        /* An agency user is shown the pipeline only: the mix and the reach trend are metric-derived. */
+        title={agencyScope ? "Pipeline" : "Pipeline and reach"}
+        summary={
+          agencyScope
+            ? plural(pipelineTotal, "assigned campaign")
+            : `${plural(pipelineTotal, "campaign")} in scope · ${plural(mix.length, "channel")} with volume`
+        }
+      />
+      {/* The result figures sit with the charts they summarise. Hidden for the
+          agency user, who has no budget or KPI visibility. */}
+      {!agencyScope && (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {/* The smoke suite finds each tile by its exact label and reads the
+              value beside it, so the labels and their place stay as they are. */}
+          <KpiTile
+            label="Total reach"
+            value={reach.value}
+            icon={<Eye />}
+            sub={reach.sub}
+          />
+          {/* DASH-004: a headline tile never reads a bare dash. With no engagement-rate
+              result in scope the tile gives way to the sentence that says so. */}
+          {summary.avgEngagementRate !== null ? (
+            <KpiTile
+              label="Avg engagement rate"
+              value={formatPct(summary.avgEngagementRate)}
+              icon={<MousePointerClick />}
+              sub="Mean of rate metrics in scope"
+            />
+          ) : (
+            <Card data-testid="engagement-empty">
+              <CardContent className="flex h-full items-center gap-2.5 p-4 text-sm text-muted-foreground">
+                <IconBadge tone="neutral" size="md">
+                  <MousePointerClick />
+                </IconBadge>
+                No engagement data in scope
+              </CardContent>
+            </Card>
+          )}
+          <KpiTile
+            label="Conversions"
+            value={compactNumber.format(summary.conversions)}
+            icon={<ShoppingCart />}
+            sub="Preorders and registrations"
+          />
+          <KpiTile
+            label="Budget utilization"
+            value={formatPct(summary.budgetUtilizationPct, 0)}
+            icon={<Wallet />}
+            /* XC-007: the same figure as the Budget page's Utilization tile, from the
+               budget book: committed (purchase orders plus media bookings) against the
+               company total budget, or against the lines in a narrower scope. The tile
+               names that scope (the XC-003 scope line), so a Head of Brand's company
+               figure and a Brand Manager's brand figure no longer read as one label. */
+            sub={`${bookTotal.isCompanyTotal ? "Committed vs total budget" : "Committed vs planned"}, ${scopeLabelOf(scope, db)}`}
+          />
+        </div>
+      )}
+
+      <div className={cn("grid gap-3", !agencyScope && "lg:grid-cols-2")}>
+        <ChartCard
+          title="Campaign pipeline"
+          basis={`Campaigns ${agencyScope ? "assigned to your agency" : "in scope"} by status, as of ${formatDate(TODAY)}. A status with no campaign is left out.`}
+          action={<CountChip>{plural(pipelineTotal, "campaign")}</CountChip>}
+          legend={pipelineTotal > 0 ? [{ label: "Campaigns", colour: PRIMARY }] : undefined}
+        >
+          {pipelineTotal === 0 ? (
+            <EmptyState
+              icon={BarChart3}
+              title="No campaigns in scope"
+              hint={
+                agencyScope
+                  ? `The pipeline counts campaigns assigned to ${agencyScope.agencyName ?? "your agency"}; none of the ${db.campaigns.length} campaigns is. Assignment happens on the campaign record.`
+                  : db.campaigns.length === 0
+                    ? "The pipeline counts campaigns, and none have been created yet."
+                    : `${db.campaigns.length} campaigns exist, and none match the current brand, business unit and region filter. Widen the scope in the topbar to see them.`
+              }
+              actionSlot={
+                db.campaigns.length > 0 ? (
+                  <Link
+                    to="/campaigns"
+                    className="text-xs font-medium text-info hover:underline"
+                  >
+                    Open campaigns
+                  </Link>
+                ) : undefined
+              }
+            />
+          ) : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={pipeline} layout="vertical" margin={{ left: 8, right: 28 }}>
+                  <CartesianGrid horizontal={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    type="number"
+                    allowDecimals={false}
+                    tick={{ fill: MUTED, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="status"
+                    width={88}
+                    tick={{ fill: MUTED, fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
+                    contentStyle={CHART_TOOLTIP_STYLE}
+                    formatter={(value: number) => [wholeNumber.format(value), "Campaigns"]}
+                  />
+                  {/* The count is printed at the bar's end: the chart reads without hovering. */}
+                  <Bar isAnimationActive={false} dataKey="count" fill={PRIMARY} radius={[0, 6, 6, 0]} barSize={14}>
+                    <LabelList dataKey="count" position="right" {...BAR_LABEL} />
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </ChartCard>
 
         {!agencyScope && (
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Channel mix</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {mix.length === 0 ? (
-              <EmptyState
-                icon={PieChartIcon}
-                title="No channel volume in scope"
-                hint={`Channel mix is built from volume metric results tagged with a channel. None of the ${db.metricResults.length} recorded results carries a channel dimension inside the current scope — tagging results by channel is what fills this chart.`}
-                actionSlot={
-                  <Link
-                    to="/performance"
-                    className="text-xs font-medium text-primary hover:underline"
-                  >
-                    Open performance
-                  </Link>
-                }
-              />
-            ) : (
-              <div className="flex h-64 items-center gap-4">
-                <div className="h-full flex-1">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        isAnimationActive={false}
-                        data={mix}
-                        dataKey="value"
-                        nameKey="channelName"
-                        innerRadius="55%"
-                        outerRadius="85%"
-                        paddingAngle={2}
-                        stroke="hsl(var(--background))"
-                      >
-                        {mix.map((slice, i) => (
-                          <Cell
-                            key={slice.channelId}
-                            fill={DONUT_COLORS[i % DONUT_COLORS.length]}
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={CHART_TOOLTIP_STYLE}
-                        formatter={(value: number, name: string) => [
-                          compactNumber.format(value),
-                          name,
-                        ]}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-                <ul className="w-40 shrink-0 space-y-1.5 text-xs">
-                  {mix.map((slice, i) => (
-                    <li key={slice.channelId} className="flex items-center gap-2">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: DONUT_COLORS[i % DONUT_COLORS.length] }}
-                      />
-                      <span
-                        className="min-w-0 flex-1 truncate text-muted-foreground"
-                        title={slice.channelName}
-                      >
-                        {slice.channelName}
-                      </span>
-                      <span className="tabular-nums">{formatPct(slice.share * 100, 0)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-        )}
-      </div>
-
-      {/* Weekly reach trend — metric-derived, hidden for agency users */}
-      {!agencyScope && (
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Weekly reach trend</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {reachSeries.length === 0 ? (
+        <ChartCard
+          title="Channel mix"
+          basis="Share of volume by channel in scope, from metric results tagged with a channel. The total is in the ring and the list beside it is the legend."
+          action={<CountChip>{plural(mix.length, "channel")}</CountChip>}
+        >
+          {mix.length === 0 ? (
             <EmptyState
-              icon={TrendingUp}
-              title="No impression data in scope"
-              hint={`The trend plots weekly results recorded against the impressions metric. None of the ${db.metricResults.length} recorded results matches that metric inside the current scope, so there is no series to draw.`}
+              icon={PieChartIcon}
+              title="No channel volume in scope"
+              hint={`Channel mix is built from volume metric results tagged with a channel. None of the ${db.metricResults.length} recorded results carries a channel dimension inside the current scope — tagging results by channel is what fills this chart.`}
               actionSlot={
                 <Link
                   to="/performance"
-                  className="text-xs font-medium text-primary hover:underline"
+                  className="text-xs font-medium text-info hover:underline"
                 >
                   Open performance
                 </Link>
               }
             />
           ) : (
-            <div className="h-56">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={reachSeries} margin={{ left: 8, right: 16, top: 8 }}>
-                  <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis
-                    dataKey="period"
-                    tickFormatter={formatDate}
-                    tick={{ fill: MUTED, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    /* The first tick is centred on the first data point, which
-                       sits flush against the Y axis, so half its label hangs
-                       left into the Y-axis gutter and lands on the bottom Y
-                       tick — "Jun 8" was drawn over "0". Insetting the series
-                       by half a tick label clears the two apart; the Y tick
-                       labels are right-aligned to a fixed edge, so this holds
-                       whatever the values format to. */
-                    padding={{ left: 16 }}
-                  />
-                  <YAxis
-                    tickFormatter={(v: number) => compactNumber.format(v)}
-                    tick={{ fill: MUTED, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={48}
-                  />
-                  <Tooltip
-                    contentStyle={CHART_TOOLTIP_STYLE}
-                    labelFormatter={(label: string) => `Week of ${formatDate(label)}`}
-                    formatter={(value: number) => [compactNumber.format(value), "Impressions"]}
-                  />
-                  <Line
-                    isAnimationActive={false}
-                    type="monotone"
-                    dataKey="value"
-                    stroke={PRIMARY}
-                    strokeWidth={2}
-                    dot={false}
-                    activeDot={{ r: 4 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
+            /* The ring keeps a floor of 11rem and the legend drops under it
+               when the card is too narrow for both. Without the floor the ring
+               shrank with the card until its hole was narrower than the total
+               printed in it. */
+            <div className="flex min-h-64 flex-wrap items-center justify-center gap-4">
+              <div className="relative h-56 min-w-[11rem] flex-1">
+                {/* The total sits in the ring with its unit, as on every
+                    platform donut: the slices are shares of this number. */}
+                <div
+                  className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center leading-tight"
+                  data-testid="channel-mix-total"
+                >
+                  <span className="text-lg font-medium tabular-nums">
+                    {compactNumber.format(mixVolume)}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">Total</span>
+                </div>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      isAnimationActive={false}
+                      data={mix}
+                      dataKey="value"
+                      nameKey="channelName"
+                      innerRadius="55%"
+                      outerRadius="85%"
+                      paddingAngle={2}
+                      stroke="hsl(var(--background))"
+                    >
+                      {mix.map((slice, i) => (
+                        <Cell
+                          key={slice.channelId}
+                          fill={DONUT_COLORS[i % DONUT_COLORS.length]}
+                        />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={CHART_TOOLTIP_STYLE}
+                      formatter={(value: number, name: string) => [
+                        compactNumber.format(value),
+                        name,
+                      ]}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <ul className="w-56 shrink-0 grow divide-y text-xs sm:grow-0">
+                {mix.map((slice, i) => (
+                  <li key={slice.channelId} className="flex items-center gap-2 py-1.5">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: DONUT_COLORS[i % DONUT_COLORS.length] }}
+                    />
+                    <span
+                      className="min-w-0 flex-1 truncate text-muted-foreground"
+                      title={slice.channelName}
+                    >
+                      {slice.channelName}
+                    </span>
+                    <span className="font-medium tabular-nums">{compactNumber.format(slice.value)}</span>
+                    <span className="w-9 text-right tabular-nums text-muted-foreground">{formatPct(slice.share * 100, 0)}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </ChartCard>
+        )}
+      </div>
+
+      {/* Weekly reach trend — metric-derived, hidden for agency users */}
+      {!agencyScope && (
+      <ChartCard
+        title="Weekly reach trend"
+        basis={
+          reachSeries.length > 0
+            ? `Impressions recorded each week in scope, week of ${formatDate(reachSeries[0].period)} to week of ${formatDate(reachSeries[reachSeries.length - 1].period)}.`
+            : "Impressions recorded each week in scope."
+        }
+        action={<CountChip>{plural(reachSeries.length, "week")}</CountChip>}
+        legend={reachSeries.length > 0 ? [{ label: "Impressions", colour: PRIMARY }] : undefined}
+      >
+        {reachSeries.length === 0 ? (
+          <EmptyState
+            icon={TrendingUp}
+            title="No impression data in scope"
+            hint={`The trend plots weekly results recorded against the impressions metric. None of the ${db.metricResults.length} recorded results matches that metric inside the current scope, so there is no series to draw.`}
+            actionSlot={
+              <Link
+                to="/performance"
+                className="text-xs font-medium text-info hover:underline"
+              >
+                Open performance
+              </Link>
+            }
+          />
+        ) : (
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={reachSeries} margin={{ left: 8, right: 16, top: 8 }}>
+                <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
+                <XAxis
+                  dataKey="period"
+                  tickFormatter={formatDate}
+                  tick={{ fill: MUTED, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  /* The first tick is centred on the first data point, which
+                     sits flush against the Y axis, so half its label hangs
+                     left into the Y-axis gutter and lands on the bottom Y
+                     tick — "Jun 8" was drawn over "0". Insetting the series
+                     by half a tick label clears the two apart; the Y tick
+                     labels are right-aligned to a fixed edge, so this holds
+                     whatever the values format to. */
+                  padding={{ left: 16 }}
+                />
+                <YAxis
+                  tickFormatter={(v: number) => compactNumber.format(v)}
+                  tick={{ fill: MUTED, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={48}
+                />
+                <Tooltip
+                  contentStyle={CHART_TOOLTIP_STYLE}
+                  labelFormatter={(label: string) => `Week of ${formatDate(label)}`}
+                  formatter={(value: number) => [compactNumber.format(value), "Impressions"]}
+                />
+                {/* The measure is a solid line over a light fill of the same
+                    blue, the platform's shape for a single trend. The Y axis
+                    starts at zero, so the filled height is the true volume. */}
+                <Area
+                  isAnimationActive={false}
+                  type="monotone"
+                  dataKey="value"
+                  stroke={PRIMARY}
+                  strokeWidth={2}
+                  fill={PRIMARY}
+                  fillOpacity={0.12}
+                  dot={false}
+                  activeDot={{ r: 4 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </ChartCard>
       )}
+
+      <SectionHeading
+        icon={<CheckSquare />}
+        title="Work in hand"
+        tone={atRisk.length > 0 ? "warning" : "neutral"}
+        summary={`${approvalCountsLine(approvalCounts)}${myWorkLine ? ` · ${myWorkLine}` : ""} · ${plural(upcoming.length, "activity", "activities")} in 14 days · ${plural(atRisk.length, "campaign")} at risk`}
+      />
 
       {/* My approvals */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">My approvals</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="My approvals"
+          description="Decisions waiting in your name, with the stage each is at and when it is due. Select a row to open it in the inbox."
+          right={
+            <>
+              <CountChip className="shrink-0">{waitingCount} pending</CountChip>
+            </>
+          }
+          className="pb-2"
+        />
         <CardContent>
-          {approvals.length === 0 ? (
+          {waitingCount === 0 ? (
             <EmptyState
               icon={CheckSquare}
               title="No pending approvals"
               hint={
                 !currentStakeholder
                   ? `No stakeholder holds the ${role} role in this workspace, so no approval queue can be resolved for the signed-in identity.`
-                  : orgPendingApprovalCount > 0
-                    ? `Nothing is assigned to ${currentStakeholder.name}. ${plural(orgPendingApprovalCount, "approval is", "approvals are")} open across the org, each waiting on a different approver.`
-                    : `Nothing is assigned to ${currentStakeholder.name}, and no approval anywhere in the org is still open.`
+                  : agencyScope
+                    ? "Nothing is assigned to you."
+                    : orgPendingApprovalCount > 0
+                    ? `Nothing is assigned to ${currentStakeholder.name}. ${plural(orgPendingApprovalCount, "approval is", "approvals are")} open on your brands, each waiting on a different approver.`
+                    : `Nothing is assigned to ${currentStakeholder.name}, and no approval on your brands is still open.`
               }
               actionSlot={
-                orgPendingApprovalCount > 0 ? (
+                !agencyScope && orgPendingApprovalCount > 0 ? (
                   <Link
                     to="/approvals"
-                    className="text-xs font-medium text-primary hover:underline"
+                    className="text-xs font-medium text-info hover:underline"
                   >
                     Open approvals
                   </Link>
@@ -1354,11 +1688,14 @@ function CommandCenterContent() {
           ) : (
             <Table>
               <TableHeader>
-                <TableRow>
+                <TableRow className={GRID_HEAD}>
                   <TableHead>Subject</TableHead>
                   <TableHead>Stage</TableHead>
                   <TableHead>Due</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Open</span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1390,19 +1727,94 @@ function CommandCenterContent() {
                       <TableCell>
                         <StatusBadge status={approval.status} />
                         <BlockerLine
-                          blocker={blockerFor(
+                          blocker={shownBlocker(blockerFor(
                             db,
                             approval.subjectEntity,
                             approval.subjectId,
-                          )}
+                          ))}
                           className="relative mt-1 flex max-w-[18rem]"
                         />
+                      </TableCell>
+                      {/* The whole row is the link; the chevron only says so. */}
+                      <TableCell className="w-8 pl-0 text-right">
+                        <ChevronRight className="ml-auto h-4 w-4 text-muted-foreground" aria-hidden="true" />
                       </TableCell>
                     </TableRow>
                   );
                 })}
+                {/* Campaign-asset approvals raised on /execution wait in the same queue. */}
+                {assetApprovalsWaiting.map((item) => (
+                  <TableRow key={item.id} className="relative">
+                    <TableCell className="font-medium">
+                      <Link to="/execution?tab=approvals" className="after:absolute after:inset-0 hover:underline">
+                        {subjectTitleOf(item.subjectEntity, item.subjectId, db)}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">Campaign asset approval</TableCell>
+                    <TableCell className="tabular-nums text-muted-foreground">{formatDate(item.dueAt)}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={item.status} />
+                    </TableCell>
+                    <TableCell className="w-8 pl-0 text-right">
+                      <ChevronRight className="ml-auto h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                    </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* DASH-001: My tasks, newest due date first, after My approvals. */}
+      <Card data-testid="my-tasks">
+        <CardHeading
+          title="My tasks"
+          description="Sign-offs on briefs you own, tasks assigned to you and account-plan milestones past their date on plans you own. Select a row to open where it is done."
+          right={<CountChip className="shrink-0">{myWork.length} open</CountChip>}
+          className="pb-2"
+        />
+        <CardContent>
+          {myWork.length === 0 ? (
+            <EmptyState
+              icon={CheckSquare}
+              title="No tasks"
+              hint={currentStakeholder ? `Nothing open is owned by ${currentStakeholder.name}.` : `No stakeholder holds the ${role} role in this workspace.`}
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow className={GRID_HEAD}>
+                  <TableHead>Item</TableHead>
+                  <TableHead>Kind</TableHead>
+                  <TableHead>Due</TableHead>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Open</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {myWork.slice(0, MY_TASKS_SHOWN).map((item) => (
+                  <TableRow key={item.key} className="relative" data-testid="my-task-row">
+                    <TableCell className="font-medium">
+                      <Link to={item.href} className="after:absolute after:inset-0 hover:underline">
+                        {item.title}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">{item.label}</TableCell>
+                    <TableCell className="tabular-nums text-muted-foreground">{formatDate(item.dueAt)}</TableCell>
+                    <TableCell className="w-8 pl-0 text-right">
+                      <ChevronRight className="ml-auto h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+          {myWork.length > MY_TASKS_SHOWN && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {myWork.length - MY_TASKS_SHOWN} more open. The task board lists every task.
+            </p>
           )}
         </CardContent>
       </Card>
@@ -1412,11 +1824,11 @@ function CommandCenterContent() {
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-center gap-2">
             <Bot className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <CardTitle className="text-sm font-medium">Agent activity</CardTitle>
+            <CardTitle>Agent activity</CardTitle>
             {canSeeNav(role, "agents") && (
               <Link
                 to="/agents"
-                className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-info hover:underline"
               >
                 Agent catalogue
                 <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -1451,7 +1863,7 @@ function CommandCenterContent() {
                   return (
                     <li key={run.id} className="flex items-start gap-3 py-2">
                       {/* Blue: a machine owns this row (docs/STATE_TAXONOMY.md). */}
-                      <span className="mt-0.5 inline-flex shrink-0 items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                      <span className="mt-0.5 inline-flex shrink-0 items-center rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-[11px] font-medium text-info">
                         {run.status === "running" ? "Running" : "Queued"}
                       </span>
                       <div className="min-w-0 flex-1">
@@ -1459,7 +1871,7 @@ function CommandCenterContent() {
                           <span className="text-sm font-medium">{agentName(run.agentId)}</span>
                           <span className="text-xs text-muted-foreground">on</span>
                           {to ? (
-                            <Link to={to} className="text-sm text-primary hover:underline">
+                            <Link to={to} className="text-sm text-info hover:underline">
                               {label}
                             </Link>
                           ) : (
@@ -1568,7 +1980,7 @@ function CommandCenterContent() {
                             <span className="text-sm font-medium">{agentName(run.agentId)}</span>
                             <span className="text-xs text-muted-foreground">on</span>
                             {to ? (
-                              <Link to={to} className="text-sm text-primary hover:underline">
+                              <Link to={to} className="text-sm text-info hover:underline">
                                 {label}
                               </Link>
                             ) : (
@@ -1586,7 +1998,7 @@ function CommandCenterContent() {
                             {to ? (
                               <Link
                                 to={to}
-                                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                className="inline-flex items-center gap-1 font-medium text-info hover:underline"
                               >
                                 Retry from the record
                                 <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -1611,9 +2023,20 @@ function CommandCenterContent() {
 
       {/* Upcoming 14 days */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Upcoming 14 days</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="Upcoming 14 days"
+          description={
+            <>
+              Activities {agencyScope ? "assigned to your agency" : "in scope"} that run at any point from {formatDate(TODAY)} for 14 days, with their campaign, channel and status.
+            </>
+          }
+          right={
+            <>
+              <CountChip className="shrink-0">{plural(upcoming.length, "activity", "activities")}</CountChip>
+            </>
+          }
+          className="pb-2"
+        />
         <CardContent>
           {upcoming.length === 0 ? (
             <EmptyState
@@ -1627,7 +2050,7 @@ function CommandCenterContent() {
               actionSlot={
                 <Link
                   to="/calendar"
-                  className="text-xs font-medium text-primary hover:underline"
+                  className="text-xs font-medium text-info hover:underline"
                 >
                   Open calendar
                 </Link>
@@ -1670,7 +2093,7 @@ function CommandCenterContent() {
                       <StatusBadge status={activity.status} />
                     </div>
                     <BlockerLine
-                      blocker={activityBlocker(db, activity)}
+                      blocker={shownBlocker(activityBlocker(db, activity))}
                       className="mt-1.5 flex"
                     />
                   </div>
@@ -1683,9 +2106,18 @@ function CommandCenterContent() {
 
       {/* At-risk campaigns */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">At-risk campaigns</CardTitle>
-        </CardHeader>
+        <CardHeading
+          title="At-risk campaigns"
+          description="Campaigns rated at risk or off track, with the reasons behind the rating. Select one to open the campaign."
+          right={
+            <>
+              <CountChip className="shrink-0">
+                {atRisk.length} of {plural(assessedCampaigns.length, "campaign")}
+              </CountChip>
+            </>
+          }
+          className="pb-2"
+        />
         <CardContent>
           {atRisk.length === 0 ? (
             <EmptyState
@@ -1727,12 +2159,13 @@ function CommandCenterContent() {
                           <span className="text-muted-foreground">
                             Blocked: {activity.name}
                           </span>
-                          <BlockerLine blocker={activityBlocker(db, activity)} />
+                          <BlockerLine blocker={shownBlocker(activityBlocker(db, activity))} />
                         </div>
                       ))}
                       <BlockerLine
-                        blocker={blockerFor(db, "Campaign", campaign.id, campaign.status)}
+                        blocker={shownBlocker(blockerFor(db, "Campaign", campaign.id, campaign.status))}
                         className="relative mt-1 flex"
+                        href={`/campaigns/${campaign.id}`}
                       />
                     </div>
                     <RagChip rag={health.rag} />

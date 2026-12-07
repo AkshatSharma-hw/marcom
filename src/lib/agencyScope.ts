@@ -12,9 +12,20 @@
  * records — no Audience, Budget, KPI, Policy, or crisis visibility. List pages
  * apply `agencyScopeForRole` before their existing brand/BU/region filters;
  * route-level gating is handled separately by <RequireRole>.
+ *
+ * FR-X5.04: of those assets, an agency sees only the approved ones. Asset lineage
+ * alone let intake and expired assets through, so `assetIds` also has to pass
+ * `pickableAssets`, the rule a channel picker uses.
  */
 
-import type { AppRole, SeedDB, Stakeholder } from "@/data/types";
+import {
+  getChannelCreativeSeed,
+  pickableAssets,
+  type ManagedAsset,
+} from "@/data/enterprise/channelCreative";
+import { getPackDB } from "@/data/seed";
+import type { AppRole, Asset, AssetStatus, SeedDB, Stakeholder } from "@/data/types";
+import { DEMO_PACKS, activeDemoPackId, type DemoPackId } from "@/lib/demoPack";
 
 export interface AgencyScope {
   /** The resolved agency id, or null when no agency could be matched. */
@@ -63,6 +74,34 @@ function resolveAgencyId(db: SeedDB, stakeholder: Stakeholder): string | null {
   return match?.id ?? null;
 }
 
+/**
+ * The pack a db belongs to. `useLiveDB` rebuilds the object but leaves agencies on
+ * the frozen seed, so the array itself identifies the pack.
+ */
+function packOf(db: Pick<SeedDB, "agencies">): DemoPackId {
+  const packs = Object.keys(DEMO_PACKS) as DemoPackId[];
+  return packs.find((pack) => getPackDB(pack).agencies === db.agencies) ?? activeDemoPackId();
+}
+
+const seededManagedAssets = (db: Pick<SeedDB, "agencies">): readonly ManagedAsset[] =>
+  getChannelCreativeSeed(packOf(db)).assets;
+
+/** The live record has the last word: DAM can clear an asset the library has since pulled. */
+const APPROVED_ASSET_STATUSES: readonly AssetStatus[] = ["Approved", "In Use"];
+
+/** FR-X5.04. The assets an agency may be shown, whatever else links them to its work. */
+export function approvedAssetIds(
+  assets: readonly Pick<Asset, "id" | "status">[],
+  managed: readonly ManagedAsset[],
+): Set<string> {
+  const pickable = new Set(pickableAssets(managed).map((asset) => asset.id));
+  return new Set(
+    assets
+      .filter((asset) => pickable.has(asset.id) && APPROVED_ASSET_STATUSES.includes(asset.status))
+      .map((asset) => asset.id),
+  );
+}
+
 function emptyScope(): AgencyScope {
   return {
     agencyId: null,
@@ -80,12 +119,19 @@ function emptyScope(): AgencyScope {
  * - campaignIds: campaigns with at least one activity assigned to the agency
  * - activityIds: the agency's own activities
  * - contentIds: contents attached to those campaigns
- * - assetIds: assets embedded in versions of those contents
+ * - assetIds: approved assets embedded in versions of those contents
  *
  * Returns empty sets when the stakeholder cannot be matched to an agency
  * (fail closed: an unmatched agency user sees nothing, not everything).
+ *
+ * `managed` is the DAM register. Pass the live `dam.assets` records where a page
+ * has them; without them the seeded register applies.
  */
-export function scopeForAgencyUser(db: SeedDB, stakeholder: Stakeholder): AgencyScope {
+export function scopeForAgencyUser(
+  db: SeedDB,
+  stakeholder: Stakeholder,
+  managed: readonly ManagedAsset[] = seededManagedAssets(db),
+): AgencyScope {
   const agencyId = resolveAgencyId(db, stakeholder);
   const scope = emptyScope();
   if (!agencyId) return scope;
@@ -106,12 +152,27 @@ export function scopeForAgencyUser(db: SeedDB, stakeholder: Stakeholder): Agency
     }
   }
 
+  const approved = approvedAssetIds(db.assets, managed);
   for (const version of db.contentVersions) {
     if (!scope.contentIds.has(version.contentId)) continue;
-    for (const id of version.assetIds ?? []) scope.assetIds.add(id);
+    for (const id of version.assetIds ?? []) {
+      if (approved.has(id)) scope.assetIds.add(id);
+    }
   }
 
   return scope;
+}
+
+/** A runtime upload names the agency that made it. Seeded assets never carry this. */
+export type AgencyUploadedAsset = Pick<Asset, "id"> & { uploadedByAgencyId?: string };
+
+/**
+ * FR-X5.04. Whether an agency may see an asset: one on its assigned work that is
+ * approved, or one it uploaded itself. Another agency's upload, or anyone else's, is out.
+ */
+export function agencyMaySeeAsset(asset: AgencyUploadedAsset, scope: AgencyScope): boolean {
+  if (scope.assetIds.has(asset.id)) return true;
+  return scope.agencyId !== null && asset.uploadedByAgencyId === scope.agencyId;
 }
 
 /**
@@ -119,9 +180,16 @@ export function scopeForAgencyUser(db: SeedDB, stakeholder: Stakeholder): Agency
  * the role is not agency-restricted (callers then skip agency filtering).
  * Fails closed when no seeded stakeholder holds the role.
  */
-export function agencyScopeForRole(db: SeedDB, role: AppRole): AgencyScope | null {
+export function agencyScopeForRole(
+  db: SeedDB,
+  role: AppRole,
+  managed?: readonly ManagedAsset[],
+): AgencyScope | null {
   if (!isAgencyRestricted(role)) return null;
   const stakeholder = db.stakeholders.find((s) => s.role === role);
   if (!stakeholder) return emptyScope();
-  return scopeForAgencyUser(db, stakeholder);
+  /* `useLiveDB` carries the live DAM records, so a retirement made only in DAM reaches
+     every page that reads the scope, not just the ones that pass them in. */
+  const live = (db as SeedDB & { liveManagedAssets?: readonly ManagedAsset[] }).liveManagedAssets;
+  return scopeForAgencyUser(db, stakeholder, managed ?? live);
 }

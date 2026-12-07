@@ -31,7 +31,8 @@ import {
 import { useLiveDB } from "@/data/useLiveDB";
 import { TODAY } from "@/data/selectors";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
-import { useRole } from "@/lib/rbac";
+import { canReachPath, useRole } from "@/lib/rbac";
+import { recordHref } from "@/lib/recordRoute";
 import { agencyScopeForRole } from "@/lib/agencyScope";
 import { fmtDate, fmtDateShort } from "@/lib/format";
 
@@ -44,13 +45,18 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHead } from "@/components/campaigns/CardHead";
+import { EventBudgetRequests } from "@/components/events/EventBudgetRequests";
+import { CountChip } from "@/components/platform/CountChip";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   communicationsInEventWindow,
+  eventSendLabel,
   fmtEventRange,
   runOfShow,
 } from "@/lib/eventWindow";
 import { EventTypeChip } from "@/components/marcomm/EventTypeChip";
+import { subjectFor } from "@/lib/restricted";
 
 export default function EventDetail() {
   const { id } = useParams<{ id: string }>();
@@ -70,6 +76,7 @@ export default function EventDetail() {
       <RecordNotFound
         icon={CalendarDays}
         noun="event"
+        collection="events"
         id={id}
         backTo="/events"
         backLabel="events"
@@ -142,11 +149,14 @@ export default function EventDetail() {
               <span className="flex flex-wrap items-center gap-2">
                 <Link
                   to={`/campaigns/${campaign.id}`}
-                  className="text-sm text-primary hover:underline"
+                  className="text-sm text-info hover:underline"
                 >
                   {campaign.name}
                 </Link>
                 <StatusBadge status={campaign.status} />
+                <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+                  {fmtDateShort(campaign.startDate)} – {fmtDate(campaign.endDate)}
+                </span>
                 <BlockerLine
                   blocker={blockerFor(db, "Campaign", campaign.id, campaign.status)}
                 />
@@ -163,11 +173,12 @@ export default function EventDetail() {
 
       {/* Communications inside the event window */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Communications in the event window ({comms.length})
-          </CardTitle>
-        </CardHeader>
+        <CardHead
+          title={`Communications in the event window (${comms.length})`}
+          description="Sends on the linked campaign's activities that are dated inside the event's days, in send order."
+        >
+          <CountChip>{fmtEventRange(event)}</CountChip>
+        </CardHead>
         <CardContent className="pb-4">
           {comms.length === 0 ? (
             <EmptyState
@@ -181,7 +192,10 @@ export default function EventDetail() {
             />
           ) : (
             <ul className="space-y-2">
-              {comms.map((c) => (
+              {comms.map((c) => {
+                // A link only for a role that can open the communications module.
+                const href = recordHref("Communication", c.id);
+                return (
                 <li
                   key={c.id}
                   className="flex flex-wrap items-center justify-between gap-2"
@@ -191,12 +205,18 @@ export default function EventDetail() {
                       className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                       aria-hidden="true"
                     />
-                    <span className="min-w-0 truncate text-sm">{c.subject}</span>
+                    {href && canReachPath(role, href) ? (
+                      <Link to={href} className="min-w-0 truncate text-sm text-info hover:underline">
+                        {subjectFor(c, role)}
+                      </Link>
+                    ) : (
+                      <span className="min-w-0 truncate text-sm">{subjectFor(c, role)}</span>
+                    )}
                   </span>
                   <span className="flex flex-col items-end gap-1">
                     <span className="flex items-center gap-2">
                       <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-                        {fmtDate(c.scheduledAt ?? "")}
+                        {eventSendLabel(c, event)}
                       </span>
                       <StatusBadge status={c.status} />
                     </span>
@@ -205,7 +225,8 @@ export default function EventDetail() {
                     />
                   </span>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </CardContent>
@@ -213,18 +234,18 @@ export default function EventDetail() {
 
       {/* Run of show */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Run of show ({activities.length})
-          </CardTitle>
-        </CardHeader>
+        <CardHead
+          title={`Run of show (${activities.length})`}
+          description={
+            <>
+              Not an agenda. This is the linked campaign&rsquo;s activities whose own
+              start and end dates overlap {fmtDate(event.startDate)} –{" "}
+              {fmtDate(event.endDate)}, ordered by start date. No record in the model
+              holds a running order for an event, so none is shown.
+            </>
+          }
+        />
         <CardContent className="pb-4">
-          <p className="mb-3 text-xs text-muted-foreground">
-            Not an agenda. This is the linked campaign&rsquo;s activities whose own
-            start and end dates overlap {fmtDate(event.startDate)} –{" "}
-            {fmtDate(event.endDate)}, ordered by start date. No record in the model
-            holds a running order for an event, so none is shown.
-          </p>
           {activities.length === 0 ? (
             <EmptyState
               icon={ListOrdered}
@@ -268,13 +289,14 @@ export default function EventDetail() {
         </CardContent>
       </Card>
 
+      {/* WF-007: the budget requests that pay for this event. */}
+      <EventBudgetRequests eventId={event.id} />
+
       {/* Where else this event shows up */}
       <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">Elsewhere</CardTitle>
-        </CardHeader>
+        <CardHead title="Elsewhere" description="Where else this event shows up, and who to ask about it." />
         <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 pb-4 text-sm">
-          <Link to="/calendar" className="inline-flex items-center gap-1.5 text-primary hover:underline">
+          <Link to="/calendar" className="inline-flex items-center gap-1.5 text-info hover:underline">
             <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
             Unified calendar
           </Link>

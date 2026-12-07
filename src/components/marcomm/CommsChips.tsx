@@ -6,17 +6,19 @@
  * reads as plain text rather than being dressed up as a state it is not.
  */
 
+import { commsTypeLabel } from "@/data/enterprise/commsRules";
 import { Landmark, Lock } from "lucide-react";
 
 import type { Classification, CommsType } from "@/data/types";
 import { cn } from "@/lib/utils";
 
 export function CommsTypeChip({ commsType }: { commsType: CommsType }) {
+  if (commsType === "in-store") return <span className="text-sm">{commsTypeLabel(commsType)}</span>;
   if (commsType !== "investor") {
     return <span className="text-sm capitalize">{commsType}</span>;
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+    <span className="inline-flex items-center gap-1 rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info">
       <Landmark className="h-3 w-3" />
       Investor
     </span>

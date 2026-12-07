@@ -14,25 +14,40 @@
 
 import { useMemo, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { MailPlus, Megaphone, Plus, Sparkles } from "lucide-react";
+import {
+  CheckCircle2, ChevronRight, CircleDashed, Filter, Inbox, MailPlus, Megaphone, PenLine, Plus, Radio, Send,
+  Sparkles,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { getSeedDB } from "@/data/seed";
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import type {
   Classification,
   CommsType,
   Communication,
+  CommunicationStatus,
   Content,
   ContentType,
   SeedDB,
 } from "@/data/types";
 import { aiService } from "@/services/ai";
-import { useCollection } from "@/store/DataStore";
-import { useRole } from "@/lib/rbac";
+import {
+  SUBJECT_LIMIT_MESSAGE,
+  SUBJECT_MAX,
+  audienceAfterTypeChange,
+  audiencesForType,
+  brandForAudience,
+  classificationForType,
+  commsTypeLabel,
+  draftCommunicationBody,
+  newCommDefaults,
+} from "@/data/enterprise/commsRules";
+import { canDo, useRole } from "@/lib/rbac";
 import { agencyScopeForRole } from "@/lib/agencyScope";
 import { useScope } from "@/lib/scope";
 import { fmtDate } from "@/lib/format";
+import { demoYearDate } from "@/lib/demoClock";
 import { cn } from "@/lib/utils";
 import {
   ClassificationChip,
@@ -50,6 +65,11 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
+import { formatForChannelKind } from "@/components/communications/channelFormat";
+import { SendSchedule } from "@/components/communications/SendSchedule";
+import { DesignThumb } from "@/components/platform/DesignPreview";
+import { SegmentedToggle } from "@/components/platform/SegmentedToggle";
+import { StatusFilterCards, type StatusFilterOption } from "@/components/platform/StatusFilterCards";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -80,6 +100,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 
 /* ------------------------------------------------------------------ */
 /* ABAC — restricted-subject masking (blueprint rule)                  */
@@ -104,45 +125,42 @@ const CONTENT_TYPE_BY_COMMS: Record<CommsType, ContentType> = {
   internal: "script",
   corporate: "PR",
   investor: "PR",
+  /* COMM-007: point-of-sale material is a shelf talker. */
+  "in-store": "shelf-talker",
 };
 
+/** The synthetic draft's timestamps: the start of the demo year. */
+const SYNTHETIC_STAMP = `${demoYearDate(1, 1)}T00:00:00Z`;
+
 /**
- * Deterministic message body from subject + selected audience + brand voice.
- * Goes through `aiService.generateDraft` (the one AI seam — BLUEPRINT Part 10
- * §3) with a synthetic, never-persisted Content input, then appends the
- * audience and brand-voice lines. Same inputs, same output.
+ * Deterministic message body (COMM-002). The rule in commsRules decides what the copy
+ * starts from: an internal note names no brand, and a brand under an active incident
+ * starts from its approved holding statement. Otherwise the draft goes through
+ * `aiService.generateDraft` (the one AI seam — BLUEPRINT Part 10 §3) with a synthetic,
+ * never-persisted Content input. The brand's tone is guidance, never pasted into the
+ * copy, and neither is the audience's name. Same inputs, same output.
  */
 function aiCommunicationBody(
   db: SeedDB,
   subject: string,
   commsType: CommsType,
-  audienceId: string,
-  scopeBrandId?: string,
+  brandId: string | undefined,
 ): string {
-  const audience = db.audiences.find((a) => a.id === audienceId);
-  const brand =
-    (scopeBrandId ? db.brands.find((b) => b.id === scopeBrandId) : undefined) ??
-    db.brands[0];
-  const syntheticContent: Content = {
-    id: "COM-AI-DRAFT", // synthetic input only — never written to any collection
-    createdAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-    title: subject,
-    contentType: CONTENT_TYPE_BY_COMMS[commsType],
-    status: "Draft",
-    classification: "Internal",
-    brandId: brand?.id ?? "",
-    ownerStakeholderId: "",
-    workflowId: "",
-  };
-  const draft = aiService.generateDraft(syntheticContent, { db });
-  return [
-    draft.body,
-    audience ? `Prepared for ${audience.name}.` : "",
-    brand?.tone ? `Brand voice — ${brand.tone}` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return draftCommunicationBody(db, { subject, commsType, brandId }, (brand) => {
+    const syntheticContent: Content = {
+      id: "COM-AI-DRAFT", // synthetic input only — never written to any collection
+      createdAt: SYNTHETIC_STAMP,
+      updatedAt: SYNTHETIC_STAMP,
+      title: subject,
+      contentType: CONTENT_TYPE_BY_COMMS[commsType],
+      status: "Draft",
+      classification: "Internal",
+      brandId: brand,
+      ownerStakeholderId: "",
+      workflowId: "",
+    };
+    return aiService.generateDraft(syntheticContent, { db }).body;
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -176,7 +194,7 @@ function commOrigin(db: SeedDB, comm: Communication): OriginInfo {
 /* New communication dialog                                            */
 /* ------------------------------------------------------------------ */
 
-const COMMS_TYPES: CommsType[] = ["external", "internal", "corporate", "investor"];
+const COMMS_TYPES: CommsType[] = ["external", "internal", "corporate", "investor", "in-store"];
 const CLASSIFICATIONS: Classification[] = [
   "Public",
   "Internal",
@@ -184,19 +202,35 @@ const CLASSIFICATIONS: Classification[] = [
   "Restricted",
 ];
 
-function NewCommunicationDialog({
+/** COMM-002: the Brand select's value for a draft written for no brand. */
+const NO_BRAND = "none";
+
+/** INT-001: what a page opening the dialog fills in, and the channels it offers. */
+export interface NewCommunicationPreset {
+  commsType?: CommsType;
+  audienceId?: string;
+  channelId?: string;
+  /** The channels offered; without them the dialog has no channel field. */
+  channelIds?: readonly string[];
+}
+
+export function NewCommunicationDialog({
   db,
   open,
   onOpenChange,
   ownerName,
+  role,
   scopeBrandId,
   onCreate,
+  preset,
 }: {
   db: SeedDB;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   ownerName: string;
-  /** Brand from the top-bar scope — anchors the AI draft's brand voice. */
+  /** COMM-001: the dialog opens where the signed-in role writes. */
+  role: string;
+  /** Brand from the top-bar scope — the draft's brand when the audience names none. */
   scopeBrandId?: string;
   onCreate: (draft: {
     subject: string;
@@ -204,21 +238,47 @@ function NewCommunicationDialog({
     classification: Classification;
     audienceId: string;
     body?: string;
+    channelId?: string;
   }) => void;
+  preset?: NewCommunicationPreset;
 }) {
+  const defaults = newCommDefaults(role, db.audiences);
   const [subject, setSubject] = useState("");
-  const [commsType, setCommsType] = useState<CommsType>("external");
-  const [classification, setClassification] = useState<Classification>("Internal");
-  const [audienceId, setAudienceId] = useState<string>(db.audiences[0]?.id ?? "");
+  /* INT-001: a page that opens the dialog (Internal comms) may preset the type, audience and channel. */
+  const [commsType, setCommsType] = useState<CommsType>(preset?.commsType ?? defaults.commsType);
+  const [classification, setClassification] = useState<Classification>(preset?.commsType === "internal" ? "Internal" : defaults.classification);
+  const [audienceId, setAudienceId] = useState<string>(preset?.audienceId ?? defaults.audienceId);
+  /* COMM-002: the brand the draft is written for. It follows the audience until chosen. */
+  const [brandId, setBrandId] = useState<string>(scopeBrandId ?? NO_BRAND);
+  const [channelId, setChannelId] = useState<string>(preset?.channelId ?? "");
   const [body, setBody] = useState("");
 
-  const canSubmit = subject.trim().length > 0 && audienceId.length > 0;
-  const canDraftWithAI = subject.trim().length > 0 && audienceId.length > 0;
+  const audiences = audiencesForType(db.audiences, commsType);
+  const canSubmit = subject.trim().length > 0 && subject.length <= SUBJECT_MAX && audienceId.length > 0;
+  const canDraftWithAI = canSubmit;
+
+  const changeType = (next: CommsType): void => {
+    setCommsType(next);
+    // Classification follows the type; the writer may still change it.
+    setClassification(classificationForType(next));
+    setAudienceId(audienceAfterTypeChange(db.audiences, next, audienceId));
+  };
+
+  const changeAudience = (next: string): void => {
+    setAudienceId(next);
+    const brand = brandForAudience(db, next);
+    if (brand) setBrandId(brand);
+  };
 
   const draftWithAI = (): void => {
     if (!canDraftWithAI) return;
     setBody(
-      aiCommunicationBody(db, subject.trim(), commsType, audienceId, scopeBrandId),
+      aiCommunicationBody(
+        db,
+        subject.trim(),
+        commsType,
+        commsType === "internal" || brandId === NO_BRAND ? undefined : brandId,
+      ),
     );
   };
 
@@ -230,6 +290,7 @@ function NewCommunicationDialog({
       classification,
       audienceId,
       body: body.trim() ? body.trim() : undefined,
+      ...(channelId ? { channelId } : {}),
     });
     setSubject("");
     setBody("");
@@ -248,26 +309,35 @@ function NewCommunicationDialog({
 
         <div className="space-y-4 py-1">
           <div className="space-y-1.5">
-            <Label htmlFor="comm-subject">Subject</Label>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="comm-subject">Subject</Label>
+              <span className="text-xs tabular-nums text-muted-foreground" data-testid="subject-counter">
+                {subject.length} / {SUBJECT_MAX}
+              </span>
+            </div>
             <Input
               id="comm-subject"
               value={subject}
+              maxLength={SUBJECT_MAX}
               placeholder="e.g. Volt5 accessory bundle teaser"
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={(e) => setSubject(e.target.value.slice(0, SUBJECT_MAX))}
             />
+            {subject.length >= SUBJECT_MAX && (
+              <p className="text-xs text-muted-foreground">{SUBJECT_LIMIT_MESSAGE}.</p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label>Type</Label>
-              <Select value={commsType} onValueChange={(v) => setCommsType(v as CommsType)}>
-                <SelectTrigger>
+              <Label htmlFor="comm-type">Type</Label>
+              <Select value={commsType} onValueChange={(v) => changeType(v as CommsType)}>
+                <SelectTrigger id="comm-type" aria-label="Type">
                   <SelectValue placeholder="Type" />
                 </SelectTrigger>
                 <SelectContent>
                   {COMMS_TYPES.map((t) => (
-                    <SelectItem key={t} value={t} className="capitalize">
-                      {t}
+                    <SelectItem key={t} value={t} className={t === "in-store" ? undefined : "capitalize"}>
+                      {t === "in-store" ? commsTypeLabel(t) : t}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -275,12 +345,12 @@ function NewCommunicationDialog({
             </div>
 
             <div className="space-y-1.5">
-              <Label>Classification</Label>
+              <Label htmlFor="comm-classification">Classification</Label>
               <Select
                 value={classification}
                 onValueChange={(v) => setClassification(v as Classification)}
               >
-                <SelectTrigger>
+                <SelectTrigger id="comm-classification" aria-label="Classification">
                   <SelectValue placeholder="Classification" />
                 </SelectTrigger>
                 <SelectContent>
@@ -295,13 +365,13 @@ function NewCommunicationDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>Audience</Label>
-            <Select value={audienceId} onValueChange={setAudienceId}>
-              <SelectTrigger>
-                <SelectValue placeholder="Audience" />
+            <Label htmlFor="comm-audience">Audience</Label>
+            <Select value={audienceId} onValueChange={changeAudience}>
+              <SelectTrigger id="comm-audience" aria-label="Audience">
+                <SelectValue placeholder="Choose an audience" />
               </SelectTrigger>
               <SelectContent>
-                {db.audiences.map((a) => (
+                {audiences.map((a) => (
                   <SelectItem key={a.id} value={a.id}>
                     {a.name}
                   </SelectItem>
@@ -309,6 +379,43 @@ function NewCommunicationDialog({
               </SelectContent>
             </Select>
           </div>
+
+          {commsType !== "internal" && (
+            <div className="space-y-1.5">
+              <Label htmlFor="comm-brand">Brand</Label>
+              <Select value={brandId} onValueChange={setBrandId}>
+                <SelectTrigger id="comm-brand" aria-label="Brand">
+                  <SelectValue placeholder="Brand" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_BRAND}>No brand (corporate)</SelectItem>
+                  {db.brands.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>
+                      {b.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
+          {preset?.channelIds && (
+            <div className="space-y-1.5">
+              <Label>Channel</Label>
+              <Select value={channelId} onValueChange={setChannelId}>
+                <SelectTrigger aria-label="Channel">
+                  <SelectValue placeholder="Channel" />
+                </SelectTrigger>
+                <SelectContent>
+                  {preset.channelIds.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {db.channels.find((c) => c.id === id)?.name ?? id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -329,12 +436,13 @@ function NewCommunicationDialog({
               id="comm-body"
               value={body}
               rows={5}
-              placeholder="Write the message copy, or draft it with AI from the subject, audience and brand voice."
+              placeholder="Write the message copy, or draft it with AI from the subject, type and brand."
               onChange={(e) => setBody(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
               AI drafting needs a subject and an audience; it is deterministic and
-              always editable before you create the draft.
+              always editable before you create the draft. A brand under an active
+              incident starts from its approved holding statement.
             </p>
           </div>
 
@@ -366,12 +474,51 @@ type TabKey = "all" | CommsType;
 /** Proposed-vs-authored list filter (item 1). */
 type OriginFilter = "all" | "proposed" | "authored";
 
+/**
+ * Where a communication is in its life, for the cards above the list. The
+ * twelve statuses fold into five steps so the row of cards reads as a pipeline
+ * rather than as a second copy of the status column.
+ */
+type StageFilter = "all" | "drafting" | "review" | "scheduled" | "live" | "closed";
+
+const STAGES: {
+  key: Exclude<StageFilter, "all">;
+  label: string;
+  statuses: readonly CommunicationStatus[];
+  tone?: StatusFilterOption<StageFilter>["tone"];
+}[] = [
+  { key: "drafting", label: "Being drafted", statuses: ["Idea", "Briefed", "Drafting"] },
+  // Review and rework both wait on a person, which is what amber means everywhere.
+  { key: "review", label: "In review or rework", statuses: ["In Review", "Rework"], tone: "warning" },
+  { key: "scheduled", label: "Approved or scheduled", statuses: ["Approved", "Scheduled"] },
+  { key: "live", label: "Live or paused", statuses: ["Live", "Paused"], tone: "success" },
+  { key: "closed", label: "Closed", statuses: ["Completed", "Archived", "Killed", "Withdrawn"] },
+];
+
+const STAGE_ICONS: Record<StageFilter, typeof Inbox> = {
+  all: Inbox,
+  drafting: PenLine,
+  review: CircleDashed,
+  scheduled: Send,
+  live: Radio,
+  closed: CheckCircle2,
+};
+
+/** A local switch between the table and the same rows on a calendar axis. */
+type ListView = "list" | "schedule";
+
+const VIEW_OPTIONS: readonly { value: ListView; label: string }[] = [
+  { value: "list", label: "List" },
+  { value: "schedule", label: "Send schedule" },
+];
+
 const TABS: { key: TabKey; label: string }[] = [
   { key: "all", label: "All" },
   { key: "external", label: "External" },
   { key: "internal", label: "Internal" },
   { key: "corporate", label: "Corporate" },
   { key: "investor", label: "Investor" },
+  { key: "in-store", label: "In-store / POS" },
 ];
 
 export default function CommunicationsPage() {
@@ -381,7 +528,7 @@ export default function CommunicationsPage() {
   const db = useLiveDB();
   const { role, currentUser } = useRole();
   const { brandId, businessUnitId, regionId, setScope } = useScope();
-  const communications = useCollection<Communication>(
+  const communications = useHeldCollection<Communication>(
     "communications",
     getSeedDB().communications,
   );
@@ -395,6 +542,8 @@ export default function CommunicationsPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [tab, setTab] = useState<TabKey>("all");
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
+  const [stageFilter, setStageFilter] = useState<StageFilter>("all");
+  const [view, setView] = useState<ListView>("list");
 
   // The signed-in demo identity maps to the seed stakeholder holding that role
   // (same join as the approvals inbox).
@@ -403,6 +552,9 @@ export default function CommunicationsPage() {
   // Agency users only see communications executed through their agency's
   // assigned activities, plus drafts they own themselves (blueprint scoping).
   const agencyScope = useMemo(() => agencyScopeForRole(db, role), [db, role]);
+  const canCreate = canDo(role, "communications", "create");
+  /* COMM-003: reviewing what an agent proposed is an edit of the communications it sends. */
+  const canReview = canDo(role, "communications", "edit");
 
   // Every hook above runs unconditionally; the deep-link forward is the first
   // thing after them.
@@ -463,8 +615,42 @@ export default function CommunicationsPage() {
     return originFilter === "proposed" ? isProposed : !isProposed;
   };
 
+  const matchesStage = (comm: Communication): boolean =>
+    stageFilter === "all" ||
+    (STAGES.find((s) => s.key === stageFilter)?.statuses.includes(comm.status) ?? false);
+
+  /** The rows a tab holds before the stage cards narrow them. */
+  const rowsForTab = (tabKey: TabKey): Communication[] =>
+    (tabKey === "all" ? scoped : scoped.filter((c) => c.commsType === tabKey)).filter(matchesOrigin);
+
+  /* The cards count the open tab, so a count always equals the rows choosing it shows. */
+  const tabRows = rowsForTab(tab);
+  const stageCounts: Omit<StatusFilterOption<StageFilter>, "icon">[] = [
+    { value: "all", label: "All communications", count: tabRows.length },
+    ...STAGES.map((stage) => ({
+      value: stage.key,
+      label: stage.label,
+      count: tabRows.filter((c) => stage.statuses.includes(c.status)).length,
+      tone: stage.tone,
+    })),
+  ];
+  const stageOptions: StatusFilterOption<StageFilter>[] = stageCounts.map((option) => {
+    const Icon = STAGE_ICONS[option.value];
+    return { ...option, icon: <Icon /> };
+  });
+
   const channelCount = (commId: string): number =>
     db.channelExecutions.filter((x) => x.communicationId === commId).length;
+  const channelName = (id: string): string =>
+    db.channels.find((ch) => ch.id === id)?.name ?? id;
+  /** The frame a row's thumbnail is drawn in: its first channel's, or a plain document. */
+  const thumbFormat = (commId: string) => {
+    /* COMM-007: point-of-sale material is drawn as print, whatever channel carries it. */
+    if (db.communications.find((c) => c.id === commId)?.commsType === "in-store") return "print";
+    const first = db.channelExecutions.find((x) => x.communicationId === commId);
+    const kind = first ? db.channels.find((ch) => ch.id === first.channelId)?.channelKind : undefined;
+    return kind ? formatForChannelKind(kind) : "document";
+  };
   const audienceName = (id: string): string =>
     db.audiences.find((a) => a.id === id)?.name ?? id;
   const ownerName = (id: string): string =>
@@ -477,7 +663,8 @@ export default function CommunicationsPage() {
     audienceId: string;
     body?: string;
   }): void => {
-    const now = new Date().toISOString();
+    if (!canCreate) return;
+    const now = DEMO_NOW_ISO;
     const id = communications.createIn(
       {
         subject: draft.subject,
@@ -513,10 +700,7 @@ export default function CommunicationsPage() {
           icon={Megaphone}
           title="No communications yet"
           hint="Nothing has been drafted. Creating one needs a subject and an audience; channels and content are attached afterwards."
-          action={{
-            label: "New communication",
-            onClick: () => setDialogOpen(true),
-          }}
+          action={canCreate ? { label: "New communication", onClick: () => setDialogOpen(true) } : undefined}
         />
       );
     }
@@ -573,10 +757,32 @@ export default function CommunicationsPage() {
     );
   };
 
-  const renderTable = (rows: Communication[], tabKey: TabKey) =>
-    rows.length === 0 ? (
-      renderEmptyState(tabKey)
-    ) : (
+  const renderTable = (inTab: Communication[], tabKey: TabKey) => {
+    const rows = inTab.filter(matchesStage);
+    if (inTab.length === 0) return renderEmptyState(tabKey);
+    if (rows.length === 0) {
+      const stage = STAGES.find((s) => s.key === stageFilter);
+      return (
+        <EmptyState
+          icon={Filter}
+          title={`Nothing ${stage ? stage.label.toLowerCase() : "matching"} in this view`}
+          hint={`${inTab.length} ${inTab.length === 1 ? "communication is" : "communications are"} listed here, and none is ${stage ? stage.statuses.join(", ").toLowerCase() : "in that stage"}.`}
+          action={{ label: "Show every stage", onClick: () => setStageFilter("all") }}
+        />
+      );
+    }
+    if (view === "schedule") {
+      return (
+        <SendSchedule
+          communications={rows}
+          executions={db.channelExecutions}
+          subjectFor={subjectFor}
+          audienceName={audienceName}
+          channelName={channelName}
+        />
+      );
+    }
+    return (
       <Card>
         <CardContent className="p-0">
           <Table>
@@ -590,6 +796,9 @@ export default function CommunicationsPage() {
                 <TableHead className="w-40">Owner</TableHead>
                 <TableHead className="w-32">Scheduled</TableHead>
                 <TableHead className="w-24 text-right">Channels</TableHead>
+                <TableHead className="w-10">
+                  <span className="sr-only">Open</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -599,23 +808,35 @@ export default function CommunicationsPage() {
                 return (
                   <TableRow key={c.id} className={proposedRowClass(origin.origin)}>
                     <TableCell>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {/* A real link, not a click handler on the row: it is
-                            keyboard reachable, cmd-click opens the record in a
-                            new tab, and the URL can be shared. A masked row
-                            still links — the page masks it the same way. */}
-                        <Link
-                          to={`/communications/${c.id}`}
-                          className={cn(
-                            "text-left font-medium hover:underline",
-                            masked ? "italic text-muted-foreground" : "text-primary",
-                          )}
-                        >
-                          {subjectFor(c)}
-                        </Link>
-                        <OriginChip info={origin} />
+                      <div className="flex items-start gap-3">
+                        <DesignThumb
+                          format={thumbFormat(c.id)}
+                          seed={c.id}
+                          label={subjectFor(c)}
+                          className="hidden w-14 shrink-0 sm:block"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {/* A real link, not a click handler on the row: it is
+                                keyboard reachable, cmd-click opens the record in a
+                                new tab, and the URL can be shared. A masked row
+                                still links — the page masks it the same way. */}
+                            {/* COMM-010: a long subject is clamped to two lines; the full subject shows on hover. */}
+                            <Link
+                              to={`/communications/${c.id}`}
+                              title={subjectFor(c)}
+                              className={cn(
+                                "line-clamp-2 break-words text-left font-medium hover:underline",
+                                masked ? "italic text-muted-foreground" : "text-info",
+                              )}
+                            >
+                              {subjectFor(c)}
+                            </Link>
+                            <OriginChip info={origin} />
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs text-muted-foreground">{c.id}</div>
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-xs text-muted-foreground">{c.id}</div>
                     </TableCell>
                     <TableCell>
                       <CommsTypeChip commsType={c.commsType} />
@@ -640,14 +861,27 @@ export default function CommunicationsPage() {
                     <TableCell className="text-right text-sm tabular-nums">
                       {channelCount(c.id)}
                     </TableCell>
+                    <TableCell className="pl-0">
+                      <Link
+                        to={`/communications/${c.id}`}
+                        aria-label={`Open ${subjectFor(c)}`}
+                        className="inline-flex rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      </Link>
+                    </TableCell>
                   </TableRow>
                 );
               })}
             </TableBody>
           </Table>
+          <p className="border-t px-4 py-2 text-xs text-muted-foreground tabular-nums">
+            Showing {rows.length} of {inTab.length}
+          </p>
         </CardContent>
       </Card>
     );
+  };
 
   return (
     <div className="space-y-4 p-6">
@@ -656,16 +890,26 @@ export default function CommunicationsPage() {
         description="Planned and in-flight communications across every channel"
         actions={
           <>
-            {proposedInScope > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+            {/* COMM-003: the counter opens the proposed rows, for the roles that review them; others do not see it. */}
+            {proposedInScope > 0 && canReview && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOriginFilter("proposed");
+                  setStageFilter("all");
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-xs font-medium text-info hover:underline"
+              >
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
                 {proposedInScope} proposed awaiting review
-              </span>
+              </button>
             )}
-            <Button onClick={() => setDialogOpen(true)}>
-              <MailPlus className="mr-1.5 h-4 w-4" />
-              New communication
-            </Button>
+            {canCreate && (
+              <Button onClick={() => setDialogOpen(true)}>
+                <MailPlus className="mr-1.5 h-4 w-4" />
+                New communication
+              </Button>
+            )}
           </>
         }
       />
@@ -685,39 +929,50 @@ export default function CommunicationsPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          {/*
-            The origin filter appears once the list actually holds an
-            agent-proposed row. Origin is real provenance, so before that the
-            filter could only ever return the same list.
-          */}
-          {proposedInScope > 0 && (
-            <Select
-              value={originFilter}
-              onValueChange={(v) => setOriginFilter(v as OriginFilter)}
-            >
-              <SelectTrigger className="w-44">
-                <SelectValue placeholder="Origin" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All origins</SelectItem>
-                <SelectItem value="proposed">Proposed</SelectItem>
-                {/* The complement of proposed, so it also holds agent-produced
-                    rows a person has since accepted — those keep the sparkle
-                    marker, and "Authored" alone read as a contradiction. */}
-                <SelectItem value="authored">Authored or accepted</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedToggle
+              label="Communications view"
+              options={VIEW_OPTIONS}
+              value={view}
+              onChange={(next) => setView(next)}
+            />
+            {/*
+              The origin filter appears once the list actually holds an
+              agent-proposed row. Origin is real provenance, so before that the
+              filter could only ever return the same list.
+            */}
+            {proposedInScope > 0 && (
+              <Select
+                value={originFilter}
+                onValueChange={(v) => setOriginFilter(v as OriginFilter)}
+              >
+                <SelectTrigger className="w-44">
+                  <SelectValue placeholder="Origin" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All origins</SelectItem>
+                  <SelectItem value="proposed">Proposed</SelectItem>
+                  {/* The complement of proposed, so it also holds agent-produced
+                      rows a person has since accepted — those keep the sparkle
+                      marker, and "Authored" alone read as a contradiction. */}
+                  <SelectItem value="authored">Authored or accepted</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+          </div>
         </div>
+        {tabRows.length > 0 && (
+          <StatusFilterCards
+            label="Filter communications by stage"
+            className="mt-4"
+            options={stageOptions}
+            value={stageFilter}
+            onChange={(next) => setStageFilter(next)}
+          />
+        )}
         {TABS.map((t) => (
           <TabsContent key={t.key} value={t.key} className="mt-4">
-            {renderTable(
-              (t.key === "all"
-                ? scoped
-                : scoped.filter((c) => c.commsType === t.key)
-              ).filter(matchesOrigin),
-              t.key,
-            )}
+            {renderTable(rowsForTab(t.key), t.key)}
           </TabsContent>
         ))}
       </Tabs>
@@ -728,6 +983,7 @@ export default function CommunicationsPage() {
           open={dialogOpen}
           onOpenChange={setDialogOpen}
           ownerName={currentUser.name}
+          role={role}
           scopeBrandId={brandId}
           onCreate={createDraft}
         />

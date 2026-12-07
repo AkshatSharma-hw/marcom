@@ -37,8 +37,8 @@ test.describe("RTL content rendering", () => {
     });
     expect(computed.direction).toBe("rtl");
     expect(computed.textAlign).toBe("right");
-    // Poppins carries no Arabic glyphs — the RTL stack must take over.
-    expect(computed.font).not.toContain("Poppins");
+    // Inter carries no Arabic glyphs — the RTL stack must take over.
+    expect(computed.font).not.toContain("Inter");
     expect(computed.font).toContain("Arabic");
 
     // Geometry: the first character of RTL copy sits at the RIGHT edge of the
@@ -64,7 +64,7 @@ test.describe("RTL content rendering", () => {
     ).toBe("ltr");
   });
 
-  test("seeded Japanese renders LTR in a CJK face, not Poppins", async ({ page }) => {
+  test("seeded Japanese renders LTR in a CJK face, not Inter", async ({ page }) => {
     const japanese = page.locator('p[lang="ja-JP"]').first();
     await expect(japanese).toBeVisible();
     // CJK is left-to-right: only the face and leading change.
@@ -76,8 +76,8 @@ test.describe("RTL content rendering", () => {
     });
     expect(computed.direction).toBe("ltr");
     expect(computed.textAlign).not.toBe("right");
-    // Poppins ships no CJK glyphs — kanji would render as tofu boxes.
-    expect(computed.font).not.toContain("Poppins");
+    // Inter ships no CJK glyphs — kanji would render as tofu boxes.
+    expect(computed.font).not.toContain("Inter");
     expect(computed.font).toMatch(/Hiragino|Yu Gothic|Noto Sans (JP|CJK)|Meiryo/);
 
     // Geometry: LTR copy starts at the LEFT edge of the paragraph box — the
@@ -107,7 +107,7 @@ test.describe("RTL content rendering", () => {
     });
     expect(computed.direction).toBe("ltr");
     // Latin script: the chrome face is correct and must NOT be overridden.
-    expect(computed.font).toContain("Poppins");
+    expect(computed.font).toContain("Inter");
   });
 
   test("app chrome stays LTR — only content bodies flip", async ({ page }) => {
@@ -167,7 +167,7 @@ test.describe("RTL content rendering", () => {
     await expect(draft).toHaveText(/翻訳ドラフト/);
     await expect(draft).toHaveAttribute("dir", "ltr");
     expect(await draft.evaluate((el) => getComputedStyle(el).fontFamily)).not.toContain(
-      "Poppins",
+      "Inter",
     );
   });
 
@@ -216,19 +216,19 @@ test.describe("Rulebook renders every locale in its own script", () => {
       "Arabic",
     );
 
-    // Japanese: LTR, but Poppins has no kanji — the CJK stack must take over.
+    // Japanese: LTR, but Inter has no kanji — the CJK stack must take over.
     const japanese = page.locator('td [lang="ja-JP"]').first();
     await expect(japanese).toBeVisible();
     await expect(japanese).toHaveAttribute("dir", "ltr");
     const jaFont = await japanese.evaluate((el) => getComputedStyle(el).fontFamily);
-    expect(jaFont).not.toContain("Poppins");
+    expect(jaFont).not.toContain("Inter");
     expect(jaFont).toMatch(/Hiragino|Yu Gothic|Noto Sans (JP|CJK)|Meiryo/);
 
     // French: Latin script, so the chrome face is correct and stays.
     const french = page.locator('td [lang="fr-FR"]').first();
     await expect(french).toBeVisible();
     expect(await french.evaluate((el) => getComputedStyle(el).fontFamily)).toContain(
-      "Poppins",
+      "Inter",
     );
 
     // Non-Latin entries carry a transliteration so reviewers can discuss them.

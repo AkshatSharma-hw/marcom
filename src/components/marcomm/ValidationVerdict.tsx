@@ -35,7 +35,8 @@ import { useMemo, type ReactNode } from "react";
 import { FileWarning, Image as ImageIcon, Scale, ScrollText } from "lucide-react";
 
 import { ReviewFindings } from "@/components/marcomm/ReviewFindings";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
 import type {
   AIReview,
   Asset,
@@ -84,7 +85,7 @@ const NON_WAIVABLE_KINDS: ReadonlyArray<Policy["policyKind"]> = ["legal", "regul
  * where the failure appears, not only when they try to waive it.
  */
 const NON_WAIVABLE_NOTICE =
-  "Legal and regulatory findings cannot be waived by marketing roles. Only a Legal/Compliance Reviewer or Platform Admin can sign an exception — route it to Legal/Compliance from Governance → Exceptions.";
+  "Legal and regulatory findings cannot be waived by marketing roles. Only a Legal/Compliance Reviewer can sign an exception — route it to Legal/Compliance from Governance → Exceptions.";
 
 function Chip({
   children,
@@ -350,36 +351,42 @@ export function ValidationVerdict({
     <div className={cn("space-y-4", className)}>
       {/* Verdict headline ------------------------------------------------ */}
       <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle className="text-base">Verdict — {subjectLabel}</CardTitle>
-            <SeverityChip severity={overallSeverity} />
-            <Chip className={severityTone.block}>{counts.block} block</Chip>
-            <Chip className={severityTone.warn}>{counts.warn} warn</Chip>
-            <Chip className={severityTone.pass}>{counts.pass} pass</Chip>
-          </div>
-          <CardDescription className="mt-1.5">
-            {findings.length} {findings.length === 1 ? "check" : "checks"} ran against this
-            version — {locatedFailures.length} failure
-            {locatedFailures.length === 1 ? "" : "s"} located in the copy,{" "}
-            {unlocatedFailures.length}{" "}
-            {unlocatedFailures.length === 1 ? "that applies" : "that apply"} to the piece as a
-            whole. Computed live from the rule engine as of {fmtDate(asOfDate)}; nothing on
-            this screen is stored.
-          </CardDescription>
-        </CardHeader>
+        <CardHeading
+          title={<>Verdict — {subjectLabel}</>}
+          beside={
+            <>
+              <SeverityChip severity={overallSeverity} />
+              <Chip className={severityTone.block}>{counts.block} block</Chip>
+              <Chip className={severityTone.warn}>{counts.warn} warn</Chip>
+              <Chip className={severityTone.pass}>{counts.pass} pass</Chip>
+            </>
+          }
+          description={
+            <>
+              {findings.length} {findings.length === 1 ? "check" : "checks"} ran against this
+              version — {locatedFailures.length} failure
+              {locatedFailures.length === 1 ? "" : "s"} located in the copy,{" "}
+              {unlocatedFailures.length}{" "}
+              {unlocatedFailures.length === 1 ? "that applies" : "that apply"} to the piece as a
+              whole. Computed live from the rule engine as of {fmtDate(asOfDate)}; nothing on
+              this screen is stored.
+            </>
+          }
+        />
       </Card>
 
       {/* (d) Which rule set produced the verdict ------------------------- */}
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Rule set that produced this verdict</CardTitle>
-          <CardDescription>
-            Resolved by the run itself — the jurisdictions the content's regions map to, the
-            locale it was read as, the policies handed to the engine, and the clause versions in
-            force on {fmtDate(asOfDate)}.
-          </CardDescription>
-        </CardHeader>
+        <CardHeading
+          title="Rule set that produced this verdict"
+          description={
+            <>
+              Resolved by the run itself — the jurisdictions the content's regions map to, the
+              locale it was read as, the policies handed to the engine, and the clause versions in
+              force on {fmtDate(asOfDate)}.
+            </>
+          }
+        />
         <CardContent className="space-y-3">
           <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div>
@@ -463,16 +470,17 @@ export function ValidationVerdict({
       {/* (e) Legal and regulatory failures — non-waivable ---------------- */}
       {nonWaivable.length > 0 && (
         <Card className="border-destructive/40">
-          <CardHeader className="pb-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Scale className="h-4 w-4 text-destructive" aria-hidden="true" />
-              <CardTitle className="text-base text-destructive">
+          <CardHeading
+            icon={<Scale />}
+            tone="destructive"
+            title={
+              <span className="text-destructive">
                 Legal and regulatory failures ({nonWaivable.length})
-              </CardTitle>
-              <Chip className={severityTone.block}>Non-waivable by marketing roles</Chip>
-            </div>
-            <CardDescription className="mt-1.5">{NON_WAIVABLE_NOTICE}</CardDescription>
-          </CardHeader>
+              </span>
+            }
+            beside={<Chip className={severityTone.block}>Non-waivable by marketing roles</Chip>}
+            description={NON_WAIVABLE_NOTICE}
+          />
           <CardContent>
             <ul className="space-y-2.5">
               {nonWaivable.map((f, i) => {
@@ -507,14 +515,16 @@ export function ValidationVerdict({
 
       {/* (b) The annotation --------------------------------------------- */}
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Reviewed copy, annotated</CardTitle>
-          <CardDescription>
-            The exact string the engine scanned — the title, then the version body. Every
-            fragment a check could locate is marked where it occurs; hover a mark for the rule
-            that objected. Overlapping marks take the more severe colour.
-          </CardDescription>
-        </CardHeader>
+        <CardHeading
+          title="Reviewed copy, annotated"
+          description={
+            <>
+              The exact string the engine scanned — the title, then the version body. Every
+              fragment a check could locate is marked where it occurs; hover a mark for the rule
+              that objected. Overlapping marks take the more severe colour.
+            </>
+          }
+        />
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs text-muted-foreground">Marks:</span>
@@ -571,14 +581,16 @@ export function ValidationVerdict({
 
       {/* (a) + (c) Per-check results — the existing findings renderer ---- */}
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Every check that ran</CardTitle>
-          <CardDescription>
-            Grouped by the policy that produced it, each with its own deterministic confidence
-            and the engine's remediation line. Passes are listed too — a check that ran and
-            found nothing is evidence, not silence.
-          </CardDescription>
-        </CardHeader>
+        <CardHeading
+          title="Every check that ran"
+          description={
+            <>
+              Grouped by the policy that produced it, each with its own deterministic confidence
+              and the engine's remediation line. Passes are listed too — a check that ran and
+              found nothing is evidence, not silence.
+            </>
+          }
+        />
         <CardContent>
           <ReviewFindings review={review} policies={policies} reviewedText={reviewedText} />
         </CardContent>
@@ -586,19 +598,19 @@ export function ValidationVerdict({
 
       {/* Honesty — visual checks are not evaluated ----------------------- */}
       <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <ImageIcon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <CardTitle className="text-base">Visual checks — not evaluated</CardTitle>
-            <Chip>Text-only engine</Chip>
-          </div>
-          <CardDescription className="mt-1.5">
-            The rule engine reads {reviewedText.length} characters of copy and the reference
-            libraries. It never opens an asset: the graph holds a filename, media type and
-            rights window, not the file. The identity rules below therefore have no verdict —
-            they are not passing, they are unchecked.
-          </CardDescription>
-        </CardHeader>
+        <CardHeading
+          icon={<ImageIcon />}
+          title="Visual checks — not evaluated"
+          beside={<Chip>Text-only engine</Chip>}
+          description={
+            <>
+              The rule engine reads {reviewedText.length} characters of copy and the reference
+              libraries. It never opens an asset: the graph holds a filename, media type and
+              rights window, not the file. The identity rules below therefore have no verdict —
+              they are not passing, they are unchecked.
+            </>
+          }
+        />
         <CardContent className="space-y-3">
           {visualChecks.length === 0 ? (
             <p className="text-sm text-muted-foreground">

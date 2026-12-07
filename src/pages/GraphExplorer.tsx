@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Command,
   CommandEmpty,
@@ -39,15 +39,21 @@ import {
 } from "@/components/ui/select";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { KpiTile } from "@/components/marcomm/KpiTile";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
+import { CardHeading } from "@/components/performance/CardHeading";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
 
+import { fieldText } from "@/data/enterprise/accessMasking";
 import { useLiveDB } from "@/data/useLiveDB";
 import { assetImpact, linksFrom, linksTo } from "@/data/selectors";
 import type { Campaign, Communication, EntityName, SeedDB, TypedLink } from "@/data/types";
-import { fmtCurrency } from "@/lib/format";
+import { fmtCurrency, plural } from "@/lib/format";
 import { canReachPath, useRole, type AppRole } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
+import { MASKED_INCIDENT, incidentMasked } from "@/lib/restricted";
 
 /** Roles allowed to read Restricted communication subjects. */
 const RESTRICTED_VIEWERS: readonly AppRole[] = [
@@ -257,7 +263,7 @@ function LinkRow({
     <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-sm">
       <span className="min-w-0 truncate">
         {to ? (
-          <Link to={to} className="font-medium text-primary hover:underline">
+          <Link to={to} className="font-medium text-info hover:underline">
             {title}
           </Link>
         ) : (
@@ -311,16 +317,22 @@ function LinkPanel({
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base font-medium">
-          <Icon className="h-4 w-4 text-muted-foreground" />
-          {title}
-          <span className="ml-auto text-sm font-normal tabular-nums text-muted-foreground">
-            {links.length}
+      <CardHeading
+        className="pb-3"
+        title={
+          <span className="flex items-center gap-2">
+            <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            {title}
           </span>
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">{description}</p>
-      </CardHeader>
+        }
+        description={description}
+        action={
+          <CountChip>
+            {plural(links.length, "link")}
+            {groups.length > 1 ? ` · ${groups.length} types` : ""}
+          </CountChip>
+        }
+      />
       <CardContent className="p-0 pb-2">
         {groups.length === 0 ? (
           <p className="px-4 pb-2 text-sm text-muted-foreground">{emptyHint}</p>
@@ -369,7 +381,7 @@ function ImpactChain({ steps }: { steps: ChainStep[] }) {
           <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1">
             <span className="flex flex-col leading-tight">
               {step.to ? (
-                <Link to={step.to} className="text-xs font-medium text-primary hover:underline">
+                <Link to={step.to} className="text-xs font-medium text-info hover:underline">
                   {step.label}
                 </Link>
               ) : (
@@ -385,18 +397,20 @@ function ImpactChain({ steps }: { steps: ChainStep[] }) {
   );
 }
 
-function ImpactStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border border-border bg-muted/30 px-3 py-2">
-      <div className="text-lg font-medium tabular-nums">{value}</div>
-      <div className="text-xs text-muted-foreground">{label}</div>
-    </div>
-  );
+interface ImpactStatModel {
+  label: string;
+  value: string;
+  /** What the figure counts, so the tile does not stand unexplained. */
+  basis: string;
+}
+
+function ImpactStat({ label, value, basis }: ImpactStatModel) {
+  return <KpiTile className="shadow-none" label={label} value={value} sub={basis} />;
 }
 
 interface ImpactModel {
   headline: string;
-  stats: { label: string; value: string }[];
+  stats: ImpactStatModel[];
   chains: ChainStep[][];
 }
 
@@ -473,10 +487,10 @@ function assetImpactModel(db: SeedDB, assetId: string, canReadRestricted: boolea
       ? `If rights on this asset expire (${asset.rightsExpiry}), everything below is affected.`
       : "If this asset expires, everything below is affected.",
     stats: [
-      { label: "Content versions embedding it", value: String(impact.contentVersions.length) },
-      { label: "Content records", value: String(impact.contents.length) },
-      { label: "Communications carrying it", value: String(communications.size) },
-      { label: "Campaigns exposed", value: String(impact.campaigns.length) },
+      { label: "Content versions embedding it", value: String(impact.contentVersions.length), basis: "Versions that carry this asset" },
+      { label: "Content records", value: String(impact.contents.length), basis: "Content those versions belong to" },
+      { label: "Communications carrying it", value: String(communications.size), basis: "Sends using that content, directly or through a channel execution" },
+      { label: "Campaigns exposed", value: String(impact.campaigns.length), basis: "Campaigns the affected work rolls up to" },
     ],
     chains,
   };
@@ -487,6 +501,7 @@ function campaignImpactModel(
   db: SeedDB,
   campaignId: string,
   canReadRestricted: boolean,
+  role: AppRole,
 ): ImpactModel {
   const campaign = db.campaigns.find((c) => c.id === campaignId);
   const activities = db.campaignActivities.filter((a) => a.campaignId === campaignId);
@@ -527,11 +542,12 @@ function campaignImpactModel(
   return {
     headline: "If this campaign is cancelled, these activities and communications stop and the budget allocation is released.",
     stats: [
-      { label: "Activities cancelled", value: String(activities.length) },
-      { label: "Communications halted", value: String(communications.length) },
+      { label: "Activities cancelled", value: String(activities.length), basis: "Activities planned under this campaign" },
+      { label: "Communications halted", value: String(communications.length), basis: "Communications on those activities" },
       {
         label: "Budget allocation released",
-        value: fmtCurrency(allocated || campaign?.budgetAllocation || 0),
+        value: fieldText(role, "budget.line", fmtCurrency(allocated || campaign?.budgetAllocation || 0)),
+        basis: "Allocated to this campaign across budgets, or its own budget where none is",
       },
     ],
     chains,
@@ -581,9 +597,9 @@ function audienceImpactModel(
   return {
     headline: "If this audience is redefined, these communications retarget and the live campaigns below shift.",
     stats: [
-      { label: "Communications targeting it", value: String(communications.length) },
-      { label: "Campaigns touched", value: String(campaigns.size) },
-      { label: "Live campaigns shifting", value: String(live.length) },
+      { label: "Communications targeting it", value: String(communications.length), basis: "Communications sent to this audience" },
+      { label: "Campaigns touched", value: String(campaigns.size), basis: "Campaigns those communications belong to" },
+      { label: "Live campaigns shifting", value: String(live.length), basis: "Of the campaigns touched, those live now" },
     ],
     chains,
   };
@@ -600,31 +616,36 @@ function ImpactPreview({
   id: string;
   canReadRestricted: boolean;
 }) {
+  const { role } = useRole();
   const model = useMemo<ImpactModel | null>(() => {
     if (entity === "Asset") return assetImpactModel(db, id, canReadRestricted);
-    if (entity === "Campaign") return campaignImpactModel(db, id, canReadRestricted);
+    if (entity === "Campaign") return campaignImpactModel(db, id, canReadRestricted, role);
     if (entity === "Audience") return audienceImpactModel(db, id, canReadRestricted);
     return null;
-  }, [db, entity, id, canReadRestricted]);
+  }, [db, entity, id, canReadRestricted, role]);
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base font-medium">
-          <Waypoints className="h-4 w-4 text-muted-foreground" />
-          Impact preview
-        </CardTitle>
-        <p className="text-xs text-muted-foreground">
-          {model
+      <CardHeading
+        className="pb-3"
+        title={
+          <span className="flex items-center gap-2">
+            <Waypoints className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            Impact preview
+          </span>
+        }
+        description={
+          model
             ? model.headline
-            : "Impact simulation is available for assets (rights expiry), campaigns (cancellation), and audiences (redefinition). Pick one of those entity types to preview a cascade."}
-        </p>
-      </CardHeader>
+            : "Impact simulation is available for assets (rights expiry), campaigns (cancellation), and audiences (redefinition). Pick one of those entity types to preview a cascade."
+        }
+        action={model ? <CountChip>{plural(model.chains.length, "chain")}</CountChip> : undefined}
+      />
       {model && (
         <CardContent className="space-y-4">
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {model.stats.map((s) => (
-              <ImpactStat key={s.label} label={s.label} value={s.value} />
+              <ImpactStat key={s.label} {...s} />
             ))}
           </div>
           {model.chains.length === 0 ? (
@@ -730,9 +751,24 @@ export default function GraphExplorer() {
 }
 
 function GraphExplorerContent() {
-  const db = useLiveDB();
+  const liveDb = useLiveDB();
   const { role } = useRole();
   const canReadRestricted = RESTRICTED_VIEWERS.includes(role);
+  /* A Restricted crisis incident is masked on its own page for roles outside its
+     read set, and it must be here too: the explorer lists every incident by title
+     and reaches it from whatever links to it. Masking the record once, where the
+     page takes its data, covers the picker, the selected record and every link
+     row, instead of trusting each of them to remember. The summary goes with the
+     title, since it says what the title would have. */
+  const db = useMemo(() => {
+    if (!liveDb.crisisIncidents.some((incident) => incidentMasked(incident, role))) return liveDb;
+    return {
+      ...liveDb,
+      crisisIncidents: liveDb.crisisIncidents.map((incident) =>
+        incidentMasked(incident, role) ? { ...incident, title: MASKED_INCIDENT, summary: "" } : incident,
+      ),
+    };
+  }, [liveDb, role]);
   // Records deep-link here via ?entity=<EntityName>&id=<recordId> so the
   // relationship chips on a detail page can open the graph already focused on
   // that record, rather than dropping the user on a picker.
@@ -817,7 +853,12 @@ function GraphExplorerContent() {
         />
       ) : (
         <>
-          <div className="grid gap-4 lg:grid-cols-2">
+          <SectionHeading
+            icon={<Waypoints />}
+            title="Relationships"
+            summary={`${plural(outbound.length, "reference")} out · ${inbound.length} in`}
+          />
+          <div className="grid gap-3 lg:grid-cols-2">
             <LinkPanel
               db={db}
               icon={ArrowUpRight}

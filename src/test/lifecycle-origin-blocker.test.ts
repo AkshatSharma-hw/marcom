@@ -31,7 +31,7 @@ const STATUS_UNIONS: { entity: EntityName; statuses: string[] }[] = [
   },
   {
     entity: 'Communication',
-    statuses: ['Idea', 'Briefed', 'Drafting', 'In Review', 'Rework', 'Approved', 'Scheduled', 'Live', 'Paused', 'Completed', 'Archived', 'Killed'],
+    statuses: ['Idea', 'Briefed', 'Drafting', 'In Review', 'Rework', 'Approved', 'Scheduled', 'Live', 'Paused', 'Completed', 'Archived', 'Killed', 'Withdrawn'],
   },
   {
     entity: 'Asset',
@@ -323,7 +323,8 @@ describe('named blockers', () => {
     expect(rework?.reason).toContain('rework');
 
     const paused = blockerFor(db, 'Communication', 'COM-not-real', 'Paused');
-    expect(paused?.reason).toContain('paused');
+    // COMM-008: the Paused chip carries the word; the line reads "by send freeze (CRI-…)" or "paused" with no incident.
+    expect(paused?.reason).toMatch(/^by send freeze \(CRI-\d+\)|^paused$/);
   });
 
   it('summarises a blocker as one readable line', () => {

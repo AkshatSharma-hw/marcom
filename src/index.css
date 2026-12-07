@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -7,7 +7,7 @@
 /* ============================================================
    NST Design System — Theme: Black (#090909)
    shadcn HSL tokens remapped to the NST neutral + semantic palette.
-   Primary = near-black; neutrals = NST gray scale; Poppins type.
+   Primary = near-black; neutrals = NST gray scale; Inter type (ENG-005: Inter in place of Poppins, no font files added).
    ============================================================ */
 
 @layer base {
@@ -42,6 +42,17 @@
     --success: 142 72% 29%;         /* nst green-700 #15803d */
     --success-foreground: 0 0% 100%;
 
+    /* Information: links, in-progress states, information pills and the main
+       chart series. The platform reference screens keep near-black for
+       actions and selection and use blue for everything that informs. */
+    --info: 221 83% 53%;            /* blue-600 #2563eb, 5.2:1 on white */
+    --info-foreground: 0 0% 100%;
+
+    /* Data that arrives from an outside tool (ExternalDataLabel). */
+    --external: 204 94% 94%;        /* sky-100 #e0f2fe */
+    --external-foreground: 201 90% 27%; /* sky-800 #075985 */
+    --external-border: 199 89% 74%; /* sky-300 */
+
     --border: 220 13% 91%;          /* nst gray-200 */
     --input: 220 13% 91%;
     --ring: 0 0% 4%;                /* black focus ring */
@@ -59,13 +70,13 @@
     --sidebar-border: 0 0% 91%;           /* #E9E9E9 */
     --sidebar-ring: 0 0% 4%;
 
-    /* Right-to-left body copy (Arabic). Poppins ships no Arabic coverage, so
+    /* Right-to-left body copy (Arabic). Inter ships no Arabic coverage, so
        RTL content falls through to an Arabic-capable face. UI chrome keeps
-       Poppins — this stack is only applied to localized content bodies. */
+       Inter — this stack is only applied to localized content bodies. */
     --font-rtl: "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro",
       "Al Bayan", "Segoe UI", Tahoma, serif;
 
-    /* CJK body copy (Japanese). Same reason as --font-rtl: Poppins has no CJK
+    /* CJK body copy (Japanese). Same reason as --font-rtl: Inter has no CJK
        coverage, so kanji/kana would render as tofu. Japanese faces lead the
        stack so shared kanji take Japanese rather than Chinese glyph forms. */
     --font-cjk: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic",
@@ -102,6 +113,13 @@
 
     --success: 142 60% 42%;
     --success-foreground: 0 0% 8%;
+
+    --info: 213 94% 68%;            /* blue-400 */
+    --info-foreground: 0 0% 8%;
+
+    --external: 204 70% 15%;
+    --external-foreground: 199 95% 82%;
+    --external-border: 201 65% 36%;
 
     --border: 0 0% 16%;
     --input: 0 0% 16%;
@@ -169,5 +187,32 @@
     /* CJK glyphs sit on a full em square, so the same leading that suits
        Latin reads tight here — matches the RTL treatment above. */
     line-height: 1.9;
+  }
+}
+
+/* ============================================================
+   Page information
+
+   A page's role notes, scope chips and outside-tools strip are written under
+   its PageHeader and marked `data-page-info`. They fold away behind the
+   header's "About this page" button, so every page opens on its numbers, as
+   the platform's other modules do. The blocks are hidden, not removed: they
+   stay in the page in the order each page wrote them.
+   ============================================================ */
+
+@layer components {
+  /* Closed: the marked blocks after the header are not shown. The second
+     selector is for a page that wraps its header in a banner of its own
+     (Customer data tints the header when a source has failed): there the
+     marked blocks follow the wrapper, not the header. */
+  [data-page-header][data-info="closed"] ~ [data-page-info],
+  :has(> [data-page-header][data-info="closed"]) ~ [data-page-info] {
+    display: none;
+  }
+
+  /* The toggle appears only on a page that has something to show. */
+  [data-page-header]:has(~ [data-page-info]) [data-page-info-toggle],
+  :has(> [data-page-header]):has(~ [data-page-info]) [data-page-info-toggle] {
+    display: inline-flex;
   }
 }

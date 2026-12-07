@@ -40,6 +40,7 @@ import { useAuditTrail } from "@/store/DataStore";
 import { useRole } from "@/lib/rbac";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import type { EntityName } from "@/data/types";
+import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
 
 interface TrailEvent {
   id: string;
@@ -59,6 +60,9 @@ export interface RecordAuditTrailProps {
 }
 
 export function RecordAuditTrail({ entity, id, className }: RecordAuditTrailProps) {
+  /* Audit detail is free text written when the change was made, and it can
+     name a Restricted record the reader may not see named. */
+  const redact = useRestrictedRedactor();
   const db = useLiveDB();
   const runtimeAudit = useAuditTrail();
   const { currentUser } = useRole();
@@ -156,7 +160,7 @@ export function RecordAuditTrail({ entity, id, className }: RecordAuditTrailProp
                         <span className="text-muted-foreground">· {e.action}</span>
                       </div>
                       <p className="mt-0.5 text-sm text-muted-foreground">
-                        {e.detail}
+                        {redact(e.detail)}
                       </p>
                       <div className="mt-0.5 text-xs tabular-nums text-muted-foreground">
                         {fmtStamp(e.at)}

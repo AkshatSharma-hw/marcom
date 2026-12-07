@@ -1,0 +1,145 @@
+/**
+ * Incoming data for M3.3, M3.4, M4.1, M4.2, M5.1, M5.2 and M5.3.
+ *
+ * M4.1 has none: legal types the trademark search result into each naming request,
+ * and everything else on the page is entered there or read from M3.2.
+ */
+
+import type { InboundFeed } from './types';
+
+export const BRAND_FEEDS = [
+  {
+    id: 'm3.3-weekly-events',
+    module: 'M3.3',
+    tool: 'tag-manager',
+    data: ['Weekly count of each key event, per persona per brand'],
+    shownIn: ['Personas', 'Events', 'Timeline', 'Drift'],
+    spec: 'FR-3.3.01',
+  },
+  {
+    id: 'm3.3-tracking-plan',
+    module: 'M3.3',
+    tool: 'tag-manager',
+    data: ['Tracking plan: the event names and properties an event definition may use'],
+    shownIn: ['Events'],
+    spec: 'FR-3.3.02',
+  },
+  {
+    id: 'm3.3-lead-activity',
+    module: 'M3.3',
+    tool: 'tag-manager',
+    data: ['Tracked events per lead, which the rule sets score'],
+    shownIn: ['Lead scoring'],
+    spec: 'FR-3.3.05',
+  },
+  {
+    id: 'm3.4-posts',
+    module: 'M3.4',
+    tool: 'listening',
+    data: [
+      'Posts and mentions matched by the queries',
+      'Sentiment, topic, channel and language of each post',
+      'Persona, where the source exposes it',
+    ],
+    shownIn: ['Dashboard'],
+    spec: 'FR-3.4.02',
+  },
+  {
+    id: 'm3.4-query-volume',
+    module: 'M3.4',
+    tool: 'listening',
+    data: ['Posts per query over the last 30 days', 'Estimated volume for a query before it is saved'],
+    shownIn: ['Queries'],
+    spec: 'FR-3.4.01',
+  },
+  {
+    id: 'm3.4-alert-checks',
+    module: 'M3.4',
+    tool: 'listening',
+    data: ["Today's post volume and negative share against the last 7 days, per query"],
+    shownIn: ['Alerts'],
+    spec: 'FR-3.4.03',
+  },
+  {
+    id: 'm3.4-topic-posts',
+    module: 'M3.4',
+    tool: 'listening',
+    data: ['Posts per topic this week and last week', 'Example posts for each topic'],
+    shownIn: ['Weekly summary'],
+    spec: 'FR-3.4.04',
+  },
+  {
+    id: 'm3.4-escalated-posts',
+    module: 'M3.4',
+    tool: 'listening',
+    data: ['Latest posts behind a crisis escalation'],
+    shownIn: ['Escalations'],
+    spec: 'FR-3.4.05',
+  },
+  {
+    id: 'm4.2-study-results',
+    module: 'M4.2',
+    tool: 'brand-tracker',
+    data: ['Awareness, consideration and preference by study wave', '95 percent confidence interval of each result'],
+    shownIn: ['Brand health tracker'],
+    spec: 'FR-4.2.04',
+  },
+  {
+    id: 'm4.2-index-waves',
+    module: 'M4.2',
+    tool: 'brand-tracker',
+    data: ["Each study's latest wave per quarter, which the index combines"],
+    shownIn: ['Brand health index'],
+    spec: 'FR-4.2.05',
+  },
+  {
+    id: 'm5.1-delivered-mix',
+    module: 'M5.1',
+    tool: 'ad-platforms',
+    data: ['Spend and reach by channel for the current and past periods', 'Reached targets by channel, for cost per reached target'],
+    shownIn: ['Mix comparison'],
+    spec: 'FR-5.1.05',
+  },
+  {
+    id: 'm5.2-purchases',
+    module: 'M5.2',
+    tool: 'storefront',
+    data: ['Purchases by people in a consumer journey and its holdout, the journey goal'],
+    shownIn: ['Report'],
+    spec: 'FR-5.2.06',
+  },
+  {
+    id: 'm5.2-opportunities',
+    module: 'M5.2',
+    tool: 'salesforce',
+    data: ['Opportunities created by accounts in an account journey and its holdout, the journey goal'],
+    shownIn: ['Report'],
+    spec: 'FR-5.2.06',
+  },
+  {
+    id: 'm5.3-partner-results',
+    module: 'M5.3',
+    tool: 'channel-partners',
+    data: [
+      'Reach, conversions and cost per campaign and week, from sampling, podcast, affiliate, out-of-home, direct mail, influencer, partner, event and webinar connectors',
+    ],
+    shownIn: ['Results import', 'Channel view'],
+    spec: 'FR-5.3.03',
+  },
+  {
+    id: 'm5.3-retail-media',
+    module: 'M5.3',
+    tool: 'retailer-portals',
+    data: ['Retail media impressions, sales and cost by week and campaign code'],
+    shownIn: ['Retail media feed', 'Channel view'],
+    spec: 'FR-5.3.04',
+  },
+  {
+    id: 'm5.3-retail-status',
+    module: 'M5.3',
+    tool: 'retailer-portals',
+    data: ['Connection status and last successful sync of each retailer portal'],
+    shownIn: ['Retail media feed'],
+    spec: 'FR-5.3.04',
+  },
+] as const satisfies readonly InboundFeed[];

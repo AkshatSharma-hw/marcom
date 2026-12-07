@@ -11,15 +11,17 @@ import {
 
 import { activeDemoPackId } from "@/lib/demoPack";
 import {
-  actorIdForRole,
   appendAudit,
   collectionForEntity,
   describeCollection,
   diffFields,
+  personalFieldsOf,
   parseAuditLog,
   type AuditDraft,
 } from "@/lib/auditTrail";
 import { useRole } from "@/lib/rbac";
+import { toast } from "sonner";
+import { ReadOnlyViewError } from "@/lib/viewAs";
 import type { AuditRecord } from "@/data/types";
 
 /**
@@ -106,7 +108,12 @@ function toEntry(record: AuditRecord): AuditEntry {
   };
 }
 
+/** ACCESS-001. An audit entry that is not a record change, such as "Viewed as". */
+export type AuditEvent = Omit<AuditDraft, "actorStakeholderId">;
+
 interface DataContextValue {
+  /** Append one event to the durable trail, as the signed-in person. */
+  recordEvent: (event: AuditEvent) => void;
   data: Collections;
   seeded: (collectionId: string, seed: StoredRow[]) => StoredRow[];
   createIn: (
@@ -208,7 +215,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
      sit inside RoleProvider — it does, in App.tsx. Reading the role here rather
      than at each call site keeps every mutation attributable without asking
      twenty screens to pass an actor they have no other reason to know. */
-  const { role } = useRole();
+  const { userId, viewingAs } = useRole();
+
+  /* ACCESS-001. While the Platform Admin views as someone, the store takes no writes.
+     Refused here, under every screen, so no button can get round it; throwing stops
+     the caller before it reports a success that did not happen. */
+  const refuseWhileViewing = useCallback(() => {
+    if (!viewingAs) return;
+    toast.error(`Not saved. You are viewing as ${viewingAs.name}, read only.`, {
+      id: "view-as-read-only",
+      description: `Exit the view to return to ${viewingAs.adminName}.`,
+    });
+    throw new ReadOnlyViewError(viewingAs.name);
+  }, [viewingAs]);
 
   useEffect(() => {
     if (!dirty.current) return;
@@ -232,9 +251,18 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const record = useCallback(
     (draft: Omit<AuditDraft, "actorStakeholderId">) =>
       setAuditRecords((log) =>
-        appendAudit(log, { ...draft, actorStakeholderId: actorIdForRole(role) })
+        appendAudit(log, { ...draft, actorStakeholderId: userId })
       ),
-    [role]
+    [userId]
+  );
+
+  /** ACCESS-001. A non-record event, such as a "View as". Saved like any change. */
+  const recordEvent = useCallback(
+    (event: AuditEvent) => {
+      dirty.current = true;
+      record(event);
+    },
+    [record]
   );
 
   /** Audit one create/update/delete against a collection's entity type. */
@@ -252,7 +280,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         action: `${noun}.${verb}`,
         entityType: entity,
         entityId: recordId,
-        detail: `${past} ${noun} ${recordId}. ${diffFields(before, after)}`,
+        detail: `${past} ${noun} ${recordId}. ${diffFields(before, after, personalFieldsOf(collectionId))}`,
       });
     },
     [record]
@@ -271,6 +299,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       record: Partial<StoredRow>,
       idPrefix?: string
     ): string => {
+      refuseWhileViewing();
       const current = data[collectionId] ?? seed;
       const recordId = record.id ?? nextId(current, idPrefix);
       const row: StoredRow = { ...record, id: String(recordId) };
@@ -282,7 +311,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       logMutation(collectionId, String(recordId), "created", {}, row);
       return String(recordId);
     },
-    [data, logMutation]
+    [data, logMutation, refuseWhileViewing]
   );
 
   const updateIn = useCallback(
@@ -297,6 +326,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
          one would fire twice under StrictMode. Same snapshot createIn already
          reads, with the same consequence — two updates dispatched in a single
          tick diff against the same before. */
+      refuseWhileViewing();
       const before = (data[collectionId] ?? seed).find(
         (r) => String(r.id) === String(recordId)
       );
@@ -315,11 +345,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
         before ? { ...before, ...patch } : (patch as StoredRow)
       );
     },
-    [data, logMutation]
+    [data, logMutation, refuseWhileViewing]
   );
 
   const removeFrom = useCallback(
     (collectionId: string, seed: StoredRow[], recordId: string) => {
+      refuseWhileViewing();
       const before = (data[collectionId] ?? seed).find(
         (r) => String(r.id) === String(recordId)
       );
@@ -334,12 +365,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
          the trail is the only place its field values still exist. */
       logMutation(collectionId, String(recordId), "deleted", before ?? {}, {});
     },
-    [data, logMutation]
+    [data, logMutation, refuseWhileViewing]
   );
 
   /** Drop local edits for one collection so it falls back to its seed. */
   const resetCollection = useCallback(
     (collectionId: string) => {
+      refuseWhileViewing();
       dirty.current = true;
       setData((prev) => {
         const next = { ...prev };
@@ -357,10 +389,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
         detail: `Runtime edits to the "${collectionId}" collection were discarded; it now renders the shipped seed. Records created or edited in it are no longer present, though their audit entries above remain.`,
       });
     },
-    [record]
+    [record, refuseWhileViewing]
   );
 
   const resetAll = useCallback(() => {
+    refuseWhileViewing();
     dirty.current = true;
     setData({});
     try {
@@ -379,7 +412,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       detail:
         "Every collection was reset to its shipped seed from the admin screen. All runtime records were discarded; this trail was not.",
     });
-  }, [record]);
+  }, [record, refuseWhileViewing]);
 
   /* Newest-first, matching what the audit surfaces consumed when this was an
      unshifted in-memory array; they sort by timestamp anyway, but ties would
@@ -391,6 +424,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
+      recordEvent,
       data,
       seeded,
       createIn,
@@ -402,6 +436,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       auditRecords,
     }),
     [
+      recordEvent,
       data,
       seeded,
       createIn,
@@ -421,6 +456,15 @@ function useStore(): DataContextValue {
   const ctx = useContext(DataContext);
   if (!ctx) throw new Error("useCollection must be used inside <DataProvider>");
   return ctx;
+}
+
+/**
+ * Live rows when a store is mounted, else the seed. For read-only labels that can
+ * also render in a test or a frame without the app's providers.
+ */
+export function useOptionalRecords<T extends StoreRecord>(collectionId: string, seed: T[]): T[] {
+  const ctx = useContext(DataContext);
+  return (ctx ? ctx.seeded(collectionId, seed as unknown as StoredRow[]) : seed) as unknown as T[];
 }
 
 export interface Collection<T extends StoreRecord> {
@@ -466,6 +510,11 @@ export function useCollection<T extends StoreRecord>(
     }),
     [records, collectionId, seedRows, store]
   );
+}
+
+/** ACCESS-001. Writes one non-record event to the audit trail as the signed-in person. */
+export function useAuditLogger(): (event: AuditEvent) => void {
+  return useStore().recordEvent;
 }
 
 /** Flat, newest-first view of the durable trail. */

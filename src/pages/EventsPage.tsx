@@ -19,23 +19,28 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  CalendarClock,
   CalendarDays,
+  CalendarRange,
   ChevronDown,
+  History,
   ListOrdered,
   MapPin,
   Megaphone,
   User,
 } from "lucide-react";
 
-import { useLiveDB } from "@/data/useLiveDB";
+import { useLiveDB, useStoreScope, useStoreScopedDB } from "@/data/useLiveDB";
+import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
 import { TODAY } from "@/data/selectors";
-import type { Campaign, Event, SeedDB } from "@/data/types";
+import { TRADE_EVENT_TYPES, type Campaign, type Event, type SeedDB } from "@/data/types";
 import { useScope } from "@/lib/scope";
 import { useRole } from "@/lib/rbac";
 import { agencyScopeForRole } from "@/lib/agencyScope";
-import { fmtDate, fmtDateShort } from "@/lib/format";
+import { fmtDate, fmtDateShort, plural } from "@/lib/format";
 import {
   communicationsInEventWindow,
+  eventSendLabel,
   fmtEventRange,
   runOfShow,
 } from "@/lib/eventWindow";
@@ -45,6 +50,11 @@ import { PageHeader } from "@/components/marcomm/PageHeader";
 import { KpiTile } from "@/components/marcomm/KpiTile";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { CardHead } from "@/components/campaigns/CardHead";
+import { EventsTimeline } from "@/components/events/EventsTimeline";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import { SegmentedToggle } from "@/components/platform/SegmentedToggle";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Collapsible,
@@ -53,6 +63,7 @@ import {
 } from "@/components/ui/collapsible";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import { EventTypeChip } from "@/components/marcomm/EventTypeChip";
+import { subjectFor } from "@/lib/restricted";
 
 /* ------------------------------------------------------------------ */
 /* Derivations                                                         */
@@ -66,6 +77,24 @@ function inCurrentQuarter(isoDate: string): boolean {
   const end = Date.UTC(today.getUTCFullYear(), qStartMonth + 3, 1);
   const t = Date.parse(`${isoDate}T00:00:00Z`);
   return t >= start && t < end;
+}
+
+/** The events as cards, or the same events laid out on a calendar axis. */
+type EventsLayout = "cards" | "timeline";
+
+const LAYOUT_OPTIONS = [
+  { value: "cards", label: "Cards" },
+  { value: "timeline", label: "Timeline" },
+] as const;
+
+/**
+ * "3 of 4 linked to a campaign", the summary each group's heading carries.
+ * `linked` is the page's own test, so the figure counts exactly the cards
+ * below it that show a campaign link.
+ */
+function linkedSummary(group: readonly Event[], linked: (event: Event) => boolean): string | undefined {
+  if (group.length === 0) return undefined;
+  return `${group.filter(linked).length} of ${group.length} linked to a campaign`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -82,6 +111,7 @@ function EventCard({
   campaign?: Campaign;
 }) {
   const [open, setOpen] = useState(false);
+  const { role } = useRole();
 
   const regionName =
     db.regions.find((r) => r.id === event.regionId)?.name ?? event.regionId;
@@ -102,7 +132,7 @@ function EventCard({
                   cmd-click opens a new tab. */}
               <Link
                 to={`/events/${event.id}`}
-                className="text-sm font-medium text-primary hover:underline"
+                className="text-sm font-medium text-info hover:underline"
               >
                 {event.name}
               </Link>
@@ -130,7 +160,7 @@ function EventCard({
             {campaign ? (
               <Link
                 to={`/campaigns/${campaign.id}`}
-                className="text-primary hover:underline"
+                className="text-info hover:underline"
               >
                 {campaign.name}
               </Link>
@@ -157,9 +187,9 @@ function EventCard({
                   className="flex flex-wrap items-center gap-2 text-sm"
                 >
                   <Megaphone className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0">{c.subject}</span>
+                  <span className="min-w-0">{subjectFor(c, role)}</span>
                   <span className="text-xs text-muted-foreground">
-                    {fmtDate(c.scheduledAt ?? "")}
+                    {eventSendLabel(c, event)}
                   </span>
                   <StatusBadge status={c.status} />
                 </li>
@@ -173,7 +203,7 @@ function EventCard({
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+              className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-info transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ChevronDown
                 className={cn(
@@ -219,9 +249,12 @@ function EventCard({
 /* ------------------------------------------------------------------ */
 
 export default function EventsPage() {
-  const db = useLiveDB();
+  /* PLAN-008: a store role sees its stores' activities and events only. */
+  const db = useStoreScopedDB(useLiveDB());
+  const { storeNames } = useStoreScope();
   const { brandId, businessUnitId, regionId } = useScope();
   const { role } = useRole();
+  const [layout, setLayout] = useState<EventsLayout>("cards");
 
   const campaignById = useMemo(
     () => new Map(db.campaigns.map((c) => [c.id, c])),
@@ -277,12 +310,21 @@ export default function EventsPage() {
   const linkedCampaignCount = new Set(
     events.flatMap((e) => (e.campaignId ? [e.campaignId] : [])),
   ).size;
+  // The test each card applies before it shows a campaign link.
+  const hasCampaign = (event: Event): boolean =>
+    event.campaignId !== undefined && campaignById.has(event.campaignId);
+
+  /* EVT-003: a workspace that runs trade events is described in their terms. */
+  const tradeEvents = db.events.some((e) => TRADE_EVENT_TYPES.includes(e.eventType));
+  const eventKinds = tradeEvents
+    ? "In-store activations, sampling days and trade events"
+    : "Launches, webinars, townhalls, and conferences";
 
   return (
     <div className="space-y-4 p-6">
       <PageHeader
         title="Events"
-        description="Launches, webinars, townhalls, and conferences across the portfolio"
+        description={storeNames.length > 0 ? `${eventKinds} at your stores. Scope: ${scopeLabelOf({ brandId, businessUnitId, regionId }, db, undefined, storeNames)}` : tradeEvents ? eventKinds : `${eventKinds} across the portfolio`}
       />
 
       <div className="grid gap-3 sm:grid-cols-3">
@@ -290,26 +332,47 @@ export default function EventsPage() {
           label="Upcoming events"
           value={upcoming.length}
           sub={`running on or after ${fmtDate(TODAY)}`}
+          icon={<CalendarClock />}
+          count={`${past.length} past`}
         />
         <KpiTile
           label="Events this quarter"
           value={eventsThisQuarter}
           sub="starting this calendar quarter"
+          icon={<CalendarRange />}
+          count={`of ${events.length} in scope`}
         />
         <KpiTile
           label="Linked campaigns"
           value={linkedCampaignCount}
           sub="distinct campaigns with an event"
+          icon={<Megaphone />}
+          count={`across ${plural(events.length, "event")}`}
         />
       </div>
 
       <p className="text-xs text-muted-foreground">
         Events also appear on the{" "}
-        <Link to="/calendar" className="text-primary hover:underline">
+        <Link to="/calendar" className="text-info hover:underline">
           unified calendar
         </Link>
         .
       </p>
+
+      {events.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs tabular-nums text-muted-foreground">
+            {plural(events.length, "event")} in scope, from {fmtDate(events[0].startDate)} to{" "}
+            {fmtDate(events.reduce((max, e) => (e.endDate > max ? e.endDate : max), events[0].endDate))}
+          </p>
+          <SegmentedToggle<EventsLayout>
+            label="Events layout"
+            options={LAYOUT_OPTIONS}
+            value={layout}
+            onChange={setLayout}
+          />
+        </div>
+      )}
 
       {events.length === 0 ? (
         <EmptyState
@@ -321,12 +384,39 @@ export default function EventsPage() {
               : "Widen the brand, business unit, or region filters in the top bar to see more events."
           }
         />
+      ) : layout === "timeline" ? (
+        <Card>
+          <CardHead
+            title="Timeline"
+            description="One bar per event across its dates, banded by region. A diamond marks a send on the linked campaign dated inside the event. Select a bar to open the event."
+          >
+            <CountChip>
+              {upcoming.length} upcoming · {past.length} past
+            </CountChip>
+          </CardHead>
+          <CardContent className="pb-4">
+            {/* Drawn from `events` and `campaignById`, the same scoped reads
+                the cards use, so nothing appears here that the cards hide. */}
+            <EventsTimeline
+              events={events}
+              today={TODAY}
+              regionName={(id) => db.regions.find((r) => r.id === id)?.name ?? id}
+              campaignOf={(event) =>
+                event.campaignId ? campaignById.get(event.campaignId) : undefined
+              }
+              sendsOf={(event) => communicationsInEventWindow(db, event)}
+            />
+          </CardContent>
+        </Card>
       ) : (
         <div className="space-y-6">
           <section className="space-y-3">
-            <h2 className="text-sm font-medium text-muted-foreground">
-              Upcoming ({upcoming.length})
-            </h2>
+            <SectionHeading
+              icon={<CalendarClock />}
+              tone="info"
+              title={`Upcoming (${upcoming.length})`}
+              summary={linkedSummary(upcoming, hasCampaign)}
+            />
             {upcoming.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No upcoming events in this scope.
@@ -350,9 +440,11 @@ export default function EventsPage() {
           </section>
 
           <section className="space-y-3">
-            <h2 className="text-sm font-medium text-muted-foreground">
-              Past ({past.length})
-            </h2>
+            <SectionHeading
+              icon={<History />}
+              title={`Past (${past.length})`}
+              summary={linkedSummary(past, hasCampaign)}
+            />
             {past.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No past events in this scope.

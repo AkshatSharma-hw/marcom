@@ -31,19 +31,27 @@
  * lands on the stage that answers it rather than the top of the page.
  */
 
-import { useEffect, useMemo, useRef, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, ChevronRight, RefreshCw, Route, ShieldCheck } from "lucide-react";
+import {
+  ArrowUpRight, ChevronRight, CircleCheck, Hourglass, Layers, ListChecks, OctagonAlert, RefreshCw, Route, ShieldCheck, TrendingUp,
+} from "lucide-react";
 
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { EmptyState } from "@/components/marcomm/EmptyState";
+import { KpiTile } from "@/components/marcomm/KpiTile";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
+import { CountChip } from "@/components/platform/CountChip";
+import { SectionHeading } from "@/components/platform/SectionHeading";
+import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { Card, CardContent } from "@/components/ui/card";
+import { plural } from "@/lib/format";
 import { useLiveDB } from "@/data/useLiveDB";
 import { blockerFor, type BlockerInfo } from "@/data/selectors/blockerSelectors";
-import { LIFECYCLE_LABELS, LIFECYCLE_ORDER, lifecycleStageFor } from "@/lib/lifecycle";
+import { LIFECYCLE_LABELS, LIFECYCLE_ORDER, lifecycleStageFor, ownStagesOf } from "@/lib/lifecycle";
 import { canReachPath, useRole, type AppRole } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import type {
@@ -53,6 +61,7 @@ import type {
   MarcomAgent,
   SeedDB,
 } from "@/data/types";
+import { subjectFor } from "@/lib/restricted";
 
 /* ------------------------------------------------------------------ */
 /* Route → nav key                                                     */
@@ -101,6 +110,8 @@ interface PlacedRecord {
   attention: Attention;
   /** The record's real surface, or null when it has none this role can reach. */
   href: string | null;
+  /** LIFE-001. The signed-in person owns it, or an approval on it waits on them. */
+  mine: boolean;
 }
 
 /** Readable singular for the entity families placed on the lifecycle. */
@@ -120,9 +131,10 @@ interface PlacementResult {
   unplaced: number;
 }
 
-function placeRecords(db: SeedDB, role: AppRole): PlacementResult {
+function placeRecords(db: SeedDB, role: AppRole, me = ""): PlacementResult {
   const records: PlacedRecord[] = [];
   let unplaced = 0;
+  const approverOf = new Map(db.approvals.map((a) => [a.id, a.approverStakeholderId]));
 
   const place = (
     entity: EntityName,
@@ -130,6 +142,7 @@ function placeRecords(db: SeedDB, role: AppRole): PlacementResult {
     label: string,
     status: string,
     href: string | null,
+    ownerId = "",
   ): void => {
     const stage = lifecycleStageFor(entity, status);
     if (!stage) {
@@ -146,6 +159,7 @@ function placeRecords(db: SeedDB, role: AppRole): PlacementResult {
       blocker,
       attention: attentionOf(blocker),
       href: href && canReach(role, href) ? href : null,
+      mine: me !== "" && (ownerId === me || (blocker?.approvalId ? approverOf.get(blocker.approvalId) === me : false)),
     });
   };
 
@@ -153,14 +167,14 @@ function placeRecords(db: SeedDB, role: AppRole): PlacementResult {
   // Hrefs are the record's own surface where one exists, the parent campaign
   // where the record has no page of its own, and the list page otherwise —
   // no route is invented here.
-  for (const c of db.campaigns) place("Campaign", c.id, c.name, c.status, `/campaigns/${c.id}`);
-  for (const c of db.contents) place("Content", c.id, c.title, c.status, `/content/${c.id}`);
+  for (const c of db.campaigns) place("Campaign", c.id, c.name, c.status, `/campaigns/${c.id}`, c.ownerStakeholderId);
+  for (const c of db.contents) place("Content", c.id, c.title, c.status, `/content/${c.id}`, c.ownerStakeholderId);
   for (const c of db.communications)
-    place("Communication", c.id, c.subject, c.status, "/communications");
-  for (const a of db.assets) place("Asset", a.id, a.filename, a.status, `/assets?id=${a.id}`);
+    place("Communication", c.id, subjectFor(c, role), c.status, "/communications", c.ownerStakeholderId);
+  for (const a of db.assets) place("Asset", a.id, a.filename, a.status, `/assets?id=${a.id}`, a.placedBy);
   for (const i of db.ideas) place("Idea", i.id, i.title, i.status, "/ideas");
   for (const b of db.briefs)
-    place("Brief", b.id, b.title, b.status, b.campaignId ? `/campaigns/${b.campaignId}` : null);
+    place("Brief", b.id, b.title, b.status, b.campaignId ? `/campaigns/${b.campaignId}` : null, b.authorStakeholderId);
   for (const a of db.campaignActivities)
     place(
       "CampaignActivity",
@@ -168,6 +182,7 @@ function placeRecords(db: SeedDB, role: AppRole): PlacementResult {
       a.name,
       a.status,
       a.campaignId ? `/campaigns/${a.campaignId}` : null,
+      a.ownerStakeholderId,
     );
 
   // Fixed-stage collections. These carry no status — an audience is not
@@ -257,13 +272,12 @@ function buildStages(db: SeedDB, role: AppRole, records: PlacedRecord[]): StageM
 /* Governance spine banner                                             */
 /* ------------------------------------------------------------------ */
 
-const SPINE_ELEMENTS = [
-  "BPMN workflow",
-  "Approval gates",
-  "Audit trail",
-  "Role-based access",
-  "Policy engine",
-];
+/** Keyboard focus for the page's text links. */
+const FOCUS_RING = "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/** LIFE-001: in a marketer's words, not a system designer's. */
+const SPINE_TITLE = "How work is controlled";
+const SPINE_ELEMENTS = ["Approvals", "Brand rules", "Audit trail", "Role access"];
 
 const SPINE_LINKS: StageLink[] = [
   { label: "Approvals", to: "/approvals" },
@@ -274,18 +288,17 @@ function GovernanceSpineBanner({ role }: { role: AppRole }) {
   const links = SPINE_LINKS.filter((link) => canReach(role, link.to));
 
   return (
-    <Card className="border-primary/20 bg-primary/5">
-      <CardHeader className="pb-2">
-        <CardTitle className="flex items-center gap-2 text-sm font-medium">
-          <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
-          Governance spine
-        </CardTitle>
-      </CardHeader>
+    <Card className="border-info/20 bg-info/5">
+      <CardHeading
+        title={SPINE_TITLE}
+        icon={<ShieldCheck />}
+        right={<CountChip className="shrink-0 bg-background">{SPINE_ELEMENTS.length} controls under every stage</CountChip>}
+        className="pb-2"
+      />
       <CardContent className="space-y-3">
         <p className="text-xs leading-relaxed text-muted-foreground">
-          BPMN workflow, approval gates, audit trail, role-based access,
-          policy engine. The spine runs beneath all eight stages rather than
-          sitting inside one — every stage inherits it.
+          Approvals, brand rules, the audit trail and role access apply to
+          every stage rather than sitting inside one.
         </p>
         <div className="flex flex-wrap gap-1.5">
           {SPINE_ELEMENTS.map((element) => (
@@ -303,7 +316,7 @@ function GovernanceSpineBanner({ role }: { role: AppRole }) {
               <Link
                 key={link.to}
                 to={link.to}
-                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                className={cn("inline-flex items-center gap-1 text-xs font-medium text-info hover:underline", FOCUS_RING)}
               >
                 {link.label}
                 <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -376,19 +389,19 @@ function PipelineTile({
           className="mt-2 h-1 w-full overflow-hidden rounded-full bg-muted"
           aria-hidden="true"
         >
-          <div className="h-full rounded-full bg-primary" style={{ width: `${share}%` }} />
+          <div className="h-full rounded-full bg-info" style={{ width: `${share}%` }} />
         </div>
 
         {/* mt-auto pins the chips to the bottom of every tile, so they line up
             across the row instead of floating wherever the content above ends. */}
         <div className="mt-auto flex min-h-[1.25rem] flex-wrap gap-1 pt-2">
           {model.blocked > 0 && (
-            <span className="inline-flex items-center rounded-full border border-destructive/20 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-destructive">
+            <span className="inline-flex items-center rounded-full border border-destructive/20 bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-destructive">
               {model.blocked} blocked
             </span>
           )}
           {model.awaitingReview > 0 && (
-            <span className="inline-flex items-center rounded-full border border-warning/20 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-warning">
+            <span className="inline-flex items-center rounded-full border border-warning/20 bg-warning/10 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-warning">
               {model.awaitingReview} awaiting review
             </span>
           )}
@@ -454,8 +467,8 @@ function StageReference({ model, compact }: { model: StageModel; compact?: boole
         <p className="mt-1 text-xs leading-relaxed">{stage.keyOutput}</p>
       </div>
 
-      <div className="rounded-md border border-primary/20 bg-primary/5 p-2.5">
-        <span className="inline-flex items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+      <div className="rounded-md border border-info/20 bg-info/5 p-2.5">
+        <span className="inline-flex items-center rounded-full border border-info/20 bg-info/10 px-2 py-0.5 text-[11px] font-medium text-info">
           Approval required
         </span>
         <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
@@ -469,7 +482,7 @@ function StageReference({ model, compact }: { model: StageModel; compact?: boole
             <Link
               key={link.to}
               to={link.to}
-              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              className={cn("inline-flex items-center gap-1 text-xs font-medium text-info hover:underline", FOCUS_RING)}
             >
               {link.label}
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -491,18 +504,19 @@ function RecordRow({ record }: { record: PlacedRecord }) {
   );
 
   return (
-    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-2 last:border-b-0">
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-2 transition-colors last:border-b-0 hover:bg-muted/40">
       <span className="w-24 shrink-0 text-[11px] uppercase tracking-wider text-muted-foreground">
         {ENTITY_LABEL[record.entity] ?? record.entity}
       </span>
       <span className="min-w-0 flex-1">
         {record.href ? (
-          <Link to={record.href} className="block min-w-0 truncate hover:underline">
+          <Link to={record.href} className={cn("block min-w-0 truncate text-info hover:underline", FOCUS_RING)}>
             {name}
           </Link>
         ) : (
           name
         )}
+        <span className="block truncate font-mono text-[11px] text-muted-foreground">{record.id}</span>
       </span>
       {/*
         Fixed-stage records (audiences, segments, personas) carry no status, and
@@ -512,23 +526,40 @@ function RecordRow({ record }: { record: PlacedRecord }) {
         <StatusBadge status={record.status} className="shrink-0" />
       )}
       <BlockerLine blocker={record.blocker} className="w-full sm:w-auto sm:max-w-[22rem]" />
+      {record.href && (
+        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      )}
     </li>
   );
 }
 
+/** The panel's filter: the two attention tallies the stage tile already counts, and the rest. */
+type AttentionFilter = "all" | "blocked" | "review" | "clear";
+
 function StageRecordsPanel({ model }: { model: StageModel }) {
+  const [filter, setFilter] = useState<AttentionFilter>("all");
   const rows = useMemo(() => [...model.records].sort(sortForPanel), [model.records]);
+  const clear = model.total - model.blocked - model.awaitingReview;
+  const shown = rows.filter((r) =>
+    filter === "all" ? true : filter === "clear" ? r.attention === null : r.attention === filter,
+  );
 
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-medium">
-          Records at {model.label}
-          <span className="ml-2 font-normal tabular-nums text-muted-foreground">
-            {model.total}
-          </span>
-        </CardTitle>
-      </CardHeader>
+      <CardHeading
+        title={
+          <>
+            Records at {model.label}
+            <span className="ml-2 font-normal tabular-nums text-muted-foreground">
+              {model.total}
+            </span>
+          </>
+        }
+        icon={<ListChecks />}
+        description="Blocked first, then awaiting review, then the rest. A name opens the record where it has a page you can reach."
+        right={<CountChip className="shrink-0">{plural(model.total, "record")}</CountChip>}
+        className="pb-2"
+      />
       <CardContent className="p-0">
         {rows.length === 0 ? (
           <p className="px-6 pb-6 text-xs leading-relaxed text-muted-foreground">
@@ -538,11 +569,34 @@ function StageRecordsPanel({ model }: { model: StageModel }) {
             there yet, not because the view is filtered.
           </p>
         ) : (
-          <ul className="max-h-[26rem] overflow-y-auto">
-            {rows.map((r) => (
-              <RecordRow key={`${r.entity}:${r.id}`} record={r} />
-            ))}
-          </ul>
+          <>
+            <StatusFilterCards
+              label={`Filter records at ${model.label}`}
+              className="px-3 pb-3"
+              value={filter}
+              onChange={(value) => setFilter(value)}
+              options={[
+                { value: "all", label: "All records", count: model.total, icon: <ListChecks /> },
+                { value: "blocked", label: "Blocked", count: model.blocked, tone: "destructive", icon: <OctagonAlert /> },
+                { value: "review", label: "Awaiting review", count: model.awaitingReview, tone: "warning", icon: <Hourglass /> },
+                { value: "clear", label: "Not flagged", count: clear, tone: "success", icon: <CircleCheck /> },
+              ]}
+            />
+            {shown.length === 0 ? (
+              <p className="border-t px-6 py-6 text-center text-xs text-muted-foreground">
+                No record at {model.label} is in that state.
+              </p>
+            ) : (
+              <ul className="max-h-[26rem] overflow-y-auto border-t">
+                {shown.map((r) => (
+                  <RecordRow key={`${r.entity}:${r.id}`} record={r} />
+                ))}
+              </ul>
+            )}
+            <p className="border-t px-3 py-2 text-xs text-muted-foreground tabular-nums">
+              Showing {shown.length} of {model.total}
+            </p>
+          </>
         )}
       </CardContent>
     </Card>
@@ -555,10 +609,20 @@ function StageRecordsPanel({ model }: { model: StageModel }) {
 
 export default function LifecyclePage() {
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const [searchParams, setSearchParams] = useSearchParams();
+  /* LIFE-001: "My records" narrows the whole page to what the person owns or must act on. */
+  const [mineOnly, setMineOnly] = useState(false);
+  /* LIFE-001: a specialist opens on their own stages (SPECIALIST_STAGES), and can widen to all. */
+  const ownStages = ownStagesOf(role);
+  const [ownOnly, setOwnOnly] = useState(ownStages.length > 0);
 
-  const placement = useMemo(() => placeRecords(db, role), [db, role]);
+  const placed = useMemo(() => placeRecords(db, role, userId), [db, role, userId]);
+  const mineCount = useMemo(() => placed.records.filter((r) => r.mine).length, [placed.records]);
+  const placement = useMemo(
+    () => (mineOnly ? { ...placed, records: placed.records.filter((r) => r.mine) } : placed),
+    [placed, mineOnly],
+  );
   const stages = useMemo(
     () => buildStages(db, role, placement.records),
     [db, role, placement.records],
@@ -583,6 +647,14 @@ export default function LifecyclePage() {
   const selected = useMemo(
     () => stages.find((m) => m.key === stageParam) ?? null,
     [stages, stageParam],
+  );
+
+  /* The pipeline and the stage cards; a preselected stage shows them all, so it can be found. */
+  const shownStages = ownOnly && ownStages.length > 0 && !selected ? stages.filter((s) => ownStages.includes(s.key)) : stages;
+
+  const busiest = useMemo(
+    () => (maxTotal > 0 ? stages.find((s) => s.total === maxTotal) ?? null : null),
+    [stages, maxTotal],
   );
 
   const selectedRef = useRef<HTMLLIElement | null>(null);
@@ -644,15 +716,85 @@ export default function LifecyclePage() {
         </p>
       )}
 
+      {totals.placed > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile
+            label="Records on the lifecycle"
+            value={totals.placed}
+            icon={<Layers />}
+            sub={`Across ${stages.length} stages, each placed from its own status`}
+          />
+          {/* Red and amber as the stage tiles draw them: blocked is broken or breached, review waits on a person. */}
+          <KpiTile
+            label="Blocked"
+            value={totals.blocked}
+            tone={totals.blocked > 0 ? "destructive" : "neutral"}
+            alert={totals.blocked > 0}
+            icon={<OctagonAlert />}
+            count={plural(stages.filter((s) => s.blocked > 0).length, "stage")}
+            sub="Blocked outright, or past the approval's due time"
+          />
+          <KpiTile
+            label="Awaiting review"
+            value={totals.awaitingReview}
+            tone={totals.awaitingReview > 0 ? "warning" : "neutral"}
+            icon={<Hourglass />}
+            count={plural(stages.filter((s) => s.awaitingReview > 0).length, "stage")}
+            sub="With an approver, or returned for rework"
+          />
+          <KpiTile
+            label="Busiest stage"
+            value={busiest ? busiest.label : "None"}
+            icon={<TrendingUp />}
+            count={busiest ? `Stage ${busiest.order} of ${stages.length}` : undefined}
+            sub={busiest ? `${plural(busiest.total, "record")}, the load every stage bar is measured against` : "No stage holds a record"}
+          />
+        </div>
+      )}
+
       <GovernanceSpineBanner role={role} />
 
-      <ol className="flex snap-x gap-1 overflow-x-auto pb-2">
-        {stages.map((model, i) => (
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant={mineOnly ? "default" : "outline"}
+          aria-pressed={mineOnly}
+          onClick={() => setMineOnly((on) => !on)}
+        >
+          My records: {mineCount}
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {mineOnly ? "Only records you own or must act on." : "Records you own or must act on."}
+        </span>
+        {ownStages.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant={ownOnly ? "default" : "outline"}
+            aria-pressed={ownOnly}
+            onClick={() => setOwnOnly((on) => !on)}
+            data-testid="own-stages"
+          >
+            Your stages: {ownStages.map((key) => LIFECYCLE_LABELS[key]).join(", ")}
+          </Button>
+        )}
+      </div>
+
+      <SectionHeading
+        icon={<Route />}
+        title="Pipeline"
+        tone={totals.blocked > 0 ? "destructive" : totals.awaitingReview > 0 ? "warning" : "neutral"}
+        summary={`${plural(totals.placed, "record")} across ${plural(stages.length, "stage")}`}
+      />
+
+      <ol className="relative flex snap-x gap-1 overflow-x-auto pb-2">
+        {shownStages.map((model, i) => (
           <PipelineTile
             key={model.key}
             model={model}
             max={maxTotal}
-            isLast={i === stages.length - 1}
+            isLast={i === shownStages.length - 1}
             selected={model.key === selected?.key}
             innerRef={model.key === selected?.key ? selectedRef : undefined}
           />
@@ -678,51 +820,54 @@ export default function LifecyclePage() {
       )}
 
       {selected ? (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
           <Card className="h-fit">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium">
-                Stage {selected.order} — {selected.stage?.name ?? selected.label}
-              </CardTitle>
-            </CardHeader>
+            <CardHeading
+              title={<>Stage {selected.order} — {selected.stage?.name ?? selected.label}</>}
+              right={
+                <>
+                  <CountChip className="shrink-0">{selected.order} of {stages.length}</CountChip>
+                </>
+              }
+              className="pb-2"
+            />
             <CardContent>
               <StageReference model={selected} />
             </CardContent>
           </Card>
 
-          <StageRecordsPanel model={selected} />
+          {/* Keyed by stage so the filter starts from "all" on each stage. */}
+          <StageRecordsPanel key={selected.key} model={selected} />
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {stages.map((model) => (
-            <Card key={model.key} className="flex flex-col">
-              <CardHeader className="pb-2">
-                <CardTitle className="flex items-center gap-2 text-sm font-medium">
-                  <span
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-semibold tabular-nums text-muted-foreground"
-                    aria-hidden="true"
-                  >
-                    {model.order}
-                  </span>
-                  <span className="truncate">{model.stage?.name ?? model.label}</span>
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="flex-1">
-                <StageReference model={model} compact />
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+        <>
+          <SectionHeading
+            icon={<Layers />}
+            title="What each stage is for"
+            summary={`${plural(stages.length, "stage")} · ${stages.filter((s) => s.stage).length} with reference content`}
+          />
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {shownStages.map((model) => (
+              <Card key={model.key} className="flex flex-col">
+                <CardHeading
+                  title={<span className="block truncate">{model.stage?.name ?? model.label}</span>}
+                  // The stage's number was already its mark, so it takes the icon's place in the circle.
+                  icon={<span className="text-xs font-semibold tabular-nums">{model.order}</span>}
+                  right={<CountChip className="shrink-0">{plural(model.total, "record")}</CountChip>}
+                  className="pb-2"
+                />
+                <CardContent className="flex-1">
+                  <StageReference model={model} compact />
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </>
       )}
 
       {loop && (
         <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm font-medium">
-              <RefreshCw className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              Feedback loop
-            </CardTitle>
-          </CardHeader>
+          <CardHeading title="Feedback loop" icon={<RefreshCw />} className="pb-2" />
           <CardContent>
             <p className="text-xs leading-relaxed text-muted-foreground">
               The lifecycle is a loop, not a line. Stage {loop.last.order} (

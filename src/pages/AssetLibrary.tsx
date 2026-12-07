@@ -1,12 +1,16 @@
 /**
  * Asset library (DAM, increments 2–3) — two tabs:
  *
- * - "Assets": every Asset in scope with rights intelligence, the DAM lifecycle
- *   (Uploaded → Cataloged → Approved/Rejected via row actions), an upload dialog
+ * - "Assets": every Asset in scope with rights intelligence, an upload dialog
  *   gated to authoring roles, and derived collections (per campaign via
- *   content-version embeds, plus rights expiring soon) as filter chips. "Submit
- *   for approval" opens a brand-derived checklist dialog: Approve is gated on
- *   all checks; Request fixes rejects with a required reason. A filename links
+ *   content-version embeds, plus rights expiring soon) as filter chips. The
+ *   status is the shared asset register's (ASSET-006, `dam.assets`, the one
+ *   /dam reads), said in the library's words by `registerStatusOf`; uploads and
+ *   submissions go through /dam's own path, so both pages hold one id and one
+ *   approval route. "Submit for approval" routes to the brand's approvers and
+ *   shows everyone else a read-only line; only the approver it waits on gets the
+ *   brand-derived checklist (ASSET-001): Approve is gated on all checks; Request
+ *   fixes sends it back with a required reason. A filename links
  *   to `/assets/:id` — the routed record page, where the rights exposure and
  *   the assetImpact traversal live. Legacy `?id=` deep links (global search,
  *   rights-expiry notifications) redirect to that route rather than opening a
@@ -14,7 +18,7 @@
  * - "Brand center" (module 16, brand governance): one card per Brand in scope
  *   with tone, visual identity (palette swatches, typography, logo, imagery),
  *   guardrail Policies, and derived campaign/content/asset counts — all computed
- *   from the seed graph, never hardcoded. Brand Manager / Platform Admin can
+ *   from the seed graph, never hardcoded. The Brand Manager can
  *   propose tone changes; the edit routes to the CMO as a pending Approval
  *   (shared 'approvals' collection) instead of applying directly, and open
  *   requests surface as a "Pending guideline change" chip.
@@ -22,18 +26,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { Images, Pencil, RotateCw, ShieldCheck, Upload, X } from "lucide-react";
+import { BookMarked, Images, Pencil, RotateCw, ShieldCheck, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -62,53 +60,105 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PageHeader } from "@/components/marcomm/PageHeader";
-import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { StatusBadge, statusTone } from "@/components/marcomm/StatusBadge";
+import { AssetThumb } from "@/components/assets/AssetThumb";
+import { CardHeading } from "@/components/platform/CardHeading";
+import { StatusFilterCards, type FilterTone } from "@/components/platform/StatusFilterCards";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
-import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { BRAND_GUARDRAIL_RULE_SET } from "@/components/marcomm/AgentTrace";
+import { useAssetRegister } from "@/components/assets/useAssetRegister";
+import { useDamEnv } from "@/components/dam/useDamEnv";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 
 import { getSeedDB } from "@/data/seed";
-import { seedAssets } from "@/data/seed/content";
 import { asyncAIService } from "@/services/ai";
 import { originOf, proposedCount } from "@/data/selectors/originSelectors";
-import { blockerFor, blockerSummary } from "@/data/selectors/blockerSelectors";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import {
+  LIBRARY_STATUSES,
+  archiveConsequence,
+  placementConsequence,
+  checklistBlock,
+  canProposeToneChange,
+  libraryActionRefusal,
+  mediaTypeOfFilename,
+  toneChangeNotice,
+  toneChanged,
+  pendingApprovalsOf,
+  placementRefusal,
+  reviewDueAt,
+  reviewWaitsOn,
+  runsBrandCheck,
+  type LibraryAction,
+  type LibraryActor,
+  type LibraryStatus,
+  type RegisterStatus,
+} from "@/data/enterprise/assetRegister";
+import { holdReleaseBlock, holdReleaseNotices, releaseHold } from "@/data/enterprise/assetHold";
+import { inUseNotice } from "@/data/enterprise/assetNotices";
+import {
+  brandApproverOf,
+  conflictApprovalObject,
+  emptyAssetDraft,
+  isLiveCampaign,
+  retireBlock,
+  reviewApprovalBlock,
+  submissionBlock,
+  DAM_MANAGER_ROLE,
+  libraryFor,
+  type DamAsset,
+} from "@/data/enterprise/dam";
+import { fmtDateShort } from "@/lib/format";
+import { canReachPath } from "@/lib/rbac";
 /* One rights vocabulary for the whole app: a single definition of the warning
    horizon and of "days from the demo clock", so the chip on a row and the chip
    on the record it links to can never disagree about the same asset. */
 import { ExpiryChip } from "@/components/marcomm/ExpiryChip";
-import { EXPIRY_WARNING_DAYS, daysUntil } from "@/lib/assetRights";
+import {
+  EXPIRY_WARNING_DAYS,
+  approvalBlock,
+  daysUntil,
+  rightsExpiredReason,
+  rightsLapsed,
+  statusOnUpload,
+  withRightsCheck,
+} from "@/lib/assetRights";
+import { BlockNote } from "@/components/guardrails/shared";
 import type {
   AgentRun,
   Approval,
   Asset,
   Brand,
+  CrisisIncident,
   MediaType,
+  Notification,
   Policy,
   SeedDB,
 } from "@/data/types";
-import { useLiveDB } from "@/data/useLiveDB";
-import { fmtDate } from "@/lib/format";
-import { agencyScopeForRole } from "@/lib/agencyScope";
+import { useAccessView, useLiveDB, useHeldCollection, useWholeLiveDB } from "@/data/useLiveDB";
+import { useCollection } from "@/store/DataStore";
+import { fmtDate, plural } from "@/lib/format";
+import { agencyMaySeeAsset, agencyScopeForRole } from "@/lib/agencyScope";
 import { useRole, type AppRole } from "@/lib/rbac";
+import { withOrgRights } from "@/lib/orgRoles";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
-import { useCollection } from "@/store/DataStore";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
+import { brandLabel } from "@/data/enterprise/accessUsers";
 
 /* ------------------------------------------------------------------ */
 /* Upload & lifecycle                                                  */
 /* ------------------------------------------------------------------ */
 
-/** Roles allowed to add assets to the library (DAM authoring personas). */
-const UPLOAD_ROLES: readonly AppRole[] = [
+/** Roles allowed to add assets to the library (DAM authoring personas). XC-020: the Platform Admin reads. */
+const UPLOAD_ROLES: readonly AppRole[] = withOrgRights<AppRole>([
   "Content Manager",
   "Brand Manager",
   "Agency User",
-  "Platform Admin",
-];
+], "assets", "C");
 
 const MEDIA_TYPES: readonly MediaType[] = ["image", "video", "audio", "document"];
 
@@ -136,6 +186,7 @@ function UploadAssetDialog({
   const [rightsExpiry, setRightsExpiry] = useState("");
 
   const canSubmit = filename.trim().length > 0 && brandId.length > 0;
+  const expired = rightsExpiredReason({ rightsExpiry: rightsExpiry || undefined });
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -154,7 +205,12 @@ function UploadAssetDialog({
               id="asset-filename"
               placeholder="e.g. autumn-hero-banner.png"
               value={filename}
-              onChange={(e) => setFilename(e.target.value)}
+              onChange={(e) => {
+                setFilename(e.target.value);
+                /* ASSET-007: the extension sets the media type; it stays editable. */
+                const fromName = mediaTypeOfFilename(e.target.value);
+                if (fromName) setMediaType(fromName);
+              }}
             />
           </div>
           <div className="space-y-1.5">
@@ -197,7 +253,13 @@ function UploadAssetDialog({
               type="date"
               value={rightsExpiry}
               onChange={(e) => setRightsExpiry(e.target.value)}
+              aria-describedby={expired ? "asset-rights-expiry-note" : undefined}
             />
+            {expired && (
+              <p id="asset-rights-expiry-note" className="text-xs text-destructive">
+                {expired}. It will be saved as Expired.
+              </p>
+            )}
           </div>
         </div>
         <DialogFooter>
@@ -238,15 +300,23 @@ function brandChecklistItems(brand: Brand | undefined, brandLabel: string): stri
   ];
 }
 
+/**
+ * ASSET-001: only the approver the register's route names gets this dialog. It
+ * decides the open review on /dam's route, so a claim still needs the Creative
+ * Lead and the VP of Brand however many boxes one of them ticks.
+ */
 function ApprovalChecklistDialog({
   asset,
   brand,
+  blocked,
   onApprove,
   onRequestFixes,
   onClose,
 }: {
   asset: Asset;
   brand?: Brand;
+  /** Why approval is refused (lapsed rights, a dead claim), or null. */
+  blocked: string | null;
   onApprove: () => void;
   onRequestFixes: (reason: string) => void;
   onClose: () => void;
@@ -296,6 +366,12 @@ function ApprovalChecklistDialog({
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
+
+          {blocked && (
+            <BlockNote title="This asset cannot be approved" testId="asset-approve-block">
+              {blocked}.
+            </BlockNote>
+          )}
         </div>
 
         <DialogFooter className="gap-2 sm:gap-2">
@@ -306,7 +382,7 @@ function ApprovalChecklistDialog({
           >
             Request fixes
           </Button>
-          <Button disabled={!allChecked} onClick={onApprove}>
+          <Button disabled={!allChecked || Boolean(blocked)} onClick={onApprove}>
             Approve
           </Button>
         </DialogFooter>
@@ -339,6 +415,16 @@ const ORIGIN_FILTER_LABELS: Record<OriginFilter, string> = {
 };
 
 const EXPIRING_SOON_KEY = "expiring-soon";
+
+/* ASSET-006: the status is the shared register's, in the library's words, so the
+   cards read in its lifecycle order and include an asset waiting on approval. */
+type StatusFilter = "all" | LibraryStatus;
+
+/** A card's bar takes the status pill's colour, so the two never disagree. */
+const statusFilterTone = (status: string): FilterTone => {
+  const tone = statusTone(status, "Asset");
+  return tone === "muted" ? "neutral" : tone;
+};
 
 /** Rights window still open but closing within the warning horizon. */
 function expiringSoon(asset: Asset): boolean {
@@ -564,8 +650,12 @@ function CountStat({ label, count }: { label: string; count: number }) {
   );
 }
 
-/** Roles allowed to propose brand guideline changes. */
-const GUIDELINE_EDIT_ROLES: readonly AppRole[] = ["Brand Manager", "Platform Admin"];
+/**
+ * Roles allowed to propose brand guideline changes. ASSET-010, XC-020: the brand owners and
+ * the CMO, not the Platform Admin, and no longer every role that follows asset edit from /dam.
+ * The same list as `TONE_CHANGE_ROLES`, spelled out here because the access sweep reads it.
+ */
+const GUIDELINE_EDIT_ROLES: readonly AppRole[] = ["Brand Manager", "VP of Brand", "CMO"];
 
 /** Workflow stage a proposed guideline change is routed through. */
 const BRAND_APPROVAL_STAGE_ID = "WFS-003";
@@ -580,7 +670,8 @@ function EditGuidelinesDialog({
   onClose: () => void;
 }) {
   const [tone, setTone] = useState(brand.tone ?? "");
-  const canSubmit = tone.trim().length > 0;
+  /* ASSET-010: nothing to approve until the tone differs from the current one. */
+  const canSubmit = toneChanged(brand.tone, tone);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -631,29 +722,26 @@ function BrandCard({
 
   return (
     <Card>
-      <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <CardTitle className="text-base">{brand.name}</CardTitle>
-              {pendingChange && (
-                <span className="inline-flex items-center rounded-full border border-warning/20 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
-                  Pending guideline change
-                </span>
-              )}
-            </div>
-            {brand.tone && (
-              <CardDescription className="mt-1.5">{brand.tone}</CardDescription>
-            )}
-          </div>
-          {canEdit && (
+      <CardHeading
+        title={brand.name}
+        icon={<BookMarked />}
+        beside={
+          pendingChange && (
+            <span className="inline-flex items-center rounded-full border border-warning/20 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
+              Pending guideline change
+            </span>
+          )
+        }
+        description={brand.tone}
+        right={
+          canEdit && (
             <Button size="sm" variant="outline" className="shrink-0" onClick={onEdit}>
               <Pencil />
               Edit guidelines
             </Button>
-          )}
-        </div>
-      </CardHeader>
+          )
+        }
+      />
       <CardContent className="space-y-4">
         {/* Visual identity (brand DATA — swatch values are exempt from the UI no-hex rule) */}
         {hasIdentity && (
@@ -746,8 +834,9 @@ function BrandCard({
 }
 
 function BrandCenter({ db, brandId }: { db: SeedDB; brandId?: string }) {
-  const { role } = useRole();
-  const approvalsCol = useCollection<Approval>("approvals", getSeedDB().approvals);
+  const { role, userId } = useRole();
+  const approvalsCol = useHeldCollection<Approval>("approvals", getSeedDB().approvals);
+  const notificationsCol = useCollection<Notification>("notifications", getSeedDB().notifications);
   const [editingBrandId, setEditingBrandId] = useState<string | null>(null);
 
   const brands = useMemo(
@@ -755,7 +844,10 @@ function BrandCenter({ db, brandId }: { db: SeedDB; brandId?: string }) {
     [db, brandId],
   );
 
-  const canEdit = GUIDELINE_EDIT_ROLES.includes(role);
+  /* ASSET-010: the brand's Brand Manager, the VP of Brand and the CMO propose; no one else. */
+  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const canEditBrand = (id: string): boolean =>
+    GUIDELINE_EDIT_ROLES.includes(role) && canProposeToneChange({ role, brandIds: me?.brandIds ?? [] }, id);
 
   // Brands with an open (Requested / In Review) guideline-change approval.
   const pendingBrandIds = useMemo(
@@ -773,10 +865,12 @@ function BrandCenter({ db, brandId }: { db: SeedDB; brandId?: string }) {
   );
 
   const submitToneChange = (brand: Brand, proposedTone: string) => {
+    if (!canEditBrand(brand.id) || !toneChanged(brand.tone, proposedTone)) return;
     // Guideline changes route to the CMO through the shared approvals
     // collection — the tone itself is NOT applied here.
     const cmo = db.stakeholders.find((s) => s.role === "CMO");
-    const now = new Date().toISOString();
+    /* XC-DATE: stamped by the demo clock. */
+    const now = DEMO_NOW_ISO;
     /* The due date is the stage's own SLA measured from submission, not a
        fixed date: a literal makes every request ever submitted share one
        deadline and contradicts the slaHours WFS-003 actually declares. */
@@ -784,12 +878,14 @@ function BrandCenter({ db, brandId }: { db: SeedDB; brandId?: string }) {
     const slaDueAt = new Date(
       Date.parse(now) + (stage?.slaHours ?? 24) * 60 * 60 * 1000,
     ).toISOString();
-    approvalsCol.createIn(
+    const cmoId = cmo?.id ?? "STK-001";
+    const approvalId = approvalsCol.createIn(
       {
         subjectEntity: "Brand",
         subjectId: brand.id,
         workflowStageId: BRAND_APPROVAL_STAGE_ID,
-        approverStakeholderId: cmo?.id ?? "STK-001",
+        approverStakeholderId: cmoId,
+        ...(me ? { requestedByStakeholderId: me.id } : {}),
         status: "In Review",
         slaDueAt,
         comment: `Proposed tone: ${proposedTone}`,
@@ -797,6 +893,9 @@ function BrandCenter({ db, brandId }: { db: SeedDB; brandId?: string }) {
         updatedAt: now,
       },
       "APR-",
+    );
+    notificationsCol.createIn(
+      toneChangeNotice({ approvalId, cmoId, proposerName: me?.name ?? role, brandName: brand.name, dueAt: slaDueAt, at: now }),
     );
     setEditingBrandId(null);
     toast.success("Guideline change submitted for approval");
@@ -827,7 +926,7 @@ function BrandCenter({ db, brandId }: { db: SeedDB; brandId?: string }) {
           <BrandCard
             key={b.id}
             gov={brandGovernance(db, b)}
-            canEdit={canEdit}
+            canEdit={canEditBrand(b.id)}
             pendingChange={pendingBrandIds.has(b.id)}
             onEdit={() => setEditingBrandId(b.id)}
           />
@@ -876,42 +975,111 @@ function AssetLibraryContent() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [activeCollectionKey, setActiveCollectionKey] = useState<string | null>(null);
   const [checklistAssetId, setChecklistAssetId] = useState<string | null>(null);
+  /* XC-004 confirms: archiving (ASSET-003), approving over a conflict (DAM-002) and
+     lifting a legal hold (ASSET-009) each state a reason. */
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  /* XC-004: a placement puts the asset in market, so it is confirmed with where it goes. */
+  const [placingId, setPlacingId] = useState<string | null>(null);
+  const [conflictApprovalId, setConflictApprovalId] = useState<string | null>(null);
+  const [liftingId, setLiftingId] = useState<string | null>(null);
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
   const [brandChecks, setBrandChecks] = useState<Record<string, BrandCheckState>>({});
 
   const db = useLiveDB();
+  const wholeDb = useWholeLiveDB();
+  const accessView = useAccessView();
   const { brandId } = useScope();
   const { role } = useRole();
-  const assetsCol = useCollection<Asset>("assets", getSeedDB().assets);
+  const assetsCol = useHeldCollection<Asset>("assets", getSeedDB().assets);
+  /* Every card id, including ones this reader cannot see, so a hidden card is never
+     re-shown from the register as an upload. */
+  const wholeCardIds = useCollection<Asset>("assets", getSeedDB().assets).records;
+  /* ASSET-009: a hold is lifted on the incident it belongs to, wherever the incident runs. */
+  const incidentsCol = useCollection<CrisisIncident>("crisisIncidents", getSeedDB().crisisIncidents);
+  /* ASSET-006: the shared register's reads and writes, the same ones /dam uses. */
+  const env = useDamEnv();
+  const register = useAssetRegister();
   // The agent execution ledger — row-level brand checks are recorded here, and
   // the activity rail on the asset's record page reads the same collection back.
-  const runsCol = useCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
+  const runsCol = useHeldCollection<AgentRun>("agentRuns", getSeedDB().agentRuns);
 
   // Agency users are hard-scoped to assets embedded by their agency's assigned
-  // campaigns (blueprint). Runtime uploads (non-seed ids) stay visible so the
-  // agency's own upload flow keeps working.
+  // campaigns (blueprint), plus what that agency uploaded itself, so its own
+  // upload flow keeps working without showing it anyone else's uploads.
   const agencyScope = useMemo(() => agencyScopeForRole(db, role), [db, role]);
-  const seedAssetIds = useMemo(() => new Set(seedAssets.map((a) => a.id)), []);
 
   /* Agency hard scoping, as a predicate rather than an inline filter: the
      deep-link lookup below has to apply exactly the same rule, or ?id= would
      open a sheet on a record the agency is not allowed to see. */
   const permittedToRole = useMemo(
     () => (a: Asset) =>
-      !agencyScope || agencyScope.assetIds.has(a.id) || !seedAssetIds.has(a.id),
-    [agencyScope, seedAssetIds],
+      !agencyScope || agencyMaySeeAsset(a, agencyScope),
+    [agencyScope],
   );
 
-  const assets = useMemo(
-    () =>
-      assetsCol.records
-        .filter(permittedToRole)
-        .filter((a) => !brandId || a.brandId === brandId)
-        .slice()
+  /* Every asset in the register has a card. A register row written before the two
+     shared one (an upload on /dam with no card) is shown from the register itself,
+     so an asset on one page is never missing from the other. */
+  const cards = useMemo(() => {
+    const known = new Set(wholeCardIds.map((a) => a.id));
+    const registerOnly = register.register
+      .filter((r) => !known.has(r.id))
+      .map((r): Asset => ({
+        id: r.id,
+        filename: r.name,
+        mediaType: r.mediaType ?? "document",
+        brandId: r.brandId,
+        status: "Uploaded",
+        ...(r.expiryDate ? { rightsExpiry: r.expiryDate } : {}),
+        createdAt: r.uploadedOn ?? DEMO_NOW_ISO,
+        updatedAt: r.uploadedOn ?? DEMO_NOW_ISO,
+      }) as Asset);
+    return [...assetsCol.records, ...registerOnly];
+  }, [assetsCol.records, register.register, wholeCardIds]);
+
+  /* XC-007 / ASSET-006: the list takes /dam's library filter (`libraryFor`) over the same
+     register records, so "All statuses" here and "All assets" there count the same assets:
+     a role that does not see lapsed assets has expired and retired ones hidden on both. */
+  const recordOfCard = register.recordOf;
+  const inStoreDisplayView = env.inStoreDisplayView;
+  const { assets, hiddenLapsed } = useMemo(() => {
+    const inScope = cards
+      .filter(permittedToRole)
+      .filter((a) => !brandId || a.brandId === brandId)
+      /* DAM-008: the POS designer and the Visual Merchandiser see their store-display pieces here too. */
+      .filter((a) => inStoreDisplayView(recordOfCard(a)));
+    const { shown, hiddenLapsed: hidden } = libraryFor(
+      role,
+      inScope.map((card) => ({ card, status: recordOfCard(card).status, expiryDate: recordOfCard(card).expiryDate })),
+    );
+    return {
+      assets: shown
+        .map((s) => s.card)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt, DEFAULT_LOCALE)),
-    [assetsCol.records, brandId, permittedToRole],
+      hiddenLapsed: hidden,
+    };
+  }, [cards, brandId, permittedToRole, role, recordOfCard, inStoreDisplayView]);
+
+  /** One status per asset, from the register (`registerStatusOf`), never the card. */
+  const registerStatusOfCard = register.statusOf;
+  const statusById = useMemo(
+    () => new Map<string, RegisterStatus>(assets.map((a) => [a.id, registerStatusOfCard(a)])),
+    [assets, registerStatusOfCard],
   );
+  const statusOf = (a: Asset): RegisterStatus => statusById.get(a.id) ?? registerStatusOfCard(a);
+  const actor = { id: env.actorId, role };
+  /* ASSET-002: who may move an asset is the person's role, brands and regions. */
+  const libraryActor: LibraryActor = {
+    id: env.actorId,
+    role,
+    brandIds: accessView.brandIds,
+    regionIds: accessView.regionIds,
+  };
+  /** Why this person may not take this action on this asset (ASSET-002, ASSET-003, ASSET-009). */
+  const refusalOf = (action: LibraryAction, a: Asset): string | null =>
+    libraryActionRefusal(action, libraryActor, register.recordOf(a), env.holdOf(a.id)?.label ?? null);
 
   /* Origin is applied *before* the collection chips are derived, so a chip can
      never advertise a count the table below it does not show. Counting against
@@ -931,9 +1099,30 @@ function AssetLibraryContent() {
   );
   const activeCollection =
     collections.find((c) => c.key === activeCollectionKey) ?? null;
-  const visibleAssets = useMemo(
+  /* Status is the last filter applied, so each status card can count what a
+     click on it would show with the origin and collection filters as they are. */
+  const collectionAssets = useMemo(
     () => (activeCollection ? originFiltered.filter(activeCollection.matches) : originFiltered),
     [originFiltered, activeCollection],
+  );
+  const visibleAssets = useMemo(
+    () =>
+      statusFilter === "all"
+        ? collectionAssets
+        : collectionAssets.filter((a) => statusById.get(a.id)?.status === statusFilter),
+    [collectionAssets, statusFilter, statusById],
+  );
+  const statusCards = useMemo(
+    () => [
+      { value: "all" as StatusFilter, label: "All statuses", count: collectionAssets.length, tone: "neutral" as FilterTone },
+      ...LIBRARY_STATUSES.map((status) => ({
+        value: status as StatusFilter,
+        label: status,
+        count: collectionAssets.filter((a) => statusById.get(a.id)?.status === status).length,
+        tone: statusFilterTone(status),
+      })),
+    ],
+    [collectionAssets, statusById],
   );
 
   /** Agent-proposed assets still awaiting a reviewer, across everything in scope. */
@@ -949,59 +1138,217 @@ function AssetLibraryContent() {
 
   const canUpload = UPLOAD_ROLES.includes(role);
 
+  /* ASSET-006: an upload here is an upload to the register, through the same path
+     /dam uses, so it takes the one next id and shows on both pages. The library
+     records only a name, type, brand and rights expiry, so it is held in intake
+     until cataloged; past its rights expiry it is saved as Expired (ASSET-004). */
   const handleUpload = (values: UploadValues) => {
-    const now = new Date().toISOString();
-    assetsCol.createIn(
-      { ...values, status: "Uploaded", createdAt: now, updatedAt: now },
-      "AST-",
+    if (!canUpload) return;
+    const status = statusOnUpload(values.rightsExpiry);
+    env.upload(
+      {
+        ...emptyAssetDraft(values.brandId),
+        name: values.filename,
+        mediaType: values.mediaType,
+        expiryDate: values.rightsExpiry ?? "",
+      },
+      {
+        ...(status === "Expired" ? { status: "Expired" as const } : {}),
+        ...(agencyScope?.agencyId ? { uploadedByAgencyId: agencyScope.agencyId } : {}),
+      },
     );
     setUploadOpen(false);
+    const expired = rightsExpiredReason(values);
+    if (status === "Expired" && expired) {
+      toast.error("Asset uploaded as Expired", { description: `${expired}.` });
+      return;
+    }
     toast.success("Asset uploaded — pending cataloging");
   };
 
   /**
-   * Every lifecycle move the row actions perform, in one place: a status patch
-   * on the asset record plus the timestamp the list sorts on. The approval gate
-   * keeps its checklist dialog (`approveAsset` / `rejectAsset`) because it has a
-   * precondition to enforce; the rest are single-step transitions.
+   * Every lifecycle move the row actions perform, on the shared register
+   * (ASSET-006). Nothing here writes a status onto the card: the register says
+   * where an asset is, and the card only records a placement.
    *
-   * The set below covers the whole `AssetStatus` union the data uses. Before
-   * this, "Rejected" was a dead end — an asset a reviewer sent back could never
-   * be resubmitted — and "Approved" had no route to In Use, Archived or Expired
-   * although the seed carries assets in all three.
+   * - Cataloging is completing the register's metadata (market, channel, claim,
+   *   usage rights, expiry), which lives on /dam's asset record.
+   * - "Submit for approval" takes /dam's route: the rule check, then the fast track
+   *   for a clean asset or a review by the brand's approvers (ASSET-001).
+   * - The checklist decides that review, and only for the approver it waits on.
    */
-  const moveAsset = (asset: Asset, status: Asset["status"], message: string) => {
-    assetsCol.updateIn(asset.id, { status, updatedAt: new Date().toISOString() });
-    toast.success(message);
-  };
-
-  const catalogAsset = (asset: Asset) => {
-    moveAsset(asset, "Cataloged", "Asset cataloged — ready for approval");
+  const submitForApproval = (asset: Asset) => {
+    const record = register.recordOf(asset);
+    const blocked = refusalOf("Submit", asset) ?? submissionBlock(record, env.reviews.records) ?? approvalBlock(asset);
+    if (blocked) {
+      toast.error(`${asset.filename} cannot be submitted`, { description: blocked });
+      return;
+    }
+    const review = env.submit(record);
+    if (review.state === "Approved") {
+      toast.success(`${asset.filename} approved on the fast track`, { description: review.reason });
+      return;
+    }
+    const waits = reviewWaitsOn(review, record, db.stakeholders).map((p) => p.name).join(", then ");
+    toast.success(`${asset.filename} submitted for brand approval`, {
+      description: `In review · awaiting ${waits} · due ${fmtDateShort(reviewDueAt(review))}`,
+    });
   };
 
   /**
-   * Checklist "Approve" — only reachable once every brand check is ticked.
-   * The count is read off the checklist rather than written into the string:
-   * `brandChecklistItems` happens to return five today, and a toast that states
-   * a number should not be the thing that breaks when it returns six.
+   * Checklist "Approve" — only reachable once every brand check is ticked, and
+   * only for the approver the review waits on; `decideAssetReview` refuses anyone
+   * else however the call is reached. An asset with a claim is released when both
+   * of its approvers have signed. The count is read off the checklist rather than
+   * written into the string.
    */
-  const approveAsset = (asset: Asset) => {
+  const approveAsset = (asset: Asset, reason = "") => {
     const checks = brandChecklistItems(
       db.brands.find((b) => b.id === asset.brandId),
       asset.brandId,
     ).length;
     setChecklistAssetId(null);
-    moveAsset(asset, "Approved", `Reviewer attested ${checks} brand checks — asset approved`);
+    setConflictApprovalId(null);
+    const review = statusOf(asset).review;
+    const blocked = approvalBlock(asset) ?? reviewApprovalBlock(register.recordOf(asset), env.claims.records);
+    if (!review || blocked) {
+      toast.error(`${asset.filename} cannot be approved`, { description: blocked ?? "Nothing is waiting on a decision." });
+      return;
+    }
+    /* DAM-002: an approval over an open conflict states why, in the shared confirm. */
+    if ((review.conflicts?.length ?? 0) > 0 && !reason) {
+      setConflictApprovalId(asset.id);
+      return;
+    }
+    const outcome = env.decide(review, "Approved", reason);
+    if (outcome.ok === false) {
+      toast.error(`${asset.filename} cannot be approved`, { description: outcome.error });
+      return;
+    }
+    if (outcome.released) toast.success(`Reviewer attested ${checks} brand checks — asset approved`);
+    else {
+      toast.success(`Reviewer attested ${checks} brand checks — signed`, {
+        description: `${asset.filename} still needs the ${outcome.waitingOn.join(" and the ")}.`,
+      });
+    }
   };
 
-  /** Checklist "Request fixes" — rejects with the reviewer's reason. */
+  /** Checklist "Request fixes" — sends the review back with the reviewer's reason. */
   const rejectAsset = (asset: Asset, reason: string) => {
-    assetsCol.updateIn(asset.id, {
-      status: "Rejected",
-      updatedAt: new Date().toISOString(),
-    });
     setChecklistAssetId(null);
+    const review = statusOf(asset).review;
+    if (!review) return;
+    const outcome = env.decide(review, "Sent back", reason);
+    if (outcome.ok === false) {
+      toast.error(`${asset.filename} cannot be sent back`, { description: outcome.error });
+      return;
+    }
     toast.error(`Fixes requested — ${reason}`);
+  };
+
+  /** "Mark in use": a placement, which the card records with who placed it and their note. Refused while anything holds the asset. */
+  const placeAsset = (asset: Asset, note = "") => {
+    setPlacingId(null);
+    const refused = refusalOf("Mark in use", asset) ?? placementRefusal(statusOf(asset), asset);
+    if (refused) {
+      toast.error(`${asset.filename} cannot move to In Use`, { description: `${refused}.` });
+      return;
+    }
+    assetsCol.updateIn(asset.id, {
+      status: "In Use",
+      updatedAt: DEMO_NOW_ISO,
+      placedBy: env.actorId,
+      placedOn: DEMO_NOW_ISO,
+      ...(note ? { placementNote: note } : {}),
+    });
+    /* WF-004 step 4: the brand's Brand Manager hears where it went and who placed it. */
+    const notice = inUseNotice({
+      assetId: asset.id,
+      filename: asset.filename,
+      liveCampaignNames: env.campaignsOf(asset.id).filter((c) => isLiveCampaign(c)).map((c) => c.name),
+      actorId: env.actorId,
+      actorName: env.personName(env.actorId),
+      brandOwnerId: brandApproverOf(asset.brandId, db.stakeholders)?.id,
+      at: DEMO_NOW_ISO,
+      note,
+    });
+    if (notice) env.notifications.createIn(notice);
+    toast.success(`${asset.filename} is now in use`);
+  };
+
+  /** Expiring is a register state that needs no review, but not while the asset is on legal hold. */
+  const markExpired = (asset: Asset, message: string) => {
+    const refused = refusalOf("Mark expired", asset);
+    if (refused) {
+      toast.error(`${asset.filename} cannot be marked expired`, { description: refused });
+      return;
+    }
+    env.setRegisterStatus(register.recordOf(asset) as DamAsset, "Expired");
+    toast.success(message);
+  };
+
+  /** What an archive would break: the live campaigns using the asset and its open approvals. */
+  const archiveImpact = (asset: Asset) => ({
+    liveCampaignNames: env.campaignsOf(asset.id).filter((c) => isLiveCampaign(c)).map((c) => c.name),
+    pendingApprovals: pendingApprovalsOf(asset.id, register.ctx).length,
+  });
+  /** An archive the register would refuse: one already retiring, or on legal hold. */
+  const archiveBlock = (asset: Asset): string | null =>
+    retireBlock(register.recordOf(asset), env.retirements.records, env.holdOf(asset.id)?.label ?? null);
+
+  /**
+   * ASSET-003. Archiving goes through Retirement: with no live campaign the asset retires
+   * at once; in use, the retirement waits on each campaign owner, who is told to replace
+   * it, and the asset stays in place until they confirm. The reason is kept on the record.
+   */
+  const archiveAsset = (asset: Asset, reason: string) => {
+    setArchivingId(null);
+    const refused = refusalOf("Archive", asset);
+    if (refused) {
+      toast.error(`${asset.filename} cannot be archived`, { description: refused });
+      return;
+    }
+    const record = register.recordOf(asset) as DamAsset;
+    env.ensureRegistered(record);
+    const outcome = env.startRetirement(record, "Manual", reason);
+    if (outcome.ok === false) {
+      toast.error(`${asset.filename} cannot be archived`, { description: outcome.error });
+      return;
+    }
+    const made = outcome.record;
+    if (made.state === "Retired") {
+      toast.success(`${asset.filename} archived`);
+      return;
+    }
+    const owners = [...new Set(made.confirmations.map((c) => env.personName(c.ownerStakeholderId)))];
+    toast.warning(`${asset.filename} is being retired`, {
+      description: `${made.id} waits on ${owners.join(" and ")}. It stays in use until each campaign owner confirms.`,
+    });
+  };
+
+  /** ASSET-009. The Claims Counsel lifts a hold; the war room and the brand's owners are told. */
+  const liftHold = (asset: Asset, reason: string) => {
+    setLiftingId(null);
+    const hold = env.holdOf(asset.id);
+    const outcome = releaseHold(asset.id, env.incidents, actor, reason, DEMO_NOW_ISO);
+    if (outcome.ok === false || !hold) {
+      toast.error(`The hold on ${asset.filename} cannot be lifted`, {
+        description: outcome.ok === false ? outcome.error : "This asset is not on legal hold.",
+      });
+      return;
+    }
+    for (const patch of outcome.patches) {
+      incidentsCol.updateIn(patch.incidentId, { releasedHolds: patch.releasedHolds, updatedAt: DEMO_NOW_ISO });
+    }
+    const brandOwnerIds = db.stakeholders
+      .filter((p) => p.role === "Brand Manager" && p.brandIds.includes(asset.brandId))
+      .map((p) => p.id);
+    for (const notice of holdReleaseNotices({
+      hold, filename: asset.filename, incidents: env.incidents, brandOwnerIds, reason, at: DEMO_NOW_ISO,
+    })) {
+      env.notifications.createIn(notice);
+    }
+    toast.success(`Legal hold lifted on ${asset.filename}`);
   };
 
   /**
@@ -1018,6 +1365,10 @@ function AssetLibraryContent() {
    * trace on the activity rail says so rather than showing a figure.
    */
   const handleBrandCheck = async (asset: Asset) => {
+    if (!runsBrandCheck(role)) {
+      toast.error(`Brand check on ${asset.filename} not run`, { description: "Your role views the asset library only." });
+      return;
+    }
     const startedAt = new Date().toISOString();
     const triggeredBy = db.stakeholders.find((s) => s.role === role)?.id;
     const runId = runsCol.createIn(
@@ -1037,7 +1388,8 @@ function AssetLibraryContent() {
     setBrandChecks((prev) => ({ ...prev, [asset.id]: { phase: "running", runId } }));
 
     try {
-      const brand = db.brands.find((b) => b.id === asset.brandId);
+      /* A shared asset of another brand is checked against its own brand's guidelines. */
+      const brand = wholeDb.brands.find((b) => b.id === asset.brandId);
       if (!brand) {
         throw new Error(
           `No Brand record '${asset.brandId}' is on file, so this asset's guardrail policy set cannot be resolved.`,
@@ -1075,8 +1427,11 @@ function AssetLibraryContent() {
       );
 
       const finishedAt = new Date().toISOString();
-      const blocks = result.findings.filter((f) => f.severity === "block").length;
-      const warns = result.findings.filter((f) => f.severity === "warn").length;
+      /* "Rights valid" is checked alongside the guardrails: an asset whose rights
+         have lapsed cannot pass a brand check, whatever its filename reads. */
+      const checked = withRightsCheck(result.findings, asset);
+      const blocks = checked.findings.filter((f) => f.severity === "block").length;
+      const warns = checked.findings.filter((f) => f.severity === "warn").length;
 
       runsCol.updateIn(runId, {
         status: "succeeded",
@@ -1084,7 +1439,7 @@ function AssetLibraryContent() {
         updatedAt: finishedAt,
         outcomeSummary: `Brand guardrails ${policies
           .map((p) => p.id)
-          .join(", ")} evaluated against "${asset.filename}" — ${blocks} block, ${warns} warn across ${result.findings.length} checks (tone ${result.scores.toneScore}/100). An asset record carries no copy, so the filename is the only text the rule set could read${excluded ? `; ${CLASSIFICATION_SCOPED_POLICY_ID} was not evaluated because it keys off a classification an asset does not have` : ""}. Advisory only — the asset's status is unchanged.`,
+          .join(", ")} and the rights-validity check evaluated against "${asset.filename}" — ${blocks} block, ${warns} warn across ${checked.findings.length} checks (tone ${result.scores.toneScore}/100). An asset record carries no copy, so the filename is the only text the rule set could read${excluded ? `; ${CLASSIFICATION_SCOPED_POLICY_ID} was not evaluated because it keys off a classification an asset does not have` : ""}. Advisory only — the asset's status is unchanged.`,
       });
 
       setBrandChecks((prev) => ({
@@ -1092,15 +1447,15 @@ function AssetLibraryContent() {
         [asset.id]: {
           phase: "done",
           runId,
-          severity: result.overallSeverity,
+          severity: checked.overallSeverity,
           blocks,
           warns,
-          checks: result.findings.length,
+          checks: checked.findings.length,
           toneScore: result.scores.toneScore,
         },
       }));
       toast.success(
-        `Brand check on ${asset.filename} — ${result.overallSeverity === "pass" ? "all checks passed" : `${blocks} block, ${warns} warn`}`,
+        `Brand check on ${asset.filename} — ${checked.overallSeverity === "pass" ? "all checks passed" : `${blocks} block, ${warns} warn`}`,
       );
     } catch (err) {
       const finishedAt = new Date().toISOString();
@@ -1119,7 +1474,7 @@ function AssetLibraryContent() {
     }
   };
 
-  const brandName = (id: string): string => db.brands.find((b) => b.id === id)?.name ?? id;
+  const brandName = (id: string): string => brandLabel(db.brands, id);
 
   /* Empty states name the precondition actually holding them empty (item 8),
      read off the live scope and filter state rather than a generic message. */
@@ -1129,6 +1484,7 @@ function AssetLibraryContent() {
     originFilter !== "all"
       ? `origin ${ORIGIN_FILTER_LABELS[originFilter].toLowerCase()}`
       : undefined,
+    statusFilter !== "all" ? `status ${statusFilter}` : undefined,
   ].filter((label): label is string => Boolean(label));
 
   // Every hook above runs unconditionally, so the redirect and the skeleton are
@@ -1231,7 +1587,7 @@ function AssetLibraryContent() {
                           className={cn(
                             "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
                             active
-                              ? "border-primary/20 bg-primary/10 text-primary"
+                              ? "border-info/20 bg-info/10 text-info"
                               : "hover:bg-muted/50",
                           )}
                         >
@@ -1252,6 +1608,18 @@ function AssetLibraryContent() {
                 </div>
               )}
 
+              <StatusFilterCards
+                label="Filter assets by status"
+                options={statusCards}
+                value={statusFilter}
+                onChange={(value) => setStatusFilter(value)}
+              />
+              {hiddenLapsed > 0 && (
+                <p className="text-xs text-muted-foreground" data-testid="assets-hidden-note">
+                  {plural(hiddenLapsed, "expired or retired asset")} hidden. Only the DAM manager ({DAM_MANAGER_ROLE}) sees these.
+                </p>
+              )}
+
               {visibleAssets.length === 0 ? (
                 <EmptyState
                   icon={Images}
@@ -1262,6 +1630,7 @@ function AssetLibraryContent() {
                     onClick: () => {
                       setActiveCollectionKey(null);
                       setOriginFilter("all");
+                      setStatusFilter("all");
                     },
                   }}
                 />
@@ -1282,28 +1651,75 @@ function AssetLibraryContent() {
                       <TableBody>
                         {visibleAssets.map((a) => {
                           const origin = originOf(db, "Asset", a.id);
-                          const blocker = blockerFor(db, "Asset", a.id, a.status);
+                          /* The register's status: one per asset, the same
+                             one /dam shows (ASSET-006). */
+                          const reg = statusOf(a);
+                          const status = reg.status;
+                          const record = register.recordOf(a);
                           /* Bound once so the expiry action can narrow it:
                              the rights window has to have actually closed
                              before "Mark expired" is offered. */
                           const rightsExpiry = a.rightsExpiry;
-                          const rightsLapsed =
-                            rightsExpiry !== undefined && daysUntil(rightsExpiry) < 0;
+                          const lapsed = rightsLapsed(rightsExpiry);
+                          /* Placement refuses lapsed rights and an approval
+                             still open on the asset (ASSET-005); the button
+                             says so rather than vanishing, and the move
+                             itself refuses too. */
+                          const placementBlocked =
+                            status === "Approved" ? placementRefusal(reg, a) : null;
+                          /* Submitting follows /dam's rule for the version on
+                             the register, and refuses lapsed rights. */
+                          const submitBlocked =
+                            status === "Cataloged" || status === "Rejected"
+                              ? submissionBlock(record, env.reviews.records) ?? approvalBlock(a)
+                              : null;
+                          /* ASSET-001: the checklist is the assigned
+                             approver's alone. Everyone else reads the line. */
+                          const mayReview =
+                            status === "Pending approval" &&
+                            checklistBlock(reg.review, record, actor) === null;
+                          const canCatalog = canReachPath(role, "/dam");
+                          /* ASSET-002: each lifecycle button only for a role that
+                             edits assets on this asset's brand and market. Archive is
+                             the DAM manager's and the brand owner's (ASSET-003), and an
+                             asset on legal hold shows Archive and Mark expired disabled,
+                             with the hold, to whoever would have them (ASSET-009). */
+                          const hold = env.holdOf(a.id);
+                          const offered = (action: LibraryAction) => {
+                            const refused = refusalOf(action, a);
+                            return refused === null || (hold !== null && refused === hold.label);
+                          };
+                          const archiveBlocked = hold?.label ?? archiveBlock(a);
+                          const mayLiftHold = hold !== null && holdReleaseBlock(hold, { role }) === null;
                           return (
                             <TableRow key={a.id} className={proposedRowClass(origin.origin)}>
                               <TableCell>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {/* A real link, not a click handler on the
-                                      row: keyboard reachable, middle- and
-                                      cmd-clickable into a new tab, and the
-                                      record it opens has a URL to share. */}
-                                  <Link
-                                    to={`/assets/${a.id}`}
-                                    className="font-medium text-primary hover:underline"
-                                  >
-                                    {a.filename}
-                                  </Link>
-                                  <OriginChip info={origin} />
+                                <div className="flex items-center gap-3">
+                                  {/* Placeholder artwork picked from the id, so
+                                      the row and the record it opens match. */}
+                                  <AssetThumb
+                                    id={a.id}
+                                    mediaType={a.mediaType}
+                                    className="aspect-auto h-10 w-16 shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {/* A real link, not a click handler on the
+                                          row: keyboard reachable, middle- and
+                                          cmd-clickable into a new tab, and the
+                                          record it opens has a URL to share. */}
+                                      <Link
+                                        to={`/assets/${a.id}`}
+                                        className="font-medium text-info hover:underline"
+                                      >
+                                        {a.filename}
+                                      </Link>
+                                      <OriginChip info={origin} />
+                                    </div>
+                                    <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+                                      {a.id}
+                                    </div>
+                                  </div>
                                 </div>
                               </TableCell>
                               <TableCell className="text-sm">{a.mediaType}</TableCell>
@@ -1317,19 +1733,25 @@ function AssetLibraryContent() {
                                     cell's p-4 padding is what the column
                                     actually declares. */}
                                 <div className="flex min-w-0 flex-col items-start gap-1">
-                                  <StatusBadge status={a.status} />
-                                  {blocker && (
-                                    // Bounding the width makes long blockers
-                                    // ellipsise, so the full line has to stay
-                                    // readable somewhere.
+                                  <StatusBadge status={status} entity="Asset" />
+                                  {/* What the register says the asset waits
+                                      on: a review, legal rework, a renewal.
+                                      A read-only summary for everyone but the
+                                      approver it names. */}
+                                  {reg.line && (
                                     <span
-                                      className="block max-w-48"
-                                      title={blockerSummary(blocker)}
+                                      className={cn(
+                                        "block max-w-48 text-xs",
+                                        reg.hold ? "text-warning" : "text-muted-foreground",
+                                      )}
+                                      data-testid="asset-register-line"
                                     >
-                                      <BlockerLine
-                                        blocker={blocker}
-                                        className="max-w-full"
-                                      />
+                                      {reg.line}
+                                    </span>
+                                  )}
+                                  {hold && (
+                                    <span className="block max-w-48 text-xs text-warning" data-testid="asset-legal-hold">
+                                      {hold.label}
                                     </span>
                                   )}
                                 </div>
@@ -1355,40 +1777,55 @@ function AssetLibraryContent() {
                               </TableCell>
                               <TableCell className="text-right align-top">
                                 <div className="flex flex-wrap items-center justify-end gap-2">
-                                  {a.status === "Uploaded" && (
+                                  {/* Cataloging completes the register's
+                                      metadata, on the asset's /dam record. */}
+                                  {status === "Uploaded" && offered("Catalog") &&
+                                    (canCatalog ? (
+                                      <Button asChild size="sm" variant="outline">
+                                        <Link to={`/dam?tab=intake&asset=${a.id}`}>Catalog</Link>
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        disabled
+                                        title="Cataloging is done in Asset operations, which your role cannot open"
+                                      >
+                                        Catalog
+                                      </Button>
+                                    ))}
+                                  {/* Rejected re-enters the same route once the
+                                      asset has changed: /dam's rule refuses the
+                                      version that was sent back. */}
+                                  {(status === "Cataloged" || status === "Rejected") && offered("Submit") && (
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      onClick={() => catalogAsset(a)}
+                                      disabled={Boolean(submitBlocked)}
+                                      title={submitBlocked ?? undefined}
+                                      onClick={() => submitForApproval(a)}
                                     >
-                                      Catalog
+                                      {status === "Rejected"
+                                        ? "Resubmit for approval"
+                                        : "Submit for approval"}
                                     </Button>
                                   )}
-                                  {/* Rejected re-enters the same gate: the
-                                      reviewer's reason is on the record, and the
-                                      checklist is what clears it. */}
-                                  {(a.status === "Cataloged" || a.status === "Rejected") && (
+                                  {mayReview && (
                                     <Button
                                       size="sm"
                                       variant="outline"
                                       onClick={() => setChecklistAssetId(a.id)}
                                     >
-                                      {a.status === "Rejected"
-                                        ? "Resubmit for approval"
-                                        : "Submit for approval"}
+                                      Review for approval
                                     </Button>
                                   )}
-                                  {a.status === "Approved" && (
+                                  {status === "Approved" && offered("Mark in use") && (
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      onClick={() =>
-                                        moveAsset(
-                                          a,
-                                          "In Use",
-                                          `${a.filename} is now in use`,
-                                        )
-                                      }
+                                      disabled={Boolean(placementBlocked)}
+                                      title={placementBlocked ?? undefined}
+                                      onClick={() => setPlacingId(a.id)}
                                     >
                                       Mark in use
                                     </Button>
@@ -1396,16 +1833,18 @@ function AssetLibraryContent() {
                                   {/* Only offered once the rights window has
                                       actually closed — the status follows the
                                       recorded expiry rather than declaring it. */}
-                                  {(a.status === "Approved" || a.status === "In Use") &&
-                                    rightsLapsed &&
-                                    rightsExpiry !== undefined && (
+                                  {(status === "Approved" || status === "In Use") &&
+                                    lapsed &&
+                                    rightsExpiry !== undefined &&
+                                    offered("Mark expired") && (
                                       <Button
                                         size="sm"
                                         variant="outline"
+                                        disabled={hold !== null}
+                                        title={hold?.label}
                                         onClick={() =>
-                                          moveAsset(
+                                          markExpired(
                                             a,
-                                            "Expired",
                                             `${a.filename} marked expired — rights lapsed ${fmtDate(rightsExpiry)}`,
                                           )
                                         }
@@ -1413,33 +1852,63 @@ function AssetLibraryContent() {
                                         Mark expired
                                       </Button>
                                     )}
-                                  {(a.status === "Approved" || a.status === "In Use") && (
+                                  {(status === "Approved" || status === "In Use") && offered("Archive") && (
                                     <Button
                                       size="sm"
                                       variant="outline"
-                                      onClick={() =>
-                                        moveAsset(a, "Archived", `${a.filename} archived`)
-                                      }
+                                      disabled={Boolean(archiveBlocked)}
+                                      title={archiveBlocked ?? undefined}
+                                      onClick={() => setArchivingId(a.id)}
                                     >
                                       Archive
                                     </Button>
                                   )}
+                                  {mayLiftHold && (
+                                    <Button size="sm" variant="outline" onClick={() => setLiftingId(a.id)}>
+                                      Lift legal hold
+                                    </Button>
+                                  )}
                                   {/* Row-level agent action: the brand guardrail
                                       rule set runs against this asset and the run
-                                      lands on the ledger. */}
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 px-2.5 text-xs"
-                                    disabled={brandChecks[a.id]?.phase === "running"}
-                                    onClick={() => void handleBrandCheck(a)}
-                                  >
-                                    <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
-                                    {brandChecks[a.id]?.phase === "running"
-                                      ? "Running…"
-                                      : "Run brand check"}
-                                  </Button>
+                                      lands on the ledger. Advisory, but it writes to
+                                      the ledger, so it is for roles that edit or
+                                      approve assets (ASSET-002). */}
+                                  {runsBrandCheck(role) && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 px-2.5 text-xs"
+                                      disabled={brandChecks[a.id]?.phase === "running"}
+                                      onClick={() => void handleBrandCheck(a)}
+                                    >
+                                      <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
+                                      {brandChecks[a.id]?.phase === "running"
+                                        ? "Running…"
+                                        : "Run brand check"}
+                                    </Button>
+                                  )}
                                 </div>
+                                {archiveBlocked && offered("Archive") && (status === "Approved" || status === "In Use") && (
+                                  <p className="mt-1.5 text-xs text-destructive" data-testid="asset-archive-block">
+                                    {archiveBlocked.replace(/\.$/, "")}.
+                                  </p>
+                                )}
+                                {placementBlocked && offered("Mark in use") && (
+                                  <p
+                                    className="mt-1.5 text-xs text-destructive"
+                                    data-testid="asset-placement-block"
+                                  >
+                                    {placementBlocked}.
+                                  </p>
+                                )}
+                                {submitBlocked && offered("Submit") && (
+                                  <p
+                                    className="mt-1.5 text-xs text-destructive"
+                                    data-testid="asset-submit-block"
+                                  >
+                                    {submitBlocked.replace(/\.$/, "")}.
+                                  </p>
+                                )}
                                 <BrandCheckLine
                                   state={brandChecks[a.id]}
                                   onRetry={() => void handleBrandCheck(a)}
@@ -1450,6 +1919,9 @@ function AssetLibraryContent() {
                         })}
                       </TableBody>
                     </Table>
+                    <p className="border-t px-4 py-2 text-xs tabular-nums text-muted-foreground">
+                      Showing {visibleAssets.length} of {assets.length} in scope, newest update first
+                    </p>
                   </CardContent>
                 </Card>
               )}
@@ -1466,18 +1938,86 @@ function AssetLibraryContent() {
 
       {checklistAssetId &&
         (() => {
-          const asset = assetsCol.records.find((a) => a.id === checklistAssetId);
+          const asset = cards.find((a) => a.id === checklistAssetId);
           if (!asset) return null;
+          const record = register.recordOf(asset);
+          /* The same gate as the row: never the checklist for anyone else. */
+          if (checklistBlock(statusOf(asset).review, record, actor) !== null) return null;
           return (
             <ApprovalChecklistDialog
               asset={asset}
               brand={db.brands.find((b) => b.id === asset.brandId)}
+              blocked={approvalBlock(asset) ?? reviewApprovalBlock(record, env.claims.records)}
               onApprove={() => approveAsset(asset)}
               onRequestFixes={(reason) => rejectAsset(asset, reason)}
               onClose={() => setChecklistAssetId(null)}
             />
           );
         })()}
+
+      {(() => {
+        const asset = archivingId ? cards.find((a) => a.id === archivingId) : undefined;
+        return (
+          <DecisionConfirm
+            open={Boolean(asset)}
+            verb="Archive"
+            object={asset?.filename ?? ""}
+            consequence={asset ? archiveConsequence(archiveImpact(asset)) : ""}
+            destructive
+            onConfirm={(reason) => asset && archiveAsset(asset, reason)}
+            onCancel={() => setArchivingId(null)}
+          />
+        );
+      })()}
+
+      {(() => {
+        const asset = placingId ? cards.find((a) => a.id === placingId) : undefined;
+        const live = asset ? env.campaignsOf(asset.id).filter((c) => isLiveCampaign(c)).map((c) => c.name) : [];
+        const owner = asset ? brandApproverOf(asset.brandId, db.stakeholders) : undefined;
+        return (
+          <DecisionConfirm
+            open={Boolean(asset)}
+            verb="Mark in use"
+            object={asset?.filename ?? ""}
+            title={asset ? `Mark ${asset.filename} in use?` : undefined}
+            consequence={asset ? placementConsequence(live, owner && owner.id !== env.actorId ? owner.name : null) : ""}
+            onConfirm={(note) => asset && placeAsset(asset, note)}
+            onCancel={() => setPlacingId(null)}
+          />
+        );
+      })()}
+
+      {(() => {
+        const asset = conflictApprovalId ? cards.find((a) => a.id === conflictApprovalId) : undefined;
+        const conflicts = (asset && statusOf(asset).review?.conflicts) || [];
+        return (
+          <DecisionConfirm
+            open={Boolean(asset)}
+            verb="Approve"
+            object={conflictApprovalObject(conflicts.length)}
+            consequence={`State why. ${conflicts.map((c) => `${c.kind}: ${c.message}`).join(" ")}`}
+            reasonRequired
+            onConfirm={(reason) => asset && approveAsset(asset, reason)}
+            onCancel={() => setConflictApprovalId(null)}
+          />
+        );
+      })()}
+
+      {(() => {
+        const asset = liftingId ? cards.find((a) => a.id === liftingId) : undefined;
+        const hold = asset ? env.holdOf(asset.id) : null;
+        return (
+          <DecisionConfirm
+            open={Boolean(asset && hold)}
+            verb="Lift legal hold on"
+            object={asset?.filename ?? ""}
+            consequence={`${hold?.label ?? ""}. Lifting it lets the brand's owners archive, expire or retire the asset again, and tells the war room.`}
+            reasonRequired
+            onConfirm={(reason) => asset && liftHold(asset, reason)}
+            onCancel={() => setLiftingId(null)}
+          />
+        );
+      })()}
 
       {uploadOpen && (
         <UploadAssetDialog
