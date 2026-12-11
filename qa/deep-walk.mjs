@@ -58,6 +58,7 @@ const CHECKS = [
 const csvCell = (s) => `"${String(s ?? "").replace(/"/g, '""').replace(/\s+/g, " ").slice(0, 400)}"`;
 const rows = [["person", "page", "step", "result", "detail"]];
 const seen = new Set(); // page fingerprints already explored
+const dashboards = new Map(); // person -> { kpis, shape }
 const hash = (s) => createHash("sha1").update(s).digest("hex").slice(0, 12);
 
 const browser = await chromium.launch();
@@ -169,6 +170,12 @@ async function walkPage(page, who, route, errors) {
   if (/Something went wrong|Unexpected Application Error|Cannot read prop/i.test(text)) { record("open", "CRASH", text.slice(0, 200)); return "bad"; }
 
   for (const [name, fn] of CHECKS) { const d = fn(text); if (d) record("data", name, d); }
+  if (route === "/dashboard") {
+    // KPI tiles: the label next to each big number. Kept to compare dashboards across people.
+    const kpis = await page.locator("main .text-3xl").evaluateAll((els) => els.map((e) => (e.closest("[class*=card], section, div")?.innerText || "").replace(/\s+/g, " ").replace(/[\d.,%€$£+-]+/g, "#").trim().slice(0, 80)));
+    dashboards.set(who, { kpis, shape: hash(text.replace(/\d+/g, "#")) });
+    record("dashboard", "kpis", `${kpis.length} tiles: ${kpis.slice(0, 10).join(" | ")}`);
+  }
 
   const buttons = await page.locator("main button:visible").evaluateAll((bs) => bs.map((b) => ({ name: (b.getAttribute("aria-label") || b.innerText || "").trim().replace(/\s+/g, " "), disabled: b.disabled })));
   const tabs = await page.locator('main [role="tab"]:visible').allInnerTexts();
@@ -285,6 +292,18 @@ for (const label of people) {
   console.log(`${who}: ${mine.filter((r) => r[3] === "submitted").length} forms sent, ${flagged.length} flags, ${Math.round((Date.now() - t0) / 1000)}s`);
 }
 await browser.close();
+
+// Each person's dashboard should be their own: flag people whose dashboard
+// text or KPI set is identical to someone else's with a different role.
+const byShape = new Map(), byKpis = new Map();
+for (const [who, d] of dashboards) {
+  byShape.set(d.shape, [...(byShape.get(d.shape) || []), who]);
+  const k = d.kpis.join("|");
+  if (k) byKpis.set(k, [...(byKpis.get(k) || []), who]);
+}
+for (const group of byShape.values()) if (group.length > 1) rows.push([group.join(" ; "), "/dashboard", "dashboard", "SAME-DASHBOARD", `${group.length} people see an identical dashboard`]);
+for (const [k, group] of byKpis) if (group.length > 1) rows.push([group.join(" ; "), "/dashboard", "dashboard", "SAME-KPIS", `${group.length} people share the same KPI tiles: ${k.slice(0, 200)}`]);
+for (const [who, d] of dashboards) if (!d.kpis.length) rows.push([who, "/dashboard", "dashboard", "NO-KPIS", "no KPI tiles found on the dashboard"]);
 
 mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
 const out = new URL(`./results/deep-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`, import.meta.url);
