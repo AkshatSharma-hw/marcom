@@ -172,7 +172,7 @@ export function MonitorTab({ env, onOpenControls, onOpenBudgets }: MonitorTabPro
         </div>
       ),
     },
-    { key: "status", label: "Status", sort: (r) => r.line.status, csv: (r) => r.line.status, cell: (r) => <LineStatusBadge status={r.line.status} /> },
+    { key: "status", label: "Status", sort: (r) => r.line.status, csv: (r) => (env.freezeOf(r.line) ? "Frozen" : r.line.status), cell: (r) => <LineStatusBadge status={r.line.status} frozen={env.freezeOf(r.line)} /> },
     {
       key: "actions",
       label: "Actions",

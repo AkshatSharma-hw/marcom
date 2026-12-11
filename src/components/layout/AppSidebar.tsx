@@ -25,7 +25,6 @@ import {
   FileText,
   Fingerprint,
   FlaskConical,
-  FolderCog,
   Gauge,
   GitBranch,
   GraduationCap,
@@ -76,7 +75,20 @@ interface NavItem {
   to: string;
   icon: LucideIcon;
   key: NavKey;
+  /** Other routes this item stands for, so it reads as active there too. */
+  alsoOn?: readonly string[];
+  /** SHELL-003: shown only to a role that cannot see this other item, which then stands in for it. */
+  unlessSees?: NavKey;
 }
+
+/**
+ * SHELL-003. One "Assets" item over the one asset register: Asset operations (/dam) for
+ * everyone who opens it, and the library (/assets) for a role that opens only that. Both
+ * routes stay reachable; the sidebar no longer lists them side by side.
+ */
+const ONE_ASSETS_LABEL_KEY: NavKey = "dam";
+const labelOf = (item: NavItem): string => (item.unlessSees === ONE_ASSETS_LABEL_KEY ? NAV_LABELS[ONE_ASSETS_LABEL_KEY] : NAV_LABELS[item.key]);
+const isOn = (pathname: string, to: string): boolean => pathname === to || pathname.startsWith(`${to}/`);
 
 interface NavGroup {
   group: string | null;
@@ -156,8 +168,8 @@ const navGroups: NavGroup[] = [
       { to: "/creative", icon: Palette, key: "creative" },
       { to: "/content", icon: FileText, key: "content" },
       { to: "/dxp", icon: Blocks, key: "dxp" },
-      { to: "/assets", icon: Images, key: "assets" },
-      { to: "/dam", icon: FolderCog, key: "dam" },
+      { to: "/dam", icon: Images, key: "dam", alsoOn: ["/assets"] },
+      { to: "/assets", icon: Images, key: "assets", unlessSees: "dam" },
       { to: "/localization", icon: Languages, key: "localization" },
       // Drafting and clearing are one flow, so the approval queue sits with
       // what it approves.
@@ -271,12 +283,15 @@ export function AppSidebar({ variant = "desktop", onNavigate }: AppSidebarProps)
   const visibleGroups = removed
     ? []
     : navGroups
-      .map((g) => ({ ...g, items: g.items.filter((item) => canSeeNav(role, item.key)) }))
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((item) => canSeeNav(role, item.key) && !(item.unlessSees && canSeeNav(role, item.unlessSees))),
+      }))
       .filter((g) => g.items.length > 0);
   /* The group holding the open page never folds away, so the active item is
      always on screen. */
   const isFolded = (g: NavGroup) =>
-    g.group !== null && folded.includes(g.group) && !g.items.some((item) => pathname === item.to || pathname.startsWith(`${item.to}/`));
+    g.group !== null && folded.includes(g.group) && !g.items.some((item) => [item.to, ...(item.alsoOn ?? [])].some((to) => isOn(pathname, to)));
 
   return (
     <aside
@@ -332,7 +347,7 @@ export function AppSidebar({ variant = "desktop", onNavigate }: AppSidebarProps)
                     key={item.key}
                     to={item.to}
                     // The full name on hover wherever the label can be cut off.
-                    title={collapsed || NAV_LABELS[item.key].length > 23 ? NAV_LABELS[item.key] : undefined}
+                    title={collapsed || labelOf(item).length > 23 ? labelOf(item) : undefined}
                     onClick={onNavigate}
                     className={({ isActive }) =>
                       cn(
@@ -340,13 +355,13 @@ export function AppSidebar({ variant = "desktop", onNavigate }: AppSidebarProps)
                         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         collapsed && "justify-center px-0",
-                        isActive &&
+                        (isActive || (item.alsoOn ?? []).some((to) => isOn(pathname, to))) &&
                           "bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary hover:text-sidebar-primary-foreground",
                       )
                     }
                   >
                     <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {!collapsed && <span className="truncate">{NAV_LABELS[item.key]}</span>}
+                    {!collapsed && <span className="truncate">{labelOf(item)}</span>}
                   </NavLink>
                 );
               })}

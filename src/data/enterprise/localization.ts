@@ -138,7 +138,7 @@ function companyHeld(ctx: LocNoteContext): string | null {
 export function localizationRoleNote(role: AppRole, ctx?: LocNoteContext): string {
   /* LOC-002: the regional lead reads what it reviews. */
   if (ctx && role === REGIONAL_LEAD_ROLE && ctx.ownLocales.length > 0) {
-    return `You review ${ctx.regionName ?? 'your region'}'s adaptations (${ctx.ownLocales.join(', ')}) before they go live.`;
+    return `You review ${ctx.regionName ?? 'your region'} adaptations (${ctx.ownLocales.join(', ')}) before they go live.`;
   }
   const plain = ctx ? companyHeld(ctx) : null;
   if (plain) {
@@ -204,8 +204,30 @@ function companyMarkets(db: SeedDB): LocMarket[] {
   return markets;
 }
 
+/**
+ * LOC-002. A second language a company adapts into in one of its countries: Meridian's
+ * India reads English and Hindi, so hi-IN sits beside en-IN and the regional lead reviews both.
+ */
+const SECOND_LANGUAGE_MARKETS: Partial<Record<DemoPackId, readonly { locale: string; regionId: string; name: string }[]>> = {
+  cpg: [{ locale: 'hi-IN', regionId: 'REG-IN', name: 'India, Hindi' }],
+};
+
+/** Each second language sits right after its country's first, so the last market stays the unmapped one. */
+function withSecondLanguages(markets: LocMarket[], pack: DemoPackId): LocMarket[] {
+  const extra = SECOND_LANGUAGE_MARKETS[pack] ?? [];
+  return markets.flatMap((market) => [
+    market,
+    ...extra
+      .filter((x) => x.regionId === market.regionId && !markets.some((m) => m.locale === x.locale))
+      .map((x) => ({ id: marketIdOf(x.locale), name: x.name, locale: x.locale, regionId: x.regionId })),
+  ]);
+}
+
+/** LOC-002. The second languages, which the generated seed plan leaves to their own seeded task. */
+const secondLanguagesOf = (pack: DemoPackId): string[] => (SECOND_LANGUAGE_MARKETS[pack] ?? []).map((x) => x.locale);
+
 function buildMarkets(db: SeedDB, pack: DemoPackId): LocMarket[] {
-  if (COMPANY_PACKS.includes(pack)) return companyMarkets(db);
+  if (COMPANY_PACKS.includes(pack)) return withSecondLanguages(companyMarkets(db), pack);
   return Object.entries(MARKET_REGION_CODES).map(([locale, codes]) => {
     const region = codes.map((code) => db.regions.find((r) => r.code === code)).find(Boolean) ?? db.regions[0];
     return { id: marketIdOf(locale), name: marketName(locale), locale, regionId: region.id };
@@ -229,7 +251,7 @@ export interface MarketReviewers {
   legalId: string;
 }
 
-type Person = Pick<Stakeholder, 'id' | 'brandIds'>;
+type Person = Pick<Stakeholder, 'id' | 'brandIds'> & Partial<Pick<Stakeholder, 'role'>>;
 
 export interface AssignedReviewers {
   reviewerId: string;
@@ -238,7 +260,9 @@ export interface AssignedReviewers {
 
 /**
  * Who reviews this brand in this market. SC-16 stops at the brand: a mapped marketing
- * lead with no rights on it is passed over, and local legal takes the culture check too.
+ * lead with no rights on it is passed over. R53: the culture lane and the legal lane are
+ * two people, so local legal never takes the culture check too; a market whose only
+ * reviewer is legal has no culture reviewer, and cannot be assigned until it has one.
  */
 export function assignedReviewers(
   marketId: string,
@@ -249,9 +273,15 @@ export function assignedReviewers(
   const row = rows.find((r) => r.id === marketId);
   const covers = (id: string | undefined): boolean => !!id && people.some((p) => p.id === id && p.brandIds.includes(brandId));
   const legalId = covers(row?.legalId) ? (row as MarketReviewers).legalId : '';
-  const reviewerId = covers(row?.reviewerId) ? (row as MarketReviewers).reviewerId : legalId;
-  return { reviewerId, legalId };
+  const mapped = covers(row?.reviewerId) ? (row as MarketReviewers).reviewerId : '';
+  if (mapped && mapped !== legalId) return { reviewerId: mapped, legalId };
+  /* A local marketing lead of the same role who does hold the brand takes the culture lane. */
+  const lead = people.find((p) => p.role === LOCAL_MARKETING_ROLE && p.id !== legalId && p.brandIds.includes(brandId));
+  return { reviewerId: row?.reviewerId && lead ? lead.id : '', legalId };
 }
+
+/** R53. One person never holds both lanes of a local review. */
+export const SAME_REVIEWER_REFUSAL = 'The culture reviewer and local legal must be two different people.';
 
 /** FR-6.4.01. Why this market cannot be assigned for this entry, or null when it can. */
 export function marketBlock(input: {
@@ -273,7 +303,7 @@ export function marketBlock(input: {
 
 export function validateReviewerRow(row: Pick<MarketReviewers, 'reviewerId' | 'legalId'>): DraftErrors {
   return {
-    reviewerId: row.reviewerId ? undefined : 'Choose a local reviewer.',
+    reviewerId: !row.reviewerId ? 'Choose a local reviewer.' : row.reviewerId === row.legalId ? SAME_REVIEWER_REFUSAL : undefined,
     legalId: row.legalId ? undefined : 'Choose local legal.',
   };
 }
@@ -845,6 +875,9 @@ export function checksOutstanding(task: Pick<TranslationTask, 'signOffs'>): Revi
 export function reviewRefusal(task: TranslationTask, actorId: string): string | null {
   if (task.status !== 'In review') return 'This task is not in review.';
   if (!isLocalReviewer(task, actorId)) return 'Only the local reviewer or local legal named on this task can decide it.';
+  /* R53: a task naming one person in both lanes (stored before the rule) is decided by nobody
+     until a second reviewer is named, so one person never passes culture, claims and legal. */
+  if (task.reviewerId && task.reviewerId === task.legalId) return SAME_REVIEWER_REFUSAL;
   return null;
 }
 
@@ -1517,7 +1550,8 @@ const SAMPLE_LEAD: Readonly<Record<string, string>> = {
  */
 function planFor(pack: DemoPackId, markets: readonly LocMarket[], noReviewer: string): readonly SeedPlan[] {
   if (!COMPANY_PACKS.includes(pack)) return SEED_PLAN;
-  const targets = markets.map((m) => m.locale).filter((locale) => locale !== noReviewer);
+  const second = secondLanguagesOf(pack);
+  const targets = markets.map((m) => m.locale).filter((locale) => locale !== noReviewer && !second.includes(locale));
   if (targets.length === 0) return [];
   const order = ['fr-FR', 'de-DE', 'ar-SA', 'ja-JP', 'en-US'];
   const seen = new Set<string>();
@@ -1586,6 +1620,9 @@ function approveThrough(task: TranslationTask, at: string): { task: TranslationT
   }
   return { task: current, rows };
 }
+
+/** LOC-002. The entry a second-language market's seeded task adapts. */
+const SECOND_LANGUAGE_SOURCE: Partial<Record<DemoPackId, string>> = { cpg: 'CNT-001' };
 
 type SeedWork = Pick<LocalizationSeed, 'requests' | 'tasks' | 'reviews' | 'deliveries' | 'localeVersions' | 'liveVersions'>;
 
@@ -1684,6 +1721,24 @@ function buildWork(
       work.tasks.push(task);
     }
   });
+  /* LOC-002: each second-language market opens with an item waiting on its local review, so the
+     regional lead has India work on first load (Meridian: the multi-buy posts in Hindi). */
+  for (const locale of secondLanguagesOf(pack)) {
+    const market = markets.find((m) => m.locale === locale);
+    const entry = entries.find((e) => e.id === SECOND_LANGUAGE_SOURCE[pack]) ?? sources[0];
+    if (!market || !entry) continue;
+    const type = contentTypes.find((t) => t.id === entry.typeId);
+    const keys = translatableKeys(entry, type);
+    const glossaryId = glossaryIdOf(entry.brandId);
+    const id = `LRQ-${String(work.requests.length + 1).padStart(3, '0')}`;
+    const draft: RequestDraft = { entryId: entry.id, marketIds: [market.id], glossaryId, dueDate: isoFromToday(5), vendorAgencyId: '' };
+    const made = requestWrites(draft, entry, { markets, reviewers, people: routablePeople(pack) }, id, managerId, stamp(6));
+    const blank = made.tasks.find((t) => t.marketId === market.id);
+    if (!blank) continue;
+    work.requests.push(made.request);
+    const target = sampleTarget(entry, keys, locale, termsIn(glossaryId, terms), localCopyOf(entry.id, locale, db));
+    work.tasks.push({ ...blank, target, status: 'In translation', ...submitPatch() });
+  }
   work.reviews = work.reviews.map((row, index) => ({ ...row, id: `LRV-${String(index + 1).padStart(3, '0')}` }));
   return work;
 }
@@ -1736,7 +1791,10 @@ export function assertLocalizationLinks(
     if (!has(seed.markets, task.marketId)) problems.push(`${task.id} -> market`);
     if (!has(seed.glossaries, task.glossaryId)) problems.push(`${task.id} -> glossary`);
     if (task.vendorAgencyId && !has(db.agencies, task.vendorAgencyId)) problems.push(`${task.id} -> agency`);
-    for (const id of [task.reviewerId, task.legalId]) if (!person(id)) problems.push(`${task.id} -> reviewer ${id}`);
+    /* R53: a task may have no culture reviewer named yet (legal never doubles into it), so an
+       empty culture lane is a gap to fill, not a broken link. Legal is always named. */
+    if (task.reviewerId && !person(task.reviewerId)) problems.push(`${task.id} -> reviewer ${task.reviewerId}`);
+    if (!person(task.legalId)) problems.push(`${task.id} -> reviewer ${task.legalId}`);
   }
   for (const row of [...seed.reviews, ...seed.deliveries]) if (!has(seed.tasks, row.taskId)) problems.push(`${row.id} -> task`);
   for (const row of seed.liveVersions) if (!has(seed.localeVersions, row.id)) problems.push(`${row.id} -> locale version`);

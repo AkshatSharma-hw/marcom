@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { BlockNote, ConfirmDelete } from "@/components/guardrails/shared";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { ErrorSummary } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  draftFromAsset, isLiveCampaign, retireBlock, reviewOfVersion, submissionBlock, validateAssetDraft,
+  campaignEnded, draftFromAsset, isLiveCampaign, isPackagingKind, packSizeText, retireBlock, reviewOfVersion, submissionBlock, validateAssetDraft,
   type AssetDraft, type AssetView,
 } from "@/data/enterprise/dam";
 import { assetRoute, checkAsset } from "@/data/enterprise/guardrails";
@@ -28,13 +29,23 @@ import { VersionsPanel } from "./VersionsPanel";
 
 function Summary({ env, asset }: { env: DamEnv; asset: AssetView }) {
   const rows: [string, string][] = [
-    ["Brand", asset.shared ? `${env.brandName(asset.brandId)} (shared corporate asset)` : env.brandName(asset.brandId)],
+    /* ASSET-007: a company asset already reads as corporate ("Meridian, corporate"). */
+    ["Brand", asset.shared && env.assetOwnerName(asset) === env.brandName(asset.brandId) ? `${env.brandName(asset.brandId)} (shared corporate asset)` : env.assetOwnerName(asset)],
     ["Type", asset.kind],
+    /* Packaging artwork always shows its GTIN and pack size; another type shows them where given. */
+    ...(isPackagingKind(asset.kind) || asset.gtin ? [["GTIN", asset.gtin || "Missing"] as [string, string]] : []),
+    ...(isPackagingKind(asset.kind) || asset.packSize ? [["Pack size", packSizeText(asset.packSize) || "Missing"] as [string, string]] : []),
     ["Market", asset.markets.map(env.marketName).join(", ") || "Missing"],
     ["Channel", asset.channelKinds.map(env.channelName).join(", ") || "Missing"],
     ["Claim ID", asset.claimIds.join(", ") || "Missing"],
     ["Usage rights", asset.usageRights || "Missing"],
+    /* DAM-005: the structured rights, where the uploader gave them. */
+    ...(asset.rightsHolder ? [["Rights holder", asset.rightsHolder] as [string, string]] : []),
+    ...(asset.rightsTerritory ? [["Territory", asset.rightsTerritory] as [string, string]] : []),
+    ...(asset.rightsStart ? [["Rights start date", fmtDate(asset.rightsStart)] as [string, string]] : []),
     ["Expiry date", asset.expiryDate ? fmtDate(asset.expiryDate) : "Missing"],
+    ...(asset.duration ? [["Duration", asset.duration] as [string, string]] : []),
+    ...(asset.aspectRatios && asset.aspectRatios.length > 0 ? [["Aspect ratio", asset.aspectRatios.join(", ")] as [string, string]] : []),
     ["Persona tags", asset.personaIds.map(env.personaName).join(", ") || "None"],
   ];
   return (
@@ -99,7 +110,7 @@ function ApprovalPanel({ env, asset }: { env: DamEnv; asset: AssetView }) {
   const conflicts = checkAsset(asset, env.checkInputOf(asset), env.checkContext);
   const { route, fastTrackBlocked, reason } = assetRoute(conflicts, env.checkInputOf(asset).claimIds);
   const review = reviewOfVersion(asset, env.reviews.records);
-  const blocked = submissionBlock(asset, env.reviews.records);
+  const blocked = submissionBlock(asset, env.reviews.records, undefined, env.claims.records);
   const canSubmit = env.canEdit(asset) && asset.status === "Intake";
 
   const submit = () => {
@@ -140,21 +151,54 @@ function ApprovalPanel({ env, asset }: { env: DamEnv; asset: AssetView }) {
   );
 }
 
+/** DAM-007. Content that is no longer out: its use of the asset is history. */
+const PAST_CONTENT_STATUSES: readonly string[] = ["Archived", "Retired", "Discarded"];
+
 function UsagePanel({ env, asset }: { env: DamEnv; asset: AssetView }) {
   const links = env.usage.get(asset.id) ?? [];
-  const campaigns = env.campaignsOf(asset.id);
+  const linked = env.campaignsOf(asset.id);
+  const campaignOf = (id?: string) => linked.find((c) => c.id === id);
+  /* DAM-007: content that was archived or retired, or whose campaign has ended, is past use,
+     listed apart from where the asset runs now. */
+  const isPast = (link: (typeof links)[number]) => {
+    const status = env.db.contents.find((c) => c.id === link.contentId)?.status ?? "";
+    const campaign = campaignOf(link.campaignId);
+    return PAST_CONTENT_STATUSES.includes(status) || (campaign !== undefined && campaignEnded(campaign));
+  };
+  const pastLinks = links.filter(isPast);
+  const campaigns = linked.filter((c) => !campaignEnded(c) && links.some((l) => l.campaignId === c.id && !isPast(l)));
   if (links.length === 0) return <p className="text-sm text-muted-foreground">No content version embeds this asset.</p>;
   return (
     <div className="space-y-3 text-sm">
-      <ul className="space-y-1" data-testid="dam-usage-campaigns">
-        {campaigns.map((c) => (
-          <li key={c.id} className="flex flex-wrap items-center gap-2">
-            <Link className="text-info underline" to={`/campaigns/${c.id}`}>{c.name}</Link>
-            <StatusBadge status={c.status} />
-            <span className="text-xs text-muted-foreground">Owner {env.personName(c.ownerStakeholderId)}</span>
-          </li>
-        ))}
-      </ul>
+      {campaigns.length > 0 && (
+        <ul className="space-y-1" data-testid="dam-usage-campaigns">
+          {campaigns.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center gap-2">
+              <Link className="text-info underline" to={`/campaigns/${c.id}`}>{c.name}</Link>
+              <StatusBadge status={c.status} />
+              <span className="text-xs text-muted-foreground">Owner {env.personName(c.ownerStakeholderId)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {pastLinks.length > 0 && (
+        <div className="space-y-1" data-testid="dam-usage-past">
+          <p className="text-xs font-medium text-muted-foreground">Past use</p>
+          <ul className="space-y-1">
+            {pastLinks.map((link) => {
+              const campaign = campaignOf(link.campaignId);
+              const status = env.db.contents.find((c) => c.id === link.contentId)?.status;
+              return (
+                <li key={link.contentId} className="flex flex-wrap items-center gap-2">
+                  <span>{link.contentTitle}</span>
+                  {status && <StatusBadge status={status} />}
+                  {campaign && <Link className="text-xs text-info underline" to={`/campaigns/${campaign.id}`}>{campaign.name}</Link>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">Embedded in {plural(links.length, "content item")}: {links.map((l) => l.contentTitle).join(", ")}.</p>
     </div>
   );
@@ -186,7 +230,7 @@ export function AssetDialog({ env, asset, onClose }: { env: DamEnv; asset: Asset
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="break-all pr-6">{asset.name}</DialogTitle>
-          <DialogDescription>{asset.id}, version {asset.version}. Uploads are simulated, so this is a record with no file behind it.</DialogDescription>
+          <DialogDescription>{asset.id}, version {asset.version}.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap items-center gap-3">
           <MediaThumb mediaType={asset.mediaType} seed={asset.id} className="h-16 w-16" />
@@ -215,12 +259,46 @@ export function AssetDialog({ env, asset, onClose }: { env: DamEnv; asset: Asset
             {env.canRetire(asset) && (
               <Button variant="outline" size="sm" disabled={Boolean(retireNote)} title={retireNote ?? undefined} onClick={() => setRetiring(true)}>Retire asset</Button>
             )}
+            <RequestRetirement env={env} asset={asset} />
             <Button variant="outline" size="sm" onClick={onClose}>Close</Button>
           </div>
         </DialogFooter>
         {retiring && <RetireConfirm env={env} name={asset.id} linked={linked.map((c) => c.id)} liveIds={live.map((c) => c.id)} onConfirm={retire} onClose={() => setRetiring(false)} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * DAM-007. The uploader cannot retire, so they ask the DAM manager, with a reason. Asked
+ * once: the button then reads as sent.
+ */
+export function RequestRetirement({ env, asset }: { env: DamEnv; asset: Pick<AssetView, "id" | "name" | "brandId" | "status" | "uploadedByStakeholderId"> }) {
+  const [asking, setAsking] = useState(false);
+  if (!env.canRequestRetirement(asset)) return null;
+  if (env.retirementRequested(asset.id)) {
+    return <span className="text-xs text-muted-foreground" data-testid="dam-retirement-requested">Retirement requested</span>;
+  }
+  const ask = (reason: string) => {
+    const manager = env.askRetirement(asset, reason);
+    setAsking(false);
+    if (manager) toast.success(`Retirement of ${asset.id} requested from ${manager}`);
+    else toast.error("No DAM manager holds this brand, so nobody can be asked.");
+  };
+  return (
+    <>
+      <Button variant="outline" size="sm" aria-label={`Request retirement of ${asset.id}`} onClick={() => setAsking(true)}>Request retirement</Button>
+      <DecisionConfirm
+        open={asking}
+        verb="Request retirement"
+        object={asset.id}
+        title={`Request retirement of ${asset.id}?`}
+        consequence={`${env.damManagerLine(asset.brandId)} is asked to retire ${asset.name}. The asset stays in place until they do.`}
+        reasonRequired
+        onConfirm={ask}
+        onCancel={() => setAsking(false)}
+      />
+    </>
   );
 }
 
@@ -235,6 +313,9 @@ export function RetireConfirm(props: {
 }) {
   const { env, name, linked, liveIds, onConfirm, onClose } = props;
   const waits = liveIds.length > 0;
+  /* SOC-014: posts that carry the asset are named too, so nobody retires media a scheduled post uses unseen. */
+  const posts = env.postsOf(name);
+  const linkNote = posts.length === 0 ? "Campaigns using this asset:" : linked.length === 0 ? "Posts using this asset:" : "Campaigns and posts using this asset:";
   return (
     <ConfirmDelete
       name={name}
@@ -244,8 +325,8 @@ export function RetireConfirm(props: {
           ? "A live campaign uses this asset, so each campaign owner must confirm. It stays in place until then."
           : "It leaves every channel picker and linked campaigns show a warning."
       }
-      links={linked.map((id) => `${id} ${env.campaignName(id)}${liveIds.includes(id) ? " (live)" : ""}`)}
-      linkNote="Campaigns using this asset:"
+      links={[...linked.map((id) => `${id} ${env.campaignName(id)}${liveIds.includes(id) ? " (live)" : ""}`), ...posts]}
+      linkNote={linkNote}
       action={waits ? "Ask campaign owners" : "Retire asset"}
       onConfirm={onConfirm}
       onClose={onClose}

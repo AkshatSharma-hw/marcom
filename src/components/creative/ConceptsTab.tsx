@@ -258,7 +258,7 @@ function ConceptDialog({ env, brief, concept, onClose }: { env: CreativeEnv; bri
       <DialogContent className="sm:max-w-lg" data-testid="concept-dialog">
         <DialogHeader>
           <DialogTitle>{concept ? `Edit ${concept.id}` : "Add a concept"}</DialogTitle>
-          <DialogDescription>Fields marked * are required. Uploads are simulated, so the file is named, not stored.</DialogDescription>
+          <DialogDescription>Fields marked * are required.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <ErrorSummary errors={errors} />

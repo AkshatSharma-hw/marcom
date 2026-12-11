@@ -135,6 +135,11 @@ describe('RES-002: request a study, and assign one', () => {
   it('as Brand Manager, Home Care "Request a study" creates a request listed for the Market Research Analyst', () => {
     mountAs(ResearchPage, '/research', BM_HOME);
     fireEvent.click(screen.getByRole('button', { name: 'Request a study' }));
+    /* Report R19 (merged) seats Brightwash beside Sparkle Dish on this Brand Manager, so the
+       dialog no longer presets the one brand: the requester picks Sparkle Dish. */
+    fireEvent.keyDown(screen.getByLabelText('Brand'), { key: 'Enter' });
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Sparkle Dish', 'Brightwash']);
+    fireEvent.click(screen.getByRole('option', { name: 'Sparkle Dish' }));
     fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Does the 2+1 pack lift repeat in India?' } });
     fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-12-15' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send request' }));

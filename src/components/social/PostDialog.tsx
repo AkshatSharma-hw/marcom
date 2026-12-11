@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import {
   atTime, awaitsAccountManager, canDraftPost, canEditCalendar, channelOf, dayOf, decidePost, disclosureLabel, disclosureRequired, kindLabel,
-  managesSlot, postDecisionBlock, postIsLocked, postStatusLabel, publishBlock, publishPost, reschedule, timeOf, withFreshId,
+  managesSlot, postDecisionBlock, postFreezeRefusal, postIsLocked, postStatusLabel, publishBlock, publishPost, reschedule, timeOf, withFreshId,
   type SocialPost,
 } from "@/data/enterprise/social";
 import { fmtStamp } from "@/lib/format";
@@ -44,7 +44,9 @@ export function PostDialog({ env, post, onClose, onEdit }: PostDialogProps) {
   const reworkable = editable || (Boolean(env.agency) && !postIsLocked(post, env.agency))
     || (post.status === "Draft" && canDraftPost(env.actor, post.brandId) && post.leadReview?.state !== "Waiting");
   const mayDecide = postDecisionBlock(post, env.actor) === null;
-  const mayPublish = publishBlock(post, env.actor) === null;
+  const mayPublish = publishBlock(post, env.actor, env.freeze) === null;
+  /* R08: why a crisis freeze holds this post, shown on it. */
+  const frozen = postFreezeRefusal(post, env.freeze);
   /* SOC-004: the approver reads the same claim check the writer did. */
   const claimFlags = post.status === "Published" ? [] : claimProblems(post.copy, post.brandId, post.regionId, env.claims.records);
   /* SOC-009: where the approval stands, in words; the drag rule belongs to the calendar. */
@@ -67,7 +69,7 @@ export function PostDialog({ env, post, onClose, onEdit }: PostDialogProps) {
   };
 
   const publish = () => {
-    const outcome = publishPost(post, env.actor);
+    const outcome = publishPost(post, env.actor, undefined, undefined, env.freeze);
     if (outcome.ok === false) return setError(outcome.error);
     env.posts.updateIn(post.id, outcome.patch);
     tell(outcome.notices);
@@ -102,7 +104,7 @@ export function PostDialog({ env, post, onClose, onEdit }: PostDialogProps) {
 
         <div className="space-y-3 text-sm">
           <div className="flex flex-wrap items-center gap-1.5">
-            <PostStatusBadge status={post.status} label={postStatusLabel(post)} />
+            <PostStatusBadge status={post.status} label={postStatusLabel(post, env.freeze)} />
             {disclosureRequired(post.kind) && <ReviewBadge review={post.disclosureReview} />}
             {post.leadReview && <LeadReviewBadge review={post.leadReview} personName={env.personName} />}
             <WordingFlag post={post} rules={env.rules.records} />
@@ -119,6 +121,9 @@ export function PostDialog({ env, post, onClose, onEdit }: PostDialogProps) {
           {post.reviewNote && <p className="text-xs">Legal note: {post.reviewNote}</p>}
           {post.leadReview?.note && <p className="text-xs">Reviewer note: {post.leadReview.note}</p>}
           {approvalLine && <p className="text-xs" data-testid="post-approval-line">{approvalLine}</p>}
+          {frozen && post.status !== "Published" && (
+            <p className="text-xs text-destructive" data-testid="post-freeze">{frozen}</p>
+          )}
           {claimFlags.length > 0 && (
             <p className="text-xs text-destructive" data-testid="post-claim-check">Claim check: {claimFlags.join(" ")}</p>
           )}

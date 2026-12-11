@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ChevronDown, Grid2X2, Images, List, X } from "lucide-react";
 
 import { EmptyState } from "@/components/marcomm/EmptyState";
-import { statusTone } from "@/components/marcomm/StatusBadge";
+import { statusTone } from "@/components/marcomm/statusTone";
 import { StatusFilterCards, type FilterTone } from "@/components/platform/StatusFilterCards";
 import { DataList, type Column } from "@/components/programs/DataList";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
-  ASSET_STAGES, BLANK_LIBRARY_FILTERS, DAM_MANAGER_ROLE, EXPIRY_FILTERS, filterLibrary,
+  ASSET_STAGES, BLANK_LIBRARY_FILTERS, DAM_MANAGER_ROLE, EXPIRY_FILTERS, filterLibrary, packSizeText,
   type AssetView, type ExpiryFilter, type LibraryFilters,
 } from "@/data/enterprise/dam";
 import { useSavedViews } from "@/hooks/useSavedViews";
@@ -70,7 +70,7 @@ function AssetCard({ env, asset, onOpen, hold }: { env: DamEnv; asset: AssetView
         <div className="min-w-0">
           <p className="truncate text-sm font-medium" title={asset.name}>{asset.name}</p>
           <p className="text-xs text-muted-foreground">
-            <span className="font-mono">{asset.id}</span> · v{asset.version} · {env.brandName(asset.brandId)}{asset.shared ? " · shared" : ""} · {ownerScopeOf(asset)} owned
+            <span className="font-mono">{asset.id}</span> · v{asset.version} · {env.assetOwnerName(asset)}{asset.shared ? " · shared" : ""} · {ownerScopeOf(asset)} owned
           </p>
         </div>
         <div className="flex items-center justify-between gap-2">
@@ -100,7 +100,7 @@ export function LibraryTab({ env, onOpen, onUpload }: { env: DamEnv; onOpen: (id
 
   const needle = search.trim().toLowerCase();
   const textOf = (a: AssetView) =>
-    `${a.id} ${a.name} ${env.brandName(a.brandId)} ${a.kind} ${a.tags.join(" ")} ${a.personaIds.map(env.personaName).join(" ")}`;
+    `${a.id} ${a.name} ${env.brandName(a.brandId)} ${a.kind} ${a.gtin ?? ""} ${a.tags.join(" ")} ${a.personaIds.map(env.personaName).join(" ")}`;
   const filtered = filterLibrary(env.scopedAssets, view);
   const rows = view.mode === "grid" && needle ? filtered.filter((a) => textOf(a).toLowerCase().includes(needle)) : filtered;
 
@@ -134,9 +134,12 @@ export function LibraryTab({ env, onOpen, onUpload }: { env: DamEnv; onOpen: (id
       sort: (a) => a.name,
       csv: (a) => `${a.id} ${a.name}`,
     },
-    { key: "brand", label: "Brand", cell: (a) => `${env.brandName(a.brandId)}${a.shared ? " (shared)" : ""}`, sort: (a) => env.brandName(a.brandId), csv: (a) => env.brandName(a.brandId) },
+    { key: "brand", label: "Brand", cell: (a) => `${env.assetOwnerName(a)}${a.shared ? " (shared)" : ""}`, sort: (a) => env.assetOwnerName(a), csv: (a) => env.assetOwnerName(a) },
     { key: "owner", label: "Owner scope", cell: (a) => ownerScopeOf(a), sort: (a) => ownerScopeOf(a), csv: (a) => ownerScopeOf(a) },
     { key: "type", label: "Type", cell: (a) => a.kind, sort: (a) => a.kind, csv: (a) => a.kind },
+    /* Packaging artwork: the pack's GTIN and net content. */
+    { key: "gtin", label: "GTIN", cell: (a) => <span className="font-mono text-xs">{a.gtin ?? ""}</span>, sort: (a) => a.gtin ?? "", csv: (a) => a.gtin ?? "" },
+    { key: "packSize", label: "Pack size", cell: (a) => packSizeText(a.packSize), sort: (a) => packSizeText(a.packSize), csv: (a) => packSizeText(a.packSize) },
     { key: "tags", label: "Tags", cell: (a) => <TagList tags={a.tags} />, csv: (a) => a.tags.join("; ") },
     { key: "personas", label: "Persona tags", cell: personaNames, csv: personaNames },
     {

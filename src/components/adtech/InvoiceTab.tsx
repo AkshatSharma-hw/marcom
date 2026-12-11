@@ -25,6 +25,8 @@ interface InvoiceRow extends MediaInvoice {
 }
 
 const STATUSES = Object.keys(INVOICE_TONE) as InvoiceStatus[];
+/** FIN-018: who clears a bill above tolerance, and where. */
+const ABOVE_TOLERANCE_NOTE = "Above tolerance: finance settles it with a reason on Budget governance > Spend tracking.";
 type InvoiceFilter = "all" | InvoiceStatus;
 
 export function InvoiceTab({ env }: { env: AdtechEnv }) {
@@ -35,6 +37,9 @@ export function InvoiceTab({ env }: { env: AdtechEnv }) {
   const money = (r: InvoiceRow, value: number) => <Money value={value} currency={env.currencyFor(r.brandId)} hidden={env.budgetHidden} />;
 
   const review = (row: InvoiceRow, status: "Reviewed" | "Queried") => {
+    /* FIN-018 (U-54): a bill above tolerance is settled with a reason by finance on Spend tracking,
+       which tells the Paid Media Lead. A one-click review here would clear its budget-line flag silently. */
+    if (row.check.aboveTolerance) return;
     actions.reviewInvoice(row, status);
     toast.success(`${row.id} ${status.toLowerCase()}`);
   };
@@ -74,7 +79,9 @@ export function InvoiceTab({ env }: { env: AdtechEnv }) {
       key: "actions",
       label: "Actions",
       cell: (r) =>
-        env.canReview && r.status === "Awaiting review" ? (
+        env.canReview && r.status === "Awaiting review" && r.check.aboveTolerance ? (
+          <span className="block max-w-48 text-xs text-muted-foreground">{ABOVE_TOLERANCE_NOTE}</span>
+        ) : env.canReview && r.status === "Awaiting review" ? (
           <div className="flex gap-1">
             <Button size="sm" variant="outline" aria-label={`Mark ${r.id} reviewed`} onClick={() => review(r, "Reviewed")}>Reviewed</Button>
             <Button size="sm" variant="ghost" aria-label={`Query ${r.id}`} onClick={() => review(r, "Queried")}>Query</Button>

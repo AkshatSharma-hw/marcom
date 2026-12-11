@@ -34,13 +34,14 @@ import { TODAY } from '@/data/selectors/campaignSelectors';
 import type { Campaign, Notification } from '@/data/types';
 import { agencyScopeForRole, approvedAssetIds, scopeForAgencyUser, type AgencyScope } from '@/lib/agencyScope';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AgenciesPage from '@/pages/AgenciesPage';
 import AgencyDetail from '@/pages/AgencyDetail';
 import CampaignDetail from '@/pages/CampaignDetail';
 import ExecutionPage from '@/pages/ExecutionPage';
 import { addDays } from '@/data/enterprise/programs';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -371,12 +372,15 @@ describe('FR-X5.03 rules', () => {
     const confirmed = fee({ confirmedByStakeholderId: 'S1' });
     expect(confirmOutcome(confirmed, record(), measured, manager).ok).toBe(false);
     expect(feeState(confirmed, measured, 'up')).toBe('Payable');
-    expect(releaseFee(confirmed, record(), measured, 'up', manager, 'T')).toEqual({ ok: true, patch: { releasedByStakeholderId: 'S1', releasedAt: 'T' } });
+    /* Report R30: whoever confirmed the outcome does not also release it; the finance analyst does. */
+    const finance = { role: 'Finance Analyst' as AppRole, stakeholderId: 'FIN' };
+    expect(releaseFee(confirmed, record(), measured, 'up', manager, 'T')).toMatchObject({ ok: false, reason: 'You confirmed this outcome, so someone else releases the fee.' });
+    expect(releaseFee(confirmed, record(), measured, 'up', finance, 'T')).toEqual({ ok: true, patch: { releasedByStakeholderId: 'FIN', releasedAt: 'T' } });
     expect(feeState(confirmed, { ...measured, value: 90 }, 'up')).toBe('Not earned');
-    expect(releaseFee(confirmed, record(), { ...measured, value: 90 }, 'up', manager)).toMatchObject({ ok: false, reason: expect.stringMatching(/not earned/) });
+    expect(releaseFee(confirmed, record(), { ...measured, value: 90 }, 'up', finance)).toMatchObject({ ok: false, reason: expect.stringMatching(/not earned/) });
     const released = fee({ confirmedByStakeholderId: 'S1', releasedAt: 'T' });
     expect(feeState(released, measured, 'up')).toBe('Released');
-    expect(releaseFee(released, record(), measured, 'up', manager).ok).toBe(false);
+    expect(releaseFee(released, record(), measured, 'up', finance).ok).toBe(false);
   });
 
   it('reads a lower-is-better measure the right way round', () => {
@@ -592,7 +596,10 @@ describe('X5 through the mounted pages', () => {
     expect(field).toHaveValue('MSA-2026-901');
     fireEvent.change(screen.getByLabelText('Fee terms'), { target: { value: 'Retainer only' } });
     click('Save record');
-    expect(view.records.records.find((r) => r.id === other.id)).toMatchObject({ contractReference: 'MSA-2026-901', feeTerms: 'Retainer only' });
+    /* Report R30: the new fee terms wait on someone else's approval. */
+    expect(view.records.records.find((r) => r.id === other.id)).toMatchObject({
+      contractReference: 'MSA-2026-901', feeTerms: other.feeTerms, pendingFeeTerms: { terms: 'Retainer only' },
+    });
   });
 
   it('FR-X5.02: a low score raises one review, across renders and remounts', async () => {
@@ -648,11 +655,17 @@ describe('X5 through the mounted pages', () => {
     fireEvent.click(within(row).getByRole('button', { name: `Confirm outcome for ${held.label}` }));
     expect(view.fees.records.find((f) => f.id === held.id)?.confirmedByStakeholderId).not.toBe('');
     expect(within(row).getByText('Payable')).toBeInTheDocument();
+    /* Report R30: the manager who confirmed the outcome is refused the release; procurement releases it. */
     fireEvent.click(within(row).getByRole('button', { name: `Release ${held.label}` }));
+    fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Release' }));
     expect(view.fees.records.find((f) => f.id === held.id)?.releasedAt).toBe('');
+    cleanup();
+    mount('/agencies?tab=fees', 'Executive');
+    const again = (await screen.findAllByTestId('agencies-fees-row')).find((r) => r.getAttribute('data-row-id') === held.id) as HTMLElement;
+    fireEvent.click(within(again).getByRole('button', { name: `Release ${held.label}` }));
     fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Release' }));
     expect(view.fees.records.find((f) => f.id === held.id)?.releasedAt).not.toBe('');
-    expect(within(row).getByText('Released')).toBeInTheDocument();
+    expect(within(again).getByText('Released')).toBeInTheDocument();
     expect(screen.getAllByText('Simulated').length).toBeGreaterThan(0);
   });
 

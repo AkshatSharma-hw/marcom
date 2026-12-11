@@ -18,10 +18,12 @@ interface CompanyTableViewProps {
   listPrefix: string;
   table: CompanyTable;
   role: AppRole;
+  /** Report R64: a per-row action a table carries beyond the data set's own columns. */
+  extraColumns?: readonly Column<CompanyRow>[];
 }
 
 /** One department table: sort, search, a column chooser and CSV, with masked columns masked in all of them. */
-export function CompanyTableView({ listPrefix, table, role }: CompanyTableViewProps) {
+export function CompanyTableView({ listPrefix, table, role, extraColumns }: CompanyTableViewProps) {
   const rows = useMemo(() => rowsOf(table), [table]);
   /* Which row's detail is open. View state only. */
   const [openId, setOpenId] = useState<string | null>(null);
@@ -40,6 +42,7 @@ export function CompanyTableView({ listPrefix, table, role }: CompanyTableViewPr
           csv: (row) => csvValue(role, column, row.values[column.key]),
         };
       }),
+      ...(extraColumns ?? []),
       /* Named by position, never by a cell value, so the button cannot repeat a
          masked value or a column name. It carries no `csv`, so it stays out of the export. */
       {
@@ -57,7 +60,7 @@ export function CompanyTableView({ listPrefix, table, role }: CompanyTableViewPr
         ),
       },
     ],
-    [table, role],
+    [table, role, extraColumns],
   );
 
   return (

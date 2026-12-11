@@ -23,7 +23,7 @@ import {
   resultsPatch, runFor, sampleOf, sampleWarning, segmentOptions, sendBackNoteError, sidesFor, simulateCells, simulateStatementCell,
   statementOutcome, testFromDraft, testLaunchBlock, toneOptions, validateBriefDraft, validateConceptDraft, validateDecisionDraft,
   validateTestDraft, winnerOf,
-  type BriefActor, type CreativeAsset, type CreativeBrief, type CreativeConcept, type CreativeTest, type TestCell,
+  NO_TEST_TO_CLOSE, type BriefActor, type CreativeAsset, type CreativeBrief, type CreativeConcept, type CreativeTest, type TestCell,
 } from '@/data/enterprise/creative';
 import { requiredSamplePerArm, testResult } from '@/data/enterprise/loop';
 import {
@@ -34,9 +34,11 @@ import { routablePeople } from '@/data/enterprise/access';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { agencyScopeForRole } from '@/lib/agencyScope';
 import { RoleProvider, canReachPath, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import CreativePage from '@/pages/CreativePage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const exportCsv = vi.hoisted(() => vi.fn());
@@ -575,14 +577,18 @@ describe('FR-6.1.05 decision record', () => {
 
   it('blocks closing without a decision record', () => {
     expect(closeBlockers({ ...brief, stage: 'Concept', decision: undefined }, [])).toContain('Record a decision before closing: no decision record exists.');
-    expect(closeBlockers({ ...brief, decision }, [])).toEqual([]);
+    /* Report R37: a brief closes only once a test has run on it. */
+    const done = [{ briefId: brief.id, status: 'Results in' as const }];
+    expect(closeBlockers({ ...brief, decision }, [])).toEqual([NO_TEST_TO_CLOSE]);
+    expect(closeBlockers({ ...brief, decision }, done)).toEqual([]);
   });
 
   it('holds a draft, a running test and uncleared claims back too', () => {
     expect(closeBlockers({ ...brief, stage: 'Draft', decision }, []).length).toBeGreaterThan(0);
     expect(closeBlockers({ ...brief, decision }, [{ briefId: brief.id, status: 'Running' }])).toEqual(['A test on this brief is still running.']);
-    expect(closeBlockers({ ...brief, decision, claimReview: { state: 'Sent back' } }, [])).toEqual(['Legal has not cleared the mandatory claims.']);
-    expect(closeBlockers({ ...brief, decision, claimIds: [], claimReview: { state: 'Awaiting review' } }, [])).toEqual([]);
+    const done = [{ briefId: brief.id, status: 'Results in' as const }];
+    expect(closeBlockers({ ...brief, decision, claimReview: { state: 'Sent back' } }, done)).toEqual(['Legal has not cleared the mandatory claims.']);
+    expect(closeBlockers({ ...brief, decision, claimIds: [], claimReview: { state: 'Awaiting review' } }, done)).toEqual([]);
     expect(closeBlockers({ ...brief, stage: 'Closed' }, [])).toEqual(['This brief is already closed.']);
   });
 

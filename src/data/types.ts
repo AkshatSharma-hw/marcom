@@ -136,7 +136,9 @@ export type AssetStatus =
   | 'In Use'
   | 'Expired'
   | 'Archived'
-  | 'Rejected';
+  | 'Rejected'
+  /** R48. A claim the asset lists was withdrawn. */
+  | 'Held';
 
 export type CampaignActivityStatus = 'Planned' | 'In Progress' | 'Completed' | 'Blocked';
 
@@ -277,6 +279,8 @@ export interface Stakeholder extends BaseEntity {
   avatar: string;
   /** Explicit agency affiliation for agency personas (hard scoping join). */
   agencyId?: string;
+  /** EXEC-004: the person this one reports to, where the pack records a reporting line. */
+  reportsToStakeholderId?: string;
 }
 
 export interface Agency extends BaseEntity {
@@ -396,6 +400,35 @@ export interface Campaign extends BaseEntity {
   workflowId: string;
   /** PLAN-008. The store (retailer trade account id) the campaign runs at, when it is a store promotion. */
   storeId?: string;
+  /**
+   * Report R02. A change to the budget or dates of an approved or running campaign, waiting
+   * for approval. The campaign keeps its approved figures until it is decided.
+   */
+  pendingChange?: CampaignPendingChange;
+  /** Report R28. A cancellation of a running, funded campaign, waiting for approval. */
+  pendingCancellation?: CampaignPendingCancellation;
+  /** Report R28. What was spent and committed when a funded campaign was cancelled. */
+  spendCloseOut?: { committed: number; spent: number; at: string; approvedBy: string };
+}
+
+/** Report R02. The values a change asks for, and the ones approved before it. */
+export interface CampaignPendingChange {
+  values: Partial<Pick<Campaign, 'budgetAllocation' | 'startDate' | 'endDate'>>;
+  previous: Pick<Campaign, 'budgetAllocation' | 'startDate' | 'endDate'>;
+  requestedBy: string;
+  /** ISO 8601 */
+  requestedAt: string;
+  /** The role that decides it: the CMO, or the Chief Executive for the CMO's own change. */
+  approverRole: AppRole;
+}
+
+/** Report R28. A request to cancel a running, funded campaign. */
+export interface CampaignPendingCancellation {
+  reason: string;
+  requestedBy: string;
+  /** ISO 8601 */
+  requestedAt: string;
+  approverRole: AppRole;
 }
 
 export interface CampaignActivity extends BaseEntity {
@@ -737,6 +770,12 @@ export interface Approval extends BaseEntity {
   subjectId: string;
   subjectVersionId?: string;
   workflowStageId: string;
+  /**
+   * APPR-003. A governed step's own stage name where the workflow has no stage for the
+   * reviewer's role ("Legal review" for Claims Counsel), so the row does not read as the
+   * workflow's last stage.
+   */
+  stageLabel?: string;
   approverStakeholderId: string;
   /** WF-006. Who asked for it, where that is not the subject's owner (a legal clearance of a frozen send). */
   requestedByStakeholderId?: string;
@@ -896,6 +935,21 @@ export interface CrisisIncident extends BaseEntity {
   watcherStakeholderIds?: string[];
   /** GOV-002 (WF-006). The note the incident was resolved with. */
   resolutionNote?: string;
+  /** Report R60. Who declared it; they never lift its freeze or approve its statement alone. */
+  declaredByStakeholderId?: string;
+  /**
+   * Report R43. The claim(s) under complaint. When set, the freeze covers only what leads
+   * with one of them (matched by id or by wording), not everything the brand sends.
+   */
+  affectedClaims?: { id: string; wording: string }[];
+  /**
+   * Report R07, R08, R42, R43. Whether the declaration froze sends. Unset on older records:
+   * their freeze holds while they are Active. Set: it holds until lifted, whatever the status
+   * (resolving an incident does not release sends, R44).
+   */
+  freezesSends?: boolean;
+  /** Report R07. The freeze lifted by the incident lead or the CMO, after legal clearance. */
+  freezeLift?: { byStakeholderId: string; at: string; reason: string };
 }
 
 /* ------------------------------------------------------------------ */
@@ -948,6 +1002,19 @@ export interface Budget extends BaseEntity {
   allocations: { campaignId: string; amount: number }[];
   /** BUDG-002. The CMO's last reforecast of this business unit's plan, held. */
   reforecast?: BudgetReforecast;
+  /** Report R26. A reforecast beyond the limit, waiting on the CFO; the plan stands until it is approved. */
+  reforecastRequest?: BudgetReforecastRequest;
+}
+
+/** Report R26. A reforecast the CMO asked for beyond the limit, waiting on a second approver. */
+export interface BudgetReforecastRequest {
+  amount: number;
+  previous: number;
+  linesTotal: number;
+  reason: string;
+  byStakeholderId: string;
+  /** ISO 8601 */
+  on: string;
 }
 
 /** BUDG-002. A business unit's plan set by the CMO over what its finance lines add up to. */
@@ -961,6 +1028,10 @@ export interface BudgetReforecast {
   byStakeholderId: string;
   /** ISO 8601 */
   on: string;
+  /** Report R26. Why the plan changed, kept on the record. */
+  reason?: string;
+  /** Report R26. The CFO who approved a reforecast beyond the limit. */
+  approvedByStakeholderId?: string;
 }
 
 export type BudgetScenarioKind = 'conservative' | 'base' | 'aggressive';
@@ -1098,6 +1169,17 @@ export interface Event extends BaseEntity {
   ownerStakeholderId: string;
   /** PLAN-008. The store (retailer trade account id) the event is held at. */
   storeId?: string;
+  /** EVT-001, EVT-004. The people who run it on the day besides its owner ("On-site lead"). */
+  staff?: EventStaffer[];
+  /** EVT-004. The trade accounts it is held to meet, by name: what the sales view lists it for. */
+  accountNames?: string[];
+}
+
+/** EVT-001. One person on an event's team, and what they do there. */
+export interface EventStaffer {
+  stakeholderId: string;
+  /** "On-site lead", "Staff". */
+  role: string;
 }
 
 /* ------------------------------------------------------------------ */

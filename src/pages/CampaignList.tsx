@@ -39,13 +39,8 @@ import {
 /* The campaign authoring rules live on the detail page, which owns the
    lifecycle; the list imports them rather than restating them, so "what a new
    campaign may be" and "what an existing one may become" can never diverge. */
-import {
-  CampaignFormFields,
-  DraftErrors,
-  campaignDraftFields,
-  validateCampaignDraft,
-  type CampaignDraft,
-} from "@/pages/CampaignDetail";
+import { CampaignFormFields, DraftErrors } from "@/pages/CampaignDetail";
+import { budgetDraftOf, campaignDraftFields, validateCampaignDraft, type CampaignDraft } from "@/lib/campaignRules";
 import { fmtCurrency, fmtDateShort } from "@/lib/format";
 import { ExportButton } from "@/components/marcomm/ExportButton";
 import { Masked } from "@/components/marcomm/Masked";
@@ -54,7 +49,8 @@ import { useSavedViews } from "@/hooks/useSavedViews";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { LessonSuggestions } from "@/components/learning/LessonSuggestions";
 import { CampaignTimeline } from "@/components/campaigns/CampaignTimeline";
@@ -350,7 +346,7 @@ export default function CampaignList() {
     businessUnitId: choice.seed.businessUnitId || newDraft().businessUnitId,
     regionIds: choice.seed.regionIds,
     ownerStakeholderId: choice.seed.ownerStakeholderId || newDraft().ownerStakeholderId,
-    budget: String(Math.round(choice.seed.budget)),
+    ...budgetDraftOf(Math.round(choice.seed.budget)),
     kpiIds: choice.seed.kpiIds,
   });
   const pickLine = (lineId: string, base: CampaignDraft | null) => {
@@ -358,7 +354,7 @@ export default function CampaignList() {
     setFromLine(choice);
     setGoalId(choice?.seed.goalId ?? "");
     if (choice) setDraft(draftFromLine(choice));
-    else if (base) setDraft({ ...base, budget: "" });
+    else if (base) setDraft({ ...base, budget: "", budgetHeld: undefined });
   };
   const openNew = () => {
     setFromLine(null);
@@ -418,7 +414,7 @@ export default function CampaignList() {
     }
     if (draftErrors.length > 0) return;
     /* PLAN-012: a campaign from a funded line spends what finance funded, not a typed figure. */
-    const fields = campaignDraftFields(fromLine ? { ...draft, budget: String(Math.round(fromLine.seed.budget)) } : draft);
+    const fields = campaignDraftFields(fromLine ? { ...draft, ...budgetDraftOf(Math.round(fromLine.seed.budget)) } : draft);
     const newId = campaignsCol.createIn(
       {
         ...fields,
@@ -871,7 +867,7 @@ export default function CampaignList() {
                   <CampaignFormFields
                     db={db}
                     draft={draft}
-                    onChange={(next) => setDraft(fromLine ? { ...next, budget: String(Math.round(fromLine.seed.budget)) } : next)}
+                    onChange={(next) => setDraft(fromLine ? { ...next, ...budgetDraftOf(Math.round(fromLine.seed.budget)) } : next)}
                     idPrefix="campaign-new"
                     userId={userId}
                     budgetFixed={fromLine ? fmtCurrency(fromLine.seed.budget) : undefined}

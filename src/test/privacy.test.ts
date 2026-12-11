@@ -5,6 +5,8 @@
  */
 
 import { createElement as h, useEffect, type ReactNode } from 'react';
+
+import { PrivacyControls } from '@/components/admin/DemoControls';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -104,9 +106,11 @@ import { getPackDB, getSeedDB } from '@/data/seed';
 import { DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
 import type { Notification } from '@/data/types';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import PrivacyPage from '@/pages/PrivacyPage';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const exportCsv = vi.hoisted(() => vi.fn());
@@ -847,7 +851,7 @@ describe('X1 through the mounted page', () => {
       h(
         MemoryRouter,
         { initialEntries: [`/privacy?tab=${tab}`] },
-        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(PrivacyPage) }), h(Probe))))),
+        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(PrivacyPage) }), h(Probe), h(PrivacyControls))))),
       ) as never,
     );
   };
@@ -857,6 +861,11 @@ describe('X1 through the mounted page', () => {
     fireEvent.click(screen.getByRole('option', { name: option }));
   };
   const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+  /* ADMIN-002: the privacy clock and the sync window are run from Administration > Demo controls. */
+  const demo = (name: string, confirm: string) => {
+    fireEvent.click(within(screen.getByRole('group', { name: 'Privacy & consent' })).getByRole('button', { name: new RegExp(name) }));
+    fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: confirm }));
+  };
   const rowsOf = (list: string) => screen.queryAllByTestId(`${list}-row`);
   const rowOf = (list: string, id: string) => rowsOf(list).find((r) => r.getAttribute('data-row-id') === id) as HTMLElement;
 
@@ -969,7 +978,9 @@ describe('X1 through the mounted page', () => {
       expect(isValidConsent(saved)).toBe(true);
     });
 
-    it('adds a new row when the market is new, since consent is per market', () => {
+    /* Testing report R45: consent was accepted under any market. It is now taken in the
+       person's own market, so another market is refused and nothing is written. */
+    it("refuses a record in a market that is not the person's own", () => {
       holdEveryBrand('Campaign Manager');
       const target = customer.consent.find((r) => r.channel === 'email') as ConsentRecord;
       const other = db.regions.find((r) => r.id !== target.market) as { id: string; name: string };
@@ -984,8 +995,8 @@ describe('X1 through the mounted page', () => {
       pick('Notice', new RegExp(`^${brandName(target.brandId)} marketing notice`));
       fireEvent.change(within(dialog).getByLabelText('Source'), { target: { value: 'Event badge scan' } });
       click('Save record');
-      expect(view.consent).toHaveLength(before + 1);
-      expect(view.consent[0]).toMatchObject({ individualId: target.individualId, market: other.id, status: 'Granted', source: 'Event badge scan' });
+      expect(within(dialog).getByRole('alert')).toHaveTextContent("Consent is recorded in the person's own market.");
+      expect(view.consent).toHaveLength(before);
       expect(view.consent.find((r) => r.id === target.id)).toEqual(target);
     });
   });
@@ -1008,7 +1019,7 @@ describe('X1 through the mounted page', () => {
       expect(decideLive().allowed).toBe(true);
       expect(within(lineOf(`${waiting.brandId}|email`)).getByText('Allowed')).toBeInTheDocument();
 
-      click('Simulate the sync window');
+      demo('Simulate the sync window', 'Apply');
       expect(decideLive()).toMatchObject({ allowed: false, reason: 'Withdrawn for email.' });
       expect(view.changes.find((c) => c.id === waiting.id)).toMatchObject({ status: 'Applied' });
       const send = filterByConsent(view.individuals.filter((p) => p.id === waiting.individualId), waiting.brandId, 'email', view.consent, customer.notices, customer.relationships);
@@ -1018,7 +1029,7 @@ describe('X1 through the mounted page', () => {
       expect(proof).toHaveTextContent('Before:');
       expect(within(proof).getByText('Blocked')).toBeInTheDocument();
       expect(proof).toHaveTextContent('Sends to this person on this channel have stopped.');
-      expect(screen.getByRole('button', { name: 'Simulate the sync window' })).toBeDisabled();
+      expect(within(screen.getByRole('group', { name: 'Privacy & consent' })).getByRole('button', { name: /Simulate the sync window/ })).toBeDisabled();
     });
 
     it('a new withdrawal waits as pending, and moving the switch back cancels it', () => {
@@ -1110,7 +1121,7 @@ describe('X1 through the mounted page', () => {
       const dpo = db.stakeholders.find((s) => s.role === DPO_ROLE)?.id;
       expect(alerts()).toHaveLength(1);
       expect(alerts()[0]).toMatchObject({ id: dsrAlertId(late.id), recipientStakeholderId: dpo, subjectId: late.id });
-      click('Simulate one day passing');
+      demo('Simulate one day passing', 'Move');
       expect(alerts()).toHaveLength(1);
       first.unmount();
       mount('register');
@@ -1125,12 +1136,12 @@ describe('X1 through the mounted page', () => {
 
     it('moves a request to overdue on the simulated clock, and tells the DPO', () => {
       mount('requests');
-      expect(screen.getByTestId('simulated-clock')).toHaveTextContent('Simulated clock');
+      expect(screen.getByTestId('simulated-clock')).toHaveTextContent('Timers read against');
       const daysToDeadline = requestTimer(near, DEMO_NOW_MS).daysLeft;
-      for (let day = 0; day <= daysToDeadline; day += 1) click('Simulate one day passing');
+      for (let day = 0; day <= daysToDeadline; day += 1) demo('Simulate one day passing', 'Move');
       expect(within(timerOf(near.id)).getByText('Overdue')).toBeInTheDocument();
       expect(alerts().map((n) => n.id).sort()).toEqual([dsrAlertId(near.id), dsrAlertId(late.id)].sort());
-      click('Reset clock');
+      demo('Reset the privacy clock', 'Reset');
       expect(within(timerOf(near.id)).getByText('Near deadline')).toBeInTheDocument();
       expect(alerts()).toHaveLength(2);
     });
@@ -1271,7 +1282,7 @@ describe('X1 through the mounted page', () => {
       };
       runNow();
       const held = view.retention.length;
-      for (let day = 0; day < 6; day += 1) click('Simulate one day passing');
+      for (let day = 0; day < 6; day += 1) demo('Simulate one day passing', 'Move');
       runNow();
       expect(view.retention.length).toBeLessThan(held);
     });

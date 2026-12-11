@@ -16,7 +16,7 @@ import {
   COMMERCE_COLLECTIONS, adPlatforms, buyerRows, canConfigureCatalogue, canMapEvents, canMaintainFeeds, canReconcile,
   catalogueBlockers, commerceBrandIds, eventCoverage, excludedItems, failedFeeds, feedLines, feedRetryBlockers,
   feedStatusRows, flaggedRows, getCommerceSeed, inCommerceScope, mapEvent, mappableEntries, mappedEvents, mappingBlockers,
-  platformFeeds, reconciliationRows, retryFeed, reviewBlockers, reviewFrom, ruleFromDraft, salesInFilter, salesViewOf,
+  confirmReviewBlockers, platformFeeds, reconciliationRows, retryFeed, reviewBlockers, reviewFrom, ruleFromDraft, salesInFilter, salesViewOf,
   sortReconRows, storefrontFor, unmappedEvents, validateMapping, validatePrice, validateReview, validateRuleDraft,
   type CatalogueItem, type CatalogueRule, type CheckoutEvent, type CommerceFeed, type CommerceScope, type DraftErrors,
   type FeedStatusRow, type ReconRow, type ReconciliationReview, type ReviewDraft, type RuleDraft, type SalesFact,
@@ -34,12 +34,18 @@ import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
 import { routablePeople } from "@/data/enterprise/access";
 import { feedNotifyBlock, feedOwnerNotice, feedRecoveredNotices, hasAskedOwner } from "@/data/enterprise/retailHandoffs";
+import {
+  PRICE_CHANGE_COLLECTION, canDecidePriceChange, changeSummary, decidePriceChange, historyOf, priceAskNotices, priceBand,
+  priceDecidedNotices, priceDecisionRefusal, priceVerdict, reasonProblem as priceReasonProblem, routedRoleFor, waitingChangeOn,
+  type PriceChange,
+} from "@/data/enterprise/priceChange";
 import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
 
 const hasErrors = (errors: DraftErrors): boolean => Object.values(errors).some(Boolean);
+const NO_PRICE_CHANGES: PriceChange[] = [];
 
 export function useCommerceEnv() {
   const seed = getCommerceSeed();
@@ -47,7 +53,7 @@ export function useCommerceEnv() {
   const edb = useHeldSeed(getEnterpriseDB());
   const { accounts } = getAccountsSeed();
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<CommerceScope>(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
 
@@ -65,8 +71,10 @@ export function useCommerceEnv() {
   const individuals = useHeldCollection<Individual>(DATA_COLLECTIONS.individuals, getCustomerDataSeed().individuals);
   const merges = useHeldCollection<MergeRecord>(CUSTOMER_COLLECTIONS.merges, getCustomersSeed().merges);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  const priceChanges = useCollection<PriceChange>(PRICE_CHANGE_COLLECTION, NO_PRICE_CHANGES);
 
-  const actorId = stakeholderForRole(role, db.stakeholders);
+  /* The signed-in person where they hold the role, so a decision names who took it. */
+  const actorId = db.stakeholders.some((s) => s.id === userId && s.role === role) ? userId : stakeholderForRole(role, db.stakeholders);
   const heldBrandIds = db.stakeholders.find((s) => s.id === actorId)?.brandIds ?? [];
   const brandIds = commerceBrandIds(heldBrandIds, scope, db.campaigns);
   const view = salesViewOf(brandIds, edb);
@@ -83,6 +91,13 @@ export function useCommerceEnv() {
   /* XC-003: an offer sold in one market follows the region filter too; grants are applied by the held collection. */
   const scopedItems = inBrands(catalogue.records).filter((item) => inCommerceScope(item, brandIds, regionId));
   const scopedRules = inBrands(rules.records);
+  /* Report R05: the band's middle, from the item or, on a row saved before bands, its seed. */
+  const referenceOf = (item: CatalogueItem): number | null => {
+    const seeded = seed.catalogue.find((i) => i.id === item.id);
+    return item.referencePrice ?? seeded?.referencePrice ?? seeded?.price ?? null;
+  };
+  const scopedItemIds = new Set(scopedItems.map((i) => i.id));
+  const scopedPriceChanges = historyOf(priceChanges.records, "Marketplace catalogue").filter((c) => scopedItemIds.has(c.recordId));
   const lines = feedLines(scopedItems, scopedRules, edb.products);
   const excluded = excludedItems(scopedItems, lines, edb.products);
   const platforms = adPlatforms(connectors.records);
@@ -141,15 +156,51 @@ export function useCommerceEnv() {
       return true;
     },
 
-    /** FR-7.5.02 */
-    setPrice(item: CatalogueItem, text: string): DraftErrors {
+    /**
+     * FR-7.5.02, report R05. A price inside the SKU's band and step applies at once; one
+     * outside waits for the VP of Brand; a value that is no price for the SKU is refused.
+     * Either way the change is a record, which is the history and the audit trail.
+     */
+    setPrice(item: CatalogueItem, text: string, reason = ""): DraftErrors {
       const [blocker] = catalogueBlockers(role, heldBrandIds, item.brandId);
       if (blocker) return { price: blocker };
+      const waiting = waitingChangeOn(priceChanges.records, "Marketplace catalogue", item.id);
+      if (waiting) return { price: `${waiting.id} already waits on the ${waiting.routedRole} for this SKU. Nothing changes until it is decided.` };
       const errors = validatePrice(text);
       if (hasErrors(errors)) return errors;
-      catalogue.updateIn(item.id, { price: Number(text) });
+      const verdict = priceVerdict({ text, current: item.price, reference: referenceOf(item), currency: item.currency });
+      if (verdict.ok === false) return { price: verdict.error };
+      if (verdict.value === item.price) return { price: "That is the price already set." };
+      const base = {
+        where: "Marketplace catalogue" as const, recordId: item.id, sku: item.sku, brandId: item.brandId, field: "price" as const,
+        from: item.price, to: verdict.value, currency: item.currency, reason: reason.trim(), raisedBy: actorId, raisedAt: DEMO_NOW_ISO,
+      };
+      if (verdict.waitsBecause) {
+        const reasonError = priceReasonProblem(reason);
+        if (reasonError) return { reason: `${verdict.waitsBecause} ${reasonError}` };
+        const routedRole = routedRoleFor(role);
+        const row: Omit<PriceChange, "id"> = { ...base, status: "Waiting", routedRole, waitsBecause: verdict.waitsBecause };
+        const id = priceChanges.createIn(row, "PCH-");
+        for (const n of priceAskNotices({ ...row, id }, everyone, DEMO_NOW_ISO)) notifications.createIn(n);
+        toast.success(`${id} waits on the ${routedRole}: ${verdict.waitsBecause} ${item.name} keeps its price until then.`);
+        return {};
+      }
+      catalogue.updateIn(item.id, { price: verdict.value });
+      priceChanges.createIn({ ...base, status: "Applied" }, "PCH-");
       toast.success(`Price saved on ${item.name}.`);
       return {};
+    },
+
+    /** Report R05. The VP of Brand (or the CMO, for the VP's own) decides a waiting price. */
+    decidePrice(change: PriceChange, decision: "Approved" | "Rejected", note: string): boolean {
+      const outcome = decidePriceChange(change, decision, { id: actorId, role }, note, DEMO_NOW_ISO);
+      if (outcome.ok === false) return refuse(outcome.error);
+      const item = catalogue.records.find((i) => i.id === change.recordId);
+      if (decision === "Approved" && item && typeof change.to === "number") catalogue.updateIn(item.id, { price: change.to });
+      priceChanges.updateIn(change.id, outcome.patch);
+      for (const n of priceDecidedNotices({ ...change, ...outcome.patch }, personName(actorId), DEMO_NOW_ISO)) notifications.createIn(n);
+      toast.success(`${change.id} ${decision.toLowerCase()}: ${changeSummary(change)}.`);
+      return true;
     },
     addRule(draft: RuleDraft): DraftErrors {
       const product = edb.products.find((p) => p.id === draft.productId);
@@ -178,6 +229,16 @@ export function useCommerceEnv() {
       reviews.createIn(reviewFrom(row, draft, actorId), "CRR-");
       toast.success(`Review recorded for ${row.source}.`);
       return {};
+    },
+
+    /** Report R27: a second person confirms closing a gap above tolerance. */
+    confirmReview(row: ReconRow): string | null {
+      const [blocker] = confirmReviewBlockers(role, actorId, row);
+      if (blocker) return blocker;
+      if (!row.review) return "There is no review to confirm.";
+      reviews.updateIn(row.review.id, { confirmedByStakeholderId: actorId, confirmedAt: DEMO_NOW_ISO });
+      toast.success(`Review of ${row.source} confirmed: the gap is closed.`);
+      return null;
     },
 
     /** FR-7.5.04 */
@@ -235,8 +296,18 @@ export function useCommerceEnv() {
     entriesFor: (id: string) => mappableEntries(plan, modelOf(id)),
     retryBlockersFor: blockersFor,
     reviewBlockersFor: (row: ReconRow) => reviewBlockers(role, heldBrandIds, row),
+    confirmBlockersFor: (row: ReconRow) => confirmReviewBlockers(role, actorId, row),
     mappingBlockersFor: (event: CheckoutEvent) => mappingBlockers(role, heldBrandIds, event),
     catalogueBlockersFor: (id: string) => catalogueBlockers(role, heldBrandIds, id),
+    /* Report R05: the price change record, its band and who decides it. */
+    priceChanges: scopedPriceChanges,
+    waitingPriceFor: (itemId: string) => waitingChangeOn(priceChanges.records, "Marketplace catalogue", itemId),
+    bandOf: (item: CatalogueItem) => {
+      const reference = referenceOf(item);
+      return reference && reference > 0 ? priceBand(reference) : null;
+    },
+    canDecidePrice: canDecidePriceChange(role),
+    priceRefusalFor: (change: PriceChange) => priceDecisionRefusal(change, { id: actorId, role }),
     personName, brandName, regionName, productName, platformName, accountName, individualOf,
   };
 }

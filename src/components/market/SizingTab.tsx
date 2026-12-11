@@ -28,7 +28,7 @@ import { isStale } from "@/data/enterprise/brandMarket";
 import {
   FINANCE_ROLE, MARKET_ANALYST_NAME, SIZING_METHOD_LABEL, STRATEGY_LEAD_ROLE, applyDriverValues, approveSizing,
   driversOf, figurePatchFromSizing, fmtDriverValue, fmtMarketMoney, hasErrors, headlinePatch, isSizingLocked, lensOfModel, methodVariancePct,
-  recordFinanceReview, reopenSizing, reportingCurrencyHint, saveDrivers, sizingOutputs, sourceById, submitSizing,
+  recordFinanceReview, reopenSizing, reportingCurrencyHint, saveDrivers, sizingApprovedNotice, sizingOutputs, sourceById, submitSizing,
   validateDriverValues,
   type DriverKey, type DriverValues, type MarketCategory, type MarketErrors, type SizingDriver, type SizingMethod,
   type SizingModel, type SizingOutputs, type SizingResult,
@@ -201,6 +201,8 @@ function Workbench({ env, model, category }: { env: MarketEnv; model: SizingMode
     const result = approveSizing(model, env.actorId);
     apply(result, "Summary approved and locked");
     if (result.ok === false || !result.patch.summary) return;
+    /* XC-001: whoever submitted the sizing hears it is approved. */
+    if (result.event) env.tell(sizingApprovedNotice({ model, label: category.name, event: result.event, deciderName: env.personName(env.actorId) }));
     const figure = env.figures.records.find((f) => f.sizingId === model.id);
     const patch = figure ? figurePatchFromSizing(figure, result.patch.summary, model) : null;
     if (figure && patch) env.figures.updateIn(figure.id, patch);

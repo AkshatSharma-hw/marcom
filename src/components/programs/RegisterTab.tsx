@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { ClipboardList, FileText, Gavel, Pencil, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { SectionHeading } from "@/components/platform/SectionHeading";
@@ -20,8 +21,9 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Program } from "@/data/enterprise/loop";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 import {
-  activationBlockers, closeBlockers, fmtKpiValue, latestDecision, missingStopRecord, packConfidence,
+  activationBlockers, activationDecisionBlock, closeBlockers, decideActivation, requestActivation, fmtKpiValue, latestDecision, missingStopRecord, packConfidence,
   personaOf, programBudgetPosition, programKindOf, programsDueForReview, stopRecordPath,
 } from "@/data/enterprise/programs";
 import { fmtCurrency, fmtDateShort, plural } from "@/lib/format";
@@ -65,10 +67,23 @@ function ProgramSheet(props: {
   const blockers = program.status === "Draft" ? toActivate : program.status === "Active" ? toClose : [];
   const stopMissing = program.status === "Active" && missingStopRecord(program, decisions, stopRecords);
 
-  const activate = () => {
-    if (activationBlockers(program).length > 0) return;
-    env.programs.updateIn(program.id, { status: "Active" });
-    toast.success(`${program.name} is active`);
+  /* Report R34: the CMO activates a program someone else owns; its owner asks the CMO. */
+  const actor = { id: env.actorId, role: env.role };
+  const mayActivate = activationDecisionBlock(program, actor) === null;
+  const waiting = program.activation?.state === "Waiting";
+  const [deciding, setDeciding] = useState<ReviewVerdict | null>(null);
+  const decide = (verdict: ReviewVerdict, note: string) => {
+    setDeciding(null);
+    const result = decideActivation(program, verdict, actor, note);
+    if (result.ok === false) return void toast.error(result.error);
+    env.programs.updateIn(program.id, result.patch);
+    toast.success(verdict === "Approved" ? `${program.name} is active` : verdict === "Rejected" ? `Activation of ${program.name} rejected` : `${program.name} sent back for changes`);
+  };
+  const askActivation = () => {
+    const result = requestActivation(program, env.actorId);
+    if (result.ok === false) return void toast.error(result.error);
+    env.programs.updateIn(program.id, result.patch);
+    toast.success(`Activation of ${program.name} sent to the CMO`);
   };
 
   const close = () => {
@@ -202,8 +217,15 @@ function ProgramSheet(props: {
                 <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Edit
               </Button>
             )}
-            {editable && program.status === "Draft" && (
-              <Button size="sm" disabled={toActivate.length > 0} onClick={activate}>Activate</Button>
+            {program.status === "Draft" && mayActivate && (
+              <>
+                <Button size="sm" disabled={toActivate.length > 0} onClick={() => setDeciding("Approved")}>Activate</Button>
+                {waiting && <Button size="sm" variant="outline" onClick={() => setDeciding("Changes requested")}>Request changes</Button>}
+                {waiting && <Button size="sm" variant="outline" onClick={() => setDeciding("Rejected")}>Reject</Button>}
+              </>
+            )}
+            {editable && program.status === "Draft" && !mayActivate && !waiting && (
+              <Button size="sm" disabled={toActivate.length > 0} onClick={askActivation}>Request activation</Button>
             )}
             {editable && program.status === "Active" && (
               <Button variant="outline" size="sm" disabled={toClose.length > 0} onClick={() => setConfirming(true)}>Close program</Button>
@@ -219,6 +241,13 @@ function ProgramSheet(props: {
               </Button>
             )}
           </div>
+          {program.status === "Draft" && program.activation && (
+            <p className="text-xs text-muted-foreground" data-testid="program-activation">
+              {program.activation.state === "Waiting"
+                ? `Activation waiting on the CMO, asked by ${env.personName(program.activation.requestedByStakeholderId)}.`
+                : `Activation ${program.activation.state.toLowerCase()} by ${env.personName(program.activation.decidedByStakeholderId ?? "")}${program.activation.note ? `: ${program.activation.note}` : "."}`}
+            </p>
+          )}
           {!editable && (
             <p className="text-xs text-muted-foreground">
               You can view this program. Changes sit with the CMO, and with Campaign Managers and Brand Managers who hold this brand.
@@ -226,6 +255,16 @@ function ProgramSheet(props: {
           )}
         </div>
 
+        <DecisionConfirm
+          open={deciding !== null}
+          verb={deciding === "Approved" ? "Activate" : deciding === "Rejected" ? "Reject" : "Request changes"}
+          object={program.name}
+          consequence={deciding === "Approved"
+            ? `It goes live with a budget of ${fmtCurrency(program.budget)}, approved by you as CMO.`
+            : "It stays a draft, and its owner reads your reason."}
+          onCancel={() => setDeciding(null)}
+          onConfirm={(note) => deciding && decide(deciding, note)}
+        />
         <AlertDialog open={confirming} onOpenChange={setConfirming}>
           <AlertDialogContent>
             <AlertDialogHeader>

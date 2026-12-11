@@ -1,4 +1,5 @@
 import { COMPANY_PACKS, activeDemoPackId } from "@/lib/demoPack";
+import { producerLabel } from "@/lib/labels";
 import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
@@ -77,7 +78,8 @@ import { EmptyState } from "@/components/marcomm/EmptyState";
 import { ReviewFindings } from "@/components/marcomm/ReviewFindings";
 import { LifecycleStepper } from "@/components/marcomm/LifecycleStepper";
 import { RelationshipChips } from "@/components/marcomm/RelationshipChips";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
 import { AgentActivityRail } from "@/components/marcomm/AgentActivityRail";
@@ -109,8 +111,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { outsideScopeSentence, useOutsideScope } from "@/data/useOutsideScope";
-import { CLAIM_HOLDS_COLLECTION, HOLD_HINT, activeContentHold, holdLabel, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
+import { CLAIM_HOLDS_COLLECTION, HOLD_HINT, activeContentHold, holdText, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import { BRAND_COLLECTIONS, getBrandMarketSeed } from "@/data/enterprise/brandMarket";
+import { claimsForBrand, mandatoryFragments, type ClaimRecord } from "@/data/enterprise/guardrails";
 
 /* Target locales (now including ar-SA) and the source locale both come from
    src/lib/i18n.ts, so the dialog and the locale grouping can never drift. */
@@ -441,6 +445,8 @@ export default function ContentDetail() {
   const { role, userId, currentUser } = useRole();
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const claimHolds = useCollection<ClaimHold>(CLAIM_HOLDS_COLLECTION, []);
+  /* R55: the claim library, so a refine knows which sentences carry a claim. */
+  const claimLibrary = useHeldCollection<ClaimRecord>(BRAND_COLLECTIONS.claims, getBrandMarketSeed().claims);
   const canRaiseApproval = canSubmit(role) && canSeeNav(role, "approvalgov");
   // The top bar's language scope. Locale lives on the versions, so it narrows
   // the version history rather than hiding the record itself — a content item
@@ -468,6 +474,8 @@ export default function ContentDetail() {
   const [refineOpen, setRefineOpen] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [preserved, setPreserved] = useState<string[]>([]);
+  // R55: a person rewrites the copy by hand, e.g. when the check blocks it.
+  const [editBody, setEditBody] = useState<string | null>(null);
   // Creative brief (FR-CS-10).
   const [brief, setBrief] = useState<CreativeBrief | null>(null);
   // Row-level quality reviews, keyed by version id.
@@ -1006,6 +1014,13 @@ export default function ContentDetail() {
 
   /** The units the preserve picker offers — the same split refineDraft honours. */
   const refineParagraphs = currentVersion ? contentParagraphs(currentVersion.body) : [];
+  /* R55: a sentence carrying the brand's claim or its disclaimer is kept word for word by
+     default. The AI never drops it; a person rewrites it by hand if it must change. */
+  const mandatory = mandatoryFragments(
+    refineParagraphs,
+    claimsForBrand(claimLibrary.records, content.brandId),
+    db.legalClauses.map((c) => c.text),
+  );
 
   const handleRefine = () => {
     if (!currentVersion) return;
@@ -1013,7 +1028,7 @@ export default function ContentDetail() {
       toast.error("Nothing refined", { description: aiBlock });
       return;
     }
-    const refined = aiService.refineDraft(currentVersion.body, feedback, preserved);
+    const refined = aiService.refineDraft(currentVersion.body, feedback, [...new Set([...mandatory, ...preserved])]);
     const versionNumber = nextDraftVersion(versions);
     const now = DEMO_NOW_ISO;
     const refinedFrom = currentVersion;
@@ -1041,6 +1056,46 @@ export default function ContentDetail() {
     changeRefineOpen(false);
     toast.success(`${versionNumber} proposed from ${refinedFrom.versionNumber}`, {
       description: `${refined.changes.join(" ")} ${refined.preserved.length} approved fragment${refined.preserved.length === 1 ? "" : "s"} carried through verbatim. ${refinedFrom.versionNumber} stays current until a person accepts ${versionNumber}.`,
+    });
+  };
+
+  /**
+   * R55. Copy the check blocked, or a claim sentence the AI must not touch, is rewritten by
+   * hand: saved as an authored version that becomes current, then raised for approval like
+   * any draft. The same save lock as every version (CONT-001).
+   */
+  const handleSaveEdit = () => {
+    if (editBody === null) return;
+    const blocked = versionSaveBlock(role, content);
+    if (blocked) {
+      toast.error("Copy not saved", { description: blocked });
+      return;
+    }
+    const body = editBody.trim();
+    if (!body || body === currentVersion?.body.trim()) {
+      toast.error("Copy not saved", { description: "Change the copy first." });
+      return;
+    }
+    const versionNumber = nextDraftVersion(versions);
+    const now = DEMO_NOW_ISO;
+    const locale = currentVersion?.locale ?? DEFAULT_LOCALE;
+    const newId = versionsCol.createIn({
+      contentId: content.id,
+      versionNumber,
+      locale,
+      ...(currentVersion?.regionId ? { regionId: currentVersion.regionId } : {}),
+      body,
+      aiGenerated: false,
+      provenance: { source: "manual", ...(currentVersion ? { derivedFromVersionId: currentVersion.id } : {}) },
+      createdAt: now,
+      updatedAt: now,
+    });
+    recordNewVersion(newId, locale, now);
+    const notice = versionSavedNotice(content, versionNumber, { id: userId, name: currentUser.name });
+    if (notice && !notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+    setEditBody(null);
+    toast.success(`${versionNumber} saved from your edit`, {
+      description: "Added to the version history as the current version. Run the check, then raise it for approval.",
     });
   };
 
@@ -1272,7 +1327,7 @@ export default function ContentDetail() {
         {/* CONT-010: held while this copy carries a withdrawn claim. */}
         {claimHold && (
           <p className="mt-1 flex flex-wrap items-center gap-2 text-sm" data-testid="claim-hold">
-            <StatusBadge status="Blocked">{holdLabel(claimHold.claimId)}</StatusBadge>
+            <StatusBadge status="Blocked">{holdText(claimHold)}</StatusBadge>
             <span className="text-muted-foreground">{HOLD_HINT}</span>
           </p>
         )}
@@ -1484,17 +1539,29 @@ export default function ContentDetail() {
             )
           }
           right={
-            <WhyDisabled reason={aiBlock ?? undefined}>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setRefineOpen(true)}
-                disabled={!currentVersion || Boolean(aiBlock)}
-              >
-                <Wand2 className="mr-1.5 h-3.5 w-3.5" />
-                Refine current version
-              </Button>
-            </WhyDisabled>
+            <div className="flex flex-wrap gap-2">
+              <WhyDisabled reason={saveBlock ?? undefined}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setEditBody(currentVersion?.body ?? "")}
+                  disabled={!currentVersion || saveBlock !== null}
+                >
+                  Edit copy
+                </Button>
+              </WhyDisabled>
+              <WhyDisabled reason={aiBlock ?? undefined}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setRefineOpen(true)}
+                  disabled={!currentVersion || Boolean(aiBlock)}
+                >
+                  <Wand2 className="mr-1.5 h-3.5 w-3.5" />
+                  Refine current version
+                </Button>
+              </WhyDisabled>
+            </div>
           }
           className="pb-2"
         />
@@ -1673,7 +1740,7 @@ export default function ContentDetail() {
                       >
                         <span className="font-medium text-foreground/80">Provenance</span>{" "}
                         {PROVENANCE_LABEL[prov.source]}
-                        {prov.generator ? ` · ${prov.generator}` : ""}
+                        {prov.generator ? ` · ${producerLabel(prov.generator)}` : ""}
                         {derivedFrom ? ` · from ${derivedFrom.versionNumber}` : ""}
                         {provPersona ? ` · persona ${provPersona.name}` : ""}
                         {provChannel ? ` · channel ${provChannel.name}` : ""}
@@ -1897,25 +1964,37 @@ export default function ContentDetail() {
                   This version has no copy to preserve.
                 </p>
               ) : (
-                refineParagraphs.map((paragraph) => (
-                  <label
-                    key={paragraph}
-                    className="flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 text-sm"
-                  >
-                    <Checkbox
-                      checked={preserved.includes(paragraph)}
-                      onCheckedChange={(v) =>
-                        setPreserved((prev) =>
-                          v === true
-                            ? [...prev, paragraph]
-                            : prev.filter((p) => p !== paragraph),
-                        )
-                      }
-                      className="mt-0.5"
-                    />
-                    <span className="min-w-0">{paragraph}</span>
-                  </label>
-                ))
+                refineParagraphs.map((paragraph) => {
+                  const required = mandatory.includes(paragraph);
+                  return (
+                    <label
+                      key={paragraph}
+                      className="flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 text-sm"
+                    >
+                      <Checkbox
+                        checked={required || preserved.includes(paragraph)}
+                        disabled={required}
+                        aria-label={required ? `Keep (claim or disclaimer): ${paragraph}` : undefined}
+                        onCheckedChange={(v) =>
+                          setPreserved((prev) =>
+                            v === true
+                              ? [...prev, paragraph]
+                              : prev.filter((p) => p !== paragraph),
+                          )
+                        }
+                        className="mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        {paragraph}
+                        {required && (
+                          <span className="block text-xs text-muted-foreground" data-testid="refine-mandatory">
+                            Claim or disclaimer: kept word for word. Edit the copy by hand to change it.
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })
               )}
             </div>
           </div>
@@ -1926,6 +2005,25 @@ export default function ContentDetail() {
             <Button onClick={handleRefine} disabled={!currentVersion || !feedback.trim()}>
               Refine into a new version
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={editBody !== null} onOpenChange={(open) => !open && setEditBody(null)}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Edit {currentVersion?.versionNumber ?? "the copy"}</DialogTitle>
+            <DialogDescription>
+              Your edit is saved as a new authored version. Run the brand &amp; compliance check, then raise it for approval.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5 py-2">
+            <label className="text-sm font-medium" htmlFor="edit-copy">Copy</label>
+            <Textarea id="edit-copy" rows={6} value={editBody ?? ""} onChange={(e) => setEditBody(e.target.value)} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditBody(null)}>Cancel</Button>
+            <Button onClick={handleSaveEdit}>Save as new version</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -5,12 +5,15 @@ import { useCallback, useMemo } from "react";
 import { businessModelOf, getEnterpriseDB } from "@/data/enterprise";
 import { canSeePii } from "@/data/enterprise/customerData";
 import {
-  PEOPLE_COLLECTIONS, capabilityInScope, gapReport, getPeopleSeed, peopleBrandIds, peopleTiles, personInScope,
+  PEOPLE_COLLECTIONS, capabilityInScope, gapReport, getPeopleSeed, hiringMoveNotices, peopleBrandIds, peopleTiles, personFromStakeholder, personInScope,
   readPlan, readablePlans, roleInScope,
   type CapabilityRow, type DevelopmentPlan, type OpenRole, type PeopleActor, type PeopleScope, type Person, type PersonSkill,
 } from "@/data/enterprise/people";
 import { scopeText } from "@/data/enterprise/programs";
+import { getSeedDB } from "@/data/seed";
+import type { Notification } from "@/data/types";
 import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
+import { useCollection } from "@/store/DataStore";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
@@ -19,7 +22,7 @@ export function usePeopleEnv() {
   const seed = getPeopleSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role, userId } = useRole();
+  const { role, userId, currentUser } = useRole();
   const { brandId, businessUnitId, regionId, setScope } = useScope();
   const scope = useMemo<PeopleScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -30,6 +33,7 @@ export function usePeopleEnv() {
   const personSkills = useHeldCollection<PersonSkill>(PEOPLE_COLLECTIONS.personSkills, seed.personSkills);
   const roles = useHeldCollection<OpenRole>(PEOPLE_COLLECTIONS.roles, seed.roles);
   const plans = useHeldCollection<DevelopmentPlan>(PEOPLE_COLLECTIONS.plans, seed.plans);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
   const { lineManagers } = seed;
   /* PEOPLE-002. The signed-in person, not the first one seeded with their role: three
@@ -86,14 +90,34 @@ export function usePeopleEnv() {
     [setScope],
   );
 
+  /* CAMP-002: the signed-in person, on the roster or not, and the brands' own Brand Managers
+     the access overlay seats, so "Raise a role" can name them as hiring manager. */
+  const selfId = me?.id ?? signedIn?.id ?? null;
+  const brandManagers = useMemo(
+    () => db.stakeholders.filter((s) => s.role === "Brand Manager" && !s.agencyId).map(personFromStakeholder),
+    [db.stakeholders],
+  );
+
+  const personName = (id: string | null | undefined) =>
+    seed.people.find((p) => p.id === id)?.name ?? db.stakeholders.find((s) => s.id === id)?.name ?? "Not set";
+  /** U-73 gap: a hiring role moved on or handed over tells the people it moves (src/lib/notify.ts row NTF-HIR-). */
+  const tellHiringMove = (before: OpenRole, after: OpenRole) => {
+    const known = new Set(notifications.records.map((n) => n.id));
+    for (const n of hiringMoveNotices({
+      before, after, actorId: me?.id ?? selfId, actorName: currentUser.name, brandName: brandLabel(db.brands, after.brandId),
+      people: seed.people, lineManagers, nameOf: personName,
+    })) if (!known.has(n.id)) notifications.createIn(n);
+  };
+
   return {
-    seed, db, role, scope, me, actor, lineManagers, brandIds, regionId,
+    seed, db, role, scope, me, actor, lineManagers, brandIds, regionId, selfId, brandManagers,
     reachable, people, views, allViews, report, tiles, scopedRoles, openablePlans, planFor, clearScope,
     capability, personSkills, roles, plans,
     showPii: canSeePii(role),
     scopeLabel: scopeText(scope, db),
     modelOf,
-    personName: (id: string | null | undefined) => seed.people.find((p) => p.id === id)?.name ?? "Not set",
+    personName,
+    tellHiringMove,
     brandName: (id: string) => brandLabel(db.brands, id),
     regionName: (id: string) => db.regions.find((r) => r.id === id)?.name ?? id,
     /* SC-04: a brand the viewer does not hold stays unnamed, even on a shared person. */

@@ -12,7 +12,10 @@
  *     no longer out;
  *   - pauses the Live and Scheduled communications sending that content, and returns
  *     their queued executions to draft, so nothing carrying the claim sends;
- *   - tells each held item's owner and the brand's Brand Manager, and each brief owner.
+ *   - tells each held item's owner and the brand's Brand Manager, and each brief owner;
+ *   - R48: holds every approved asset that lists the claim (register status "Held", so no
+ *     channel picker offers it) and every scheduled or published social post whose copy
+ *     repeats it (status "Held"), and tells each post's author.
  *
  * A content item carries a claim through its brief: content records have no claim field
  * of their own. Assets carry it directly (their claim list), and are listed so the
@@ -20,12 +23,15 @@
  */
 
 import type { ChannelExecution, Communication, Content, Notification, Stakeholder } from '@/data/types';
+import type { ManagedAssetStatus } from './channelCreative';
+import type { PostStatus, SocialPost } from './social';
 import { reasonProblem } from '@/lib/decisionConfirm';
+import { notify as notifyItem } from '@/lib/notify';
 import { fmtDate } from '@/lib/format';
 import type { AppRole } from '@/lib/rbac';
 import type { ClaimReview, CreativeBrief } from './creative';
 import { freezePatches } from './crisis';
-import { canManageClaims, claimStatusOf, type ClaimRecord, type ClaimWithdrawal, type RuleRecord } from './guardrails';
+import { canManageClaims, claimStatusOf, claimWordingKey, type ClaimRecord, type ClaimWithdrawal, type RuleRecord } from './guardrails';
 import { narrowestHolder } from './orgApproval';
 
 export const CLAIM_HOLDS_COLLECTION = 'guardrails.claimHolds';
@@ -44,7 +50,7 @@ export interface ClaimHold {
   /** `HLD-<claim>-<subject>` */
   id: string;
   claimId: string;
-  subjectEntity: 'Content' | 'Communication';
+  subjectEntity: 'Content' | 'Communication' | 'Asset' | 'SocialPost';
   subjectId: string;
   /** Content only: the version that carried the claim. A new version lifts the hold. */
   heldVersionId?: string;
@@ -53,9 +59,14 @@ export interface ClaimHold {
   heldAt: string;
   heldByStakeholderId: string;
   reason: string;
+  /** R54. What the hold reads when it is not a claim's, e.g. "Held: usage rights ended (AST-010)". */
+  label?: string;
 }
 
 export const holdLabel = (claimId: string): string => `Held: claim withdrawn (${claimId})`;
+
+/** The words a hold is shown in, whatever raised it. */
+export const holdText = (hold: Pick<ClaimHold, 'claimId' | 'label'>): string => hold.label ?? holdLabel(hold.claimId);
 
 /** The hold on this content item, while its copy is still the copy that carried the claim. */
 export function activeContentHold(
@@ -70,6 +81,16 @@ export function activeContentHold(
 type BriefRow = Pick<CreativeBrief, 'id' | 'title' | 'brandId' | 'ownerStakeholderId' | 'stage' | 'claimIds'>;
 type ContentRow = Pick<Content, 'id' | 'title' | 'status' | 'briefId' | 'brandId' | 'ownerStakeholderId' | 'currentVersionId'>;
 type CommRow = Pick<Communication, 'id' | 'subject' | 'status' | 'contentId' | 'ownerStakeholderId'>;
+type PostRow = Pick<SocialPost, 'id' | 'brandId' | 'copy' | 'status' | 'authorStakeholderId'>;
+
+/** R48. Posts that are out, or about to go out: a hold takes them off the schedule. */
+const LIVE_POSTS: readonly PostStatus[] = ['Scheduled', 'Published'];
+
+/** R48. Whether a post's copy repeats the claim's words, as the composer's claim check reads it. */
+const postRepeats = (copy: string, wording: string): boolean => {
+  const words = claimWordingKey(wording);
+  return words.length > 0 && ` ${claimWordingKey(copy)} `.includes(` ${words} `);
+};
 type Person = Pick<Stakeholder, 'id' | 'role' | 'brandIds'>;
 
 export interface WithdrawalRecords {
@@ -78,8 +99,10 @@ export interface WithdrawalRecords {
   contents: readonly ContentRow[];
   communications: readonly CommRow[];
   executions: readonly ChannelExecution[];
-  /** Asset register rows and the guardrails overlay: both list claim ids. */
-  assets: readonly { id: string; claimIds: readonly string[] }[];
+  /** Asset register rows and the guardrails overlay: both list claim ids. Only register rows carry a status. */
+  assets: readonly { id: string; claimIds: readonly string[]; status?: ManagedAssetStatus }[];
+  /** R48. Social posts, whose copy may repeat the claim. */
+  posts?: readonly PostRow[];
   people: readonly Person[];
 }
 
@@ -90,9 +113,18 @@ export interface WithdrawalImpact {
   contents: ContentRow[];
   communications: CommRow[];
   assetIds: string[];
+  /** R48. Approved register assets listing the claim: these are held. */
+  heldAssetIds: string[];
+  /** R48. Scheduled and published posts repeating the claim: these are held. */
+  posts: PostRow[];
 }
 
-export function claimWithdrawalImpact(claimId: string, records: Omit<WithdrawalRecords, 'executions' | 'people'>): WithdrawalImpact {
+export function claimWithdrawalImpact(
+  claimId: string,
+  records: Omit<WithdrawalRecords, 'executions' | 'people'>,
+  /** R48. The claim's words, so posts repeating them are found. */
+  wording = '',
+): WithdrawalImpact {
   const briefs = records.briefs.filter((b) => b.stage !== 'Closed' && b.claimIds.includes(claimId));
   const briefIds = new Set(briefs.map((b) => b.id));
   const contents = records.contents.filter((c) => c.briefId !== undefined && briefIds.has(c.briefId) && !ENDED_CONTENT.includes(c.status));
@@ -103,6 +135,8 @@ export function claimWithdrawalImpact(claimId: string, records: Omit<WithdrawalR
     contents,
     communications: records.communications.filter((c) => c.contentId !== undefined && contentIds.has(c.contentId) && SENDING.includes(c.status)),
     assetIds: [...new Set(records.assets.filter((a) => a.claimIds.includes(claimId)).map((a) => a.id))],
+    heldAssetIds: [...new Set(records.assets.filter((a) => a.claimIds.includes(claimId) && a.status === 'Approved').map((a) => a.id))],
+    posts: wording ? (records.posts ?? []).filter((p) => LIVE_POSTS.includes(p.status) && postRepeats(p.copy, wording)) : [],
   };
 }
 
@@ -133,6 +167,10 @@ export type WithdrawalPlan =
       briefPatches: { id: string; patch: { claimReview: ClaimReview } }[];
       contentPatches: { id: string; patch: Pick<Content, 'status' | 'updatedAt'> }[];
       communicationPatches: { id: string; patch: Pick<Communication, 'status' | 'updatedAt'> }[];
+      /** R48. Register assets held: no channel picker offers them until they are approved again. */
+      assetPatches: { id: string; patch: { status: ManagedAssetStatus } }[];
+      /** R48. Posts held: off the schedule and off the feed until the copy changes. */
+      postPatches: { id: string; patch: { status: PostStatus } }[];
       executionIds: string[];
       holds: ClaimHold[];
       notices: Notification[];
@@ -143,7 +181,7 @@ export type WithdrawalPlan =
  * not in use, or without a reason (XC-004's rule). Each notice quotes the reason.
  */
 export function planClaimWithdrawal(
-  claim: Pick<ClaimRecord, 'id' | 'status' | 'expiresOn' | 'brandId'>,
+  claim: Pick<ClaimRecord, 'id' | 'status' | 'expiresOn' | 'brandId'> & Partial<Pick<ClaimRecord, 'wording'>>,
   input: {
     reason: string;
     actor: { id: string; role: AppRole };
@@ -161,7 +199,7 @@ export function planClaimWithdrawal(
   const problem = reasonProblem(reason, true);
   if (problem) return { ok: false, error: problem };
 
-  const impact = claimWithdrawalImpact(claim.id, records);
+  const impact = claimWithdrawalImpact(claim.id, records, claim.wording ?? '');
   const day = at.slice(0, 10);
   const hold = (subjectEntity: ClaimHold['subjectEntity'], subjectId: string, previousStatus: string, heldVersionId?: string): ClaimHold => ({
     id: `HLD-${claim.id}-${subjectId}`,
@@ -217,6 +255,14 @@ export function planClaimWithdrawal(
     notify(content.ownerStakeholderId, 'Content', content.id, message);
     notify(brandManagerOf(content.brandId), 'Content', content.id, message);
   }
+  /* R48: each held post's author, and its brand's Brand Manager, hear of it with the reason. */
+  for (const post of impact.posts) {
+    const message = `${withdrawalNotice(claim.id, input.actorLabel, at, `Post ${post.id}`)} Reason: ${reason}`;
+    for (const to of new Set([post.authorStakeholderId, brandManagerOf(post.brandId)].filter((id): id is string => Boolean(id)))) {
+      const id = `NTF-CLM-${claim.id}-${post.id}-${to}`;
+      notices.set(id, notifyItem({ id, to, subjectEntity: 'Brand', subjectId: post.brandId, message, at }));
+    }
+  }
   for (const comm of impact.communications) {
     const content = comm.contentId ? contentById.get(comm.contentId) : undefined;
     const message = withdrawalNotice(claim.id, input.actorLabel, at, `${comm.subject} (${comm.id})`);
@@ -236,10 +282,14 @@ export function planClaimWithdrawal(
       .filter((c) => OUT_CONTENT.includes(c.status))
       .map((c) => ({ id: c.id, patch: { status: 'Rework', updatedAt: at } })),
     communicationPatches: impact.communications.map((c) => ({ id: c.id, patch: { status: 'Paused', updatedAt: at } })),
+    assetPatches: impact.heldAssetIds.map((id) => ({ id, patch: { status: 'Held' as const } })),
+    postPatches: impact.posts.map((p) => ({ id: p.id, patch: { status: 'Held' as const } })),
     executionIds: freezePatches(impact.communications, records.executions).executionIds,
     holds: [
       ...impact.contents.map((c) => hold('Content', c.id, c.status, c.currentVersionId)),
       ...impact.communications.map((c) => hold('Communication', c.id, c.status)),
+      ...impact.heldAssetIds.map((id) => hold('Asset', id, 'Approved')),
+      ...impact.posts.map((p) => hold('SocialPost', p.id, p.status)),
     ],
     notices: [...notices.values()],
   };

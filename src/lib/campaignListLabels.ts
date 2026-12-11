@@ -22,17 +22,34 @@ export function campaignWindowLabel(startDate: string, endDate: string, today: s
 
 const CLOSED: readonly CampaignStatus[] = ["Completed", "Cancelled", "Archived"];
 
-/** The first overdue milestone of a running campaign, as the row's late line, or null. */
+/**
+ * Every late line of a running campaign, earliest missed milestone first: "Late: peak week
+ * Oct 14 missed", or, with no milestone missed, "Late: still live after its end date of
+ * Jan 31" (the execution health rule's two late tests). Empty when it is not late.
+ * DASH-002: the at-risk card, the home tile and the Board pack read these same lines.
+ */
+export function campaignLateLines(
+  campaign: Pick<Campaign, "status"> & Partial<Pick<Campaign, "endDate">>,
+  record: Pick<ExecutionRecord, "milestones"> | undefined,
+  today: string,
+): string[] {
+  if (CLOSED.includes(campaign.status)) return [];
+  const missed = (record?.milestones ?? [])
+    .filter((m) => !m.reachedOn && m.dueOn < today)
+    .sort((a, b) => (a.dueOn < b.dueOn ? -1 : a.dueOn > b.dueOn ? 1 : 0))
+    .map((m) => `Late: ${m.name.charAt(0).toLowerCase()}${m.name.slice(1)} ${fmtDateShort(m.dueOn)} missed`);
+  if (missed.length > 0) return missed;
+  return campaign.status === "Live" && campaign.endDate !== undefined && campaign.endDate < today
+    ? [`Late: still live after its end date of ${fmtDateShort(campaign.endDate)}`]
+    : [];
+}
+
+/** The first late line of a running campaign, as the row's late flag, or null. */
 export function campaignLateLine(
-  campaign: Pick<Campaign, "status">,
+  campaign: Pick<Campaign, "status"> & Partial<Pick<Campaign, "endDate">>,
   record: Pick<ExecutionRecord, "milestones"> | undefined,
   today: string,
 ): string | null {
-  if (!record || CLOSED.includes(campaign.status)) return null;
-  const missed = record.milestones
-    .filter((m) => !m.reachedOn && m.dueOn < today)
-    .sort((a, b) => (a.dueOn < b.dueOn ? -1 : a.dueOn > b.dueOn ? 1 : 0))[0];
-  if (!missed) return null;
-  const name = missed.name.charAt(0).toLowerCase() + missed.name.slice(1);
-  return `Late: ${name} ${fmtDateShort(missed.dueOn)} missed`;
+  if (!record) return null;
+  return campaignLateLines(campaign, record, today)[0] ?? null;
 }

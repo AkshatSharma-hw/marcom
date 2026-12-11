@@ -19,7 +19,7 @@ import { CONFIG_CHANGE_COLLECTION, type ConfigChange } from '@/data/enterprise/o
 import type { AppRole, Notification } from '@/data/types';
 import { activeDemoPackId } from '@/lib/demoPack';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AccessPage from '@/pages/AccessPage';
 import AdminPage from '@/pages/AdminPage';
 import AgenciesPage from '@/pages/AgenciesPage';
@@ -48,7 +48,8 @@ import ProgramsPage from '@/pages/ProgramsPage';
 import ResearchPage from '@/pages/ResearchPage';
 import ScorecardPage from '@/pages/ScorecardPage';
 import StrategyPage from '@/pages/StrategyPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { installPageStubs, storedRows } from './sweep/orgMount';
 
 /* The store picks its key when it loads, so Meridian must be running before any import. */

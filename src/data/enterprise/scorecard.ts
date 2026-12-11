@@ -43,6 +43,7 @@ import {
 import { confidenceFor, getLoopSeed, type ConfidenceLabel, type LoopTest } from './loop';
 import { stableFraction } from './strategy';
 import { scopeLabelOf } from './scopeLabel';
+import { OWN_DECISION_REFUSAL, isOwnDecision, verdictNoteProblem, type ReviewVerdict } from './orgApproval';
 import type {
   BusinessModel,
   EnterpriseDB,
@@ -147,12 +148,24 @@ export interface GovernedKpi extends KpiDefinition {
   /** Stable across versions. */
   kpiId: string;
   ownerStakeholderId: string;
-  status: 'Current' | 'Superseded';
+  /** Report R40: a new KPI is a draft until the Chief Executive approves it; only Current reaches a tile. */
+  status: KpiStatus;
   /** ISO date */
   effectiveFrom: string;
   changeNote: string;
   changedBy: string;
+  /** Report R40. Who added or submitted it (a person's id), so they never approve it themselves. */
+  createdByStakeholderId?: string;
+  submittedByStakeholderId?: string;
+  /** Report R40, R39. The approver's decision and reason, on a send-back or a rejection. */
+  decidedByStakeholderId?: string;
+  decisionNote?: string;
 }
+
+export type KpiStatus = 'Draft' | 'Awaiting approval' | 'Current' | 'Superseded';
+
+/** Report R40. Who approves a new KPI into the dictionary. */
+export const KPI_APPROVER_ROLE: AppRole = 'Executive';
 
 export interface ScorecardFact {
   id: string;
@@ -471,7 +484,7 @@ export function validateKpiDraft(
   if (!draft.ownerStakeholderId) errors.ownerStakeholderId = 'Choose an owner.';
   if (!draft.source) errors.source = 'Choose the source feed, which sets the refresh schedule.';
   if (draft.units.length === 0) errors.units = 'Choose at least one unit (SC-07).';
-  if (currentKpis(rows).some((r) => r.kpiId !== editing?.kpiId && r.name.toLowerCase() === name.toLowerCase())) {
+  if ([...currentKpis(rows), ...pendingKpis(rows)].some((r) => r.kpiId !== editing?.kpiId && r.name.toLowerCase() === name.toLowerCase())) {
     errors.name = 'A KPI with this name is already in the dictionary.';
   }
   if (editing) {
@@ -531,6 +544,7 @@ export function createKpi(
   db: SeedDB,
   actor: string,
   on: string = TODAY,
+  actorId?: string,
 ): GovernedKpi {
   const numbers = rows.map((r) => Number(r.kpiId.replace('KPD-', ''))).filter(Number.isFinite);
   const kpiId = `KPD-${String(Math.max(0, ...numbers) + 1).padStart(3, '0')}`;
@@ -544,11 +558,52 @@ export function createKpi(
     format: draft.format,
     direction: draft.direction,
     sampleTarget: 0,
-    status: 'Current',
+    /* Report R40: added as a draft; it is Current only once the Chief Executive approves it. */
+    status: 'Draft',
     effectiveFrom: on,
     changeNote: draft.changeNote.trim() || 'Added to the dictionary.',
     changedBy: actor,
+    ...(actorId ? { createdByStakeholderId: actorId } : {}),
   };
+}
+
+/** Report R40. Drafts and KPIs waiting on approval: listed in the dictionary, offered to no tile. */
+export const pendingKpis = (rows: readonly GovernedKpi[]): GovernedKpi[] =>
+  rows.filter((r) => r.status === 'Draft' || r.status === 'Awaiting approval');
+
+export type KpiDecision = { ok: true; patch: Partial<GovernedKpi> } | { ok: false; error: string };
+
+/** Report R40. The person who added a draft KPI sends it for approval. */
+export function submitKpi(row: Pick<GovernedKpi, 'status' | 'createdByStakeholderId'>, actorId: string): KpiDecision {
+  if (row.status !== 'Draft') return { ok: false, error: 'Only a draft KPI can be submitted.' };
+  return { ok: true, patch: { status: 'Awaiting approval', submittedByStakeholderId: actorId, decisionNote: undefined } };
+}
+
+/** Report R40. Why this person cannot decide this KPI, or null: the Chief Executive, never its author. */
+export function kpiApprovalBlock(
+  row: Pick<GovernedKpi, 'status' | 'createdByStakeholderId' | 'submittedByStakeholderId'>,
+  actor: { id: string; role: AppRole },
+): string | null {
+  if (row.status !== 'Awaiting approval') return 'This KPI is not waiting on approval.';
+  if (isOwnDecision(actor.id, row.createdByStakeholderId, row.submittedByStakeholderId)) return OWN_DECISION_REFUSAL;
+  return actor.role === KPI_APPROVER_ROLE ? null : 'The Chief Executive approves a new KPI.';
+}
+
+/** Report R40, R39. Approve (it becomes Current), send back (a draft again) or reject (retired), with a reason for the last two. */
+export function decideKpi(
+  row: Pick<GovernedKpi, 'status' | 'createdByStakeholderId' | 'submittedByStakeholderId'>,
+  verdict: ReviewVerdict,
+  actor: { id: string; role: AppRole },
+  note: string,
+  on: string = TODAY,
+): KpiDecision {
+  const blocked = kpiApprovalBlock(row, actor);
+  if (blocked) return { ok: false, error: blocked };
+  const problem = verdictNoteProblem(verdict, note);
+  if (problem) return { ok: false, error: problem };
+  const decided = { decidedByStakeholderId: actor.id, ...(note.trim() ? { decisionNote: note.trim() } : {}) };
+  if (verdict === 'Approved') return { ok: true, patch: { status: 'Current', effectiveFrom: on, ...decided } };
+  return { ok: true, patch: { status: verdict === 'Rejected' ? 'Superseded' : 'Draft', ...decided } };
 }
 
 /* ------------------------------------------------------------------ */

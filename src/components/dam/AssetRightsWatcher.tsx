@@ -19,7 +19,7 @@ import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
 import { useWholeLiveDB } from "@/data/useLiveDB";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function AssetRightsWatcher() {
   const db = useWholeLiveDB();
@@ -28,7 +28,7 @@ export function AssetRightsWatcher() {
   const people = useMemo(() => routablePeople(), []);
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const usage = buildUsageIndex({ contentVersions: db.contentVersions, contents: db.contents });
     const inputs: RightsExpiryInput[] = register.map((asset) => {
       const live = campaignsUsing(asset.id, usage, db.campaigns).filter((c) => isLiveCampaign(c));
@@ -51,7 +51,7 @@ export function AssetRightsWatcher() {
       raised.current.add(notice.id);
       notifications.createIn(notice);
     }
-  }, [db.campaigns, db.contents, db.contentVersions, register, people, notifications]);
+  }), [db.campaigns, db.contents, db.contentVersions, register, people, notifications]);
 
   return null;
 }

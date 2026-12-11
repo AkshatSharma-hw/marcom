@@ -29,7 +29,8 @@ import { stableFraction } from './strategy';
 import type { BusinessModel, EnterpriseDB, FocusArea } from './types';
 import { brandLabel, overlayStakeholders } from '@/data/enterprise/accessUsers';
 import { scopeLabelOf } from './scopeLabel';
-import { OWN_DECISION_REFUSAL, functionHeadOf, isOwnDecision, narrowestHolder } from './orgApproval';
+import { OWN_DECISION_REFUSAL, functionHeadOf, isOwnDecision, narrowestHolder, stepDecisionRefusal, verdictNoteProblem } from './orgApproval';
+import { reasonProblem } from '@/lib/decisionConfirm';
 import { orgRoleOf } from '@/lib/orgRoles';
 import type { Notification } from '@/data/types';
 
@@ -43,7 +44,8 @@ export const LEARNING_COLLECTIONS = {
 /* Records                                                             */
 /* ------------------------------------------------------------------ */
 
-export type ReviewStatus = 'Draft' | 'Submitted' | 'Approved';
+/** Report R39: a reviewer may reject a review outright, with a reason. */
+export type ReviewStatus = 'Draft' | 'Submitted' | 'Approved' | 'Rejected';
 
 /** Scenario coverage: B2B learns from wins and losses, B2C from promotions and launches. */
 export type LessonSource = 'Win' | 'Loss' | 'Promotion' | 'Launch';
@@ -89,6 +91,8 @@ export interface LearningReview extends PostLaunchReview {
   approverStakeholderId?: string;
   /** LRN-003. Set when the approver sends it back; the author sees the note. */
   changesRequested?: { by: string; note: string; on: string };
+  /** Report R39. Set when the approver rejects it, with the reason. */
+  rejected?: { by: string; note: string; on: string };
 }
 
 export interface PlaybookVersion {
@@ -103,7 +107,21 @@ export interface PlaybookVersion {
   /** Stakeholder id */
   savedBy: string;
   changeNote: string;
+  /**
+   * LRN-004. Absent on a seeded or CMO-saved version, which is approved. A draft waits on
+   * `approverStakeholderId` and becomes the current version only once approved.
+   */
+  status?: PlaybookVersionStatus;
+  approverStakeholderId?: string;
+  decidedBy?: string;
+  /** ISO date */
+  decidedOn?: string;
+  /** Set when the approver sends the draft back; the drafter sees the note. */
+  changesRequested?: { by: string; note: string; on: string };
 }
+
+/** LRN-004. A draft waits on its approver; one sent back is with its drafter again. */
+export type PlaybookVersionStatus = 'Draft' | 'Changes requested' | 'Approved';
 
 export interface Playbook {
   id: string;
@@ -137,6 +155,53 @@ export const canWriteReview = (role: AppRole): boolean =>
   PROGRAM_OWNER_ROLES.includes(role) || MARKETING_OPS_ROLES.includes(role);
 export const canApproveReview = (role: AppRole): boolean => MARKETING_OPS_ROLES.includes(role);
 export const canMaintainPlaybook = (role: AppRole): boolean => MARKETING_OPS_ROLES.includes(role);
+
+/**
+ * LRN-004 (Assumption). Who drafts a playbook, or a new version, for the brands they hold:
+ * the Head of Brand and the Brand Managers (role Brand Manager), the VP of Brand and the
+ * Campaign Manager. The CMO keeps "New playbook" for every brand and saves straight to the
+ * current version. Everyone else reads.
+ */
+export const PLAYBOOK_DRAFT_ROLES: readonly AppRole[] = ['CMO', 'VP of Brand', 'Brand Manager', 'Campaign Manager'];
+/** LRN-004. The approvers of a draft: the VP of Brand, and the CMO above it. */
+export const PLAYBOOK_APPROVER_ROLES: readonly AppRole[] = ['CMO', 'VP of Brand'];
+
+export const canDraftPlaybookRole = (role: AppRole): boolean => PLAYBOOK_DRAFT_ROLES.includes(role);
+export const canApprovePlaybook = (role: AppRole): boolean => PLAYBOOK_APPROVER_ROLES.includes(role);
+
+/**
+ * LRN-004. Whether this person may draft a playbook for this brand: one they hold, or an
+ * enterprise-wide one (no brand) when they hold every brand.
+ */
+export function canDraftPlaybook(
+  role: AppRole,
+  brandId: string,
+  heldBrandIds: readonly string[],
+  allBrandIds: readonly string[],
+): boolean {
+  if (!canDraftPlaybookRole(role)) return false;
+  if (role === 'CMO') return true;
+  if (!brandId) return allBrandIds.length > 0 && allBrandIds.every((id) => heldBrandIds.includes(id));
+  return heldBrandIds.includes(brandId);
+}
+
+/** LRN-004. The CMO's own save is the current version at once; anyone else's waits on approval. */
+export const playbookNeedsApproval = (role: AppRole): boolean => role !== 'CMO';
+
+/**
+ * LRN-004. Who approves a playbook draft: the VP of Brand, or the CMO for a draft by the VP
+ * of Brand or an enterprise-wide playbook. Never the drafter. Undefined where nobody holds it.
+ */
+export function playbookApproverFor<T extends { id: string; role: string }>(
+  author: T,
+  brandId: string,
+  people: readonly T[],
+): T | undefined {
+  const holder = (role: string) => people.find((p) => p.role === role && p.id !== author.id);
+  if (author.role === 'CMO') return undefined;
+  if (author.role === 'VP of Brand' || !brandId) return holder('CMO');
+  return holder('VP of Brand') ?? holder('CMO');
+}
 export const canWriteStopRecord = (role: AppRole): boolean => STOP_RECORD_ROLES.includes(role);
 
 interface ReviewPerson {
@@ -220,7 +285,7 @@ export function reviewSubmittedNotice(review: Pick<LearningReview, 'id' | 'title
  */
 export function reviewDecidedNotice(
   review: Pick<LearningReview, 'id' | 'submittedBy' | 'ownerStakeholderId'>,
-  decision: 'Approved' | 'Changes requested',
+  decision: 'Approved' | 'Changes requested' | 'Rejected',
   decider: { id: string; name: string },
   note: string,
   at: string,
@@ -229,8 +294,10 @@ export function reviewDecidedNotice(
   if (!author || author === decider.id) return null;
   const message = decision === 'Approved'
     ? `Your review ${review.id} was approved by ${decider.name} and is now in the learning base.`
-    : `Your review ${review.id} needs changes from ${decider.name}: ${note.trim().replace(/[.!?]$/, '')}.`;
-  return reviewBell(`${REVIEW_DECISION_PREFIX}${review.id}-${decision === 'Approved' ? 'approved' : 'changes'}-${author}-${at}`, author, 'assignment', review.id, message, at);
+    : decision === 'Rejected'
+      ? `Your review ${review.id} was rejected by ${decider.name}: ${note.trim().replace(/[.!?]$/, '')}.`
+      : `Your review ${review.id} needs changes from ${decider.name}: ${note.trim().replace(/[.!?]$/, '')}.`;
+  return reviewBell(`${REVIEW_DECISION_PREFIX}${review.id}-${decision === 'Approved' ? 'approved' : decision === 'Rejected' ? 'rejected' : 'changes'}-${author}-${at}`, author, 'assignment', review.id, message, at);
 }
 
 /** An approved review may back a playbook, so it stops changing. */
@@ -533,7 +600,8 @@ export function reviewDecisionBlock(
   actorId: string,
 ): string | null {
   if (review.status !== 'Submitted') return 'Only a submitted review can be approved.';
-  if (isOwnDecision(actorId, review.submittedBy, review.approverStakeholderId ? undefined : review.ownerStakeholderId)) return OWN_DECISION_REFUSAL;
+  /* Report R38: neither its author nor its owner decides a review, the CMO included. */
+  if (isOwnDecision(actorId, review.submittedBy, review.ownerStakeholderId)) return OWN_DECISION_REFUSAL;
   if (review.approverStakeholderId) return actorId === review.approverStakeholderId ? null : 'This review waits on its routed approver.';
   return canApproveReview(role) ? null : 'Only marketing operations can approve a review.';
 }
@@ -565,6 +633,21 @@ export function requestReviewChanges(
   if (blocked) return { ok: false, error: blocked === 'Only a submitted review can be approved.' ? 'Only a submitted review can be sent back.' : blocked };
   if (!note.trim()) return { ok: false, error: 'Say what needs to change.' };
   return { ok: true, patch: { status: 'Draft', changesRequested: { by: actorId, note: note.trim(), on: today } } };
+}
+
+/** Report R39. The approver rejects a review outright, with a reason; it leaves the queue. */
+export function rejectReview(
+  review: LearningReview,
+  role: AppRole,
+  actorId: string,
+  note: string,
+  today: string = TODAY,
+): { ok: true; patch: Pick<LearningReview, 'status' | 'rejected'> } | { ok: false; error: string } {
+  const blocked = reviewDecisionBlock(review, role, actorId);
+  if (blocked) return { ok: false, error: blocked === 'Only a submitted review can be approved.' ? 'Only a submitted review can be rejected.' : blocked };
+  const problem = verdictNoteProblem('Rejected', note);
+  if (problem) return { ok: false, error: problem };
+  return { ok: true, patch: { status: 'Rejected', rejected: { by: actorId, note: note.trim(), on: today } } };
 }
 
 /* ------------------------------------------------------------------ */
@@ -854,7 +937,40 @@ export const canEditStopRecord = (program: Program | undefined, role: AppRole): 
 /* FR-9.3.04 Playbooks                                                 */
 /* ------------------------------------------------------------------ */
 
-export const currentVersion = (playbook: Playbook): PlaybookVersion => playbook.versions[playbook.versions.length - 1];
+const isApproved = (v: PlaybookVersion): boolean => (v.status ?? 'Approved') === 'Approved';
+
+/**
+ * The current version: the newest approved one (LRN-004: a draft is not current until
+ * approved). A playbook still in its first draft reads that draft.
+ */
+export const currentVersion = (playbook: Playbook): PlaybookVersion =>
+  [...playbook.versions].reverse().find(isApproved) ?? playbook.versions[playbook.versions.length - 1];
+
+/** LRN-004. The draft after the current version, waiting on approval or sent back, if any. */
+export const pendingVersion = (playbook: Playbook): PlaybookVersion | undefined => {
+  const last = playbook.versions[playbook.versions.length - 1];
+  return last && !isApproved(last) ? last : undefined;
+};
+
+/** LRN-004. A playbook with no approved version yet is not in use. */
+export const isDraftPlaybook = (playbook: Playbook): boolean => !playbook.versions.some(isApproved);
+
+/** LRN-004. "Draft · waiting on VP of Brand, Meridian", "Changes requested", "Review due" or "Current". */
+export function playbookStateOf(playbook: Playbook, today: string = TODAY): 'Awaiting approval' | 'Changes requested' | 'Review due' | 'Current' {
+  const pending = pendingVersion(playbook);
+  if (pending?.status === 'Draft') return 'Awaiting approval';
+  if (pending?.status === 'Changes requested') return 'Changes requested';
+  return playbookNeedsReview(playbook, today) ? 'Review due' : 'Current';
+}
+
+/** LRN-004. "Version 2 draft by Brand Manager, Home Care · waiting on VP of Brand, Meridian". */
+export function playbookWaitingLine(version: PlaybookVersion, personName: (id: string) => string): string {
+  const by = `Version ${version.version} draft by ${personName(version.savedBy)}`;
+  if (version.status === 'Changes requested' && version.changesRequested) {
+    return `${by} · changes requested by ${personName(version.changesRequested.by)}: ${version.changesRequested.note}`;
+  }
+  return version.approverStakeholderId ? `${by} · waiting on ${personName(version.approverStakeholderId)}` : by;
+}
 
 /** The same date one year back. ISO dates compare as strings, so no clock is needed. */
 const twelveMonthsBefore = (today: string): string => `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
@@ -884,7 +1000,8 @@ export function emptyPlaybookDraft(brandId: string, ownerStakeholderId: string):
 }
 
 export function draftFromPlaybook(playbook: Playbook): PlaybookDraft {
-  const { title, summary, ownerStakeholderId, sourceReviewIds, steps } = currentVersion(playbook);
+  /* LRN-004: a draft still open is revised from its own words. */
+  const { title, summary, ownerStakeholderId, sourceReviewIds, steps } = pendingVersion(playbook) ?? currentVersion(playbook);
   return {
     id: playbook.id,
     title,
@@ -927,8 +1044,9 @@ export function validatePlaybookDraft(draft: PlaybookDraft, reviews: readonly Le
   return errors;
 }
 
-function versionFrom(draft: PlaybookDraft, version: number, actorId: string, today: string): PlaybookVersion {
+function versionFrom(draft: PlaybookDraft, version: number, actorId: string, today: string, approverId?: string): PlaybookVersion {
   return {
+    ...(approverId ? { status: 'Draft' as const, approverStakeholderId: approverId } : {}),
     version,
     title: draft.title.trim(),
     summary: draft.summary.trim(),
@@ -949,11 +1067,13 @@ export type PlaybookWrite =
   | { ok: true; record: Omit<Playbook, 'id'> }
   | { ok: false; errors: PlaybookErrors };
 
+/** LRN-004: with an approver, the first version is a draft that waits on them. */
 export function buildPlaybook(
   draft: PlaybookDraft,
   reviews: readonly LearningReview[],
   actorId: string,
   today: string = TODAY,
+  approverId?: string,
 ): PlaybookWrite {
   const errors = validatePlaybookDraft(draft, reviews);
   if (Object.keys(errors).length > 0) return { ok: false, errors };
@@ -962,7 +1082,7 @@ export function buildPlaybook(
     record: {
       brandId: draft.brandId,
       productIds: productsOf(draft.sourceReviewIds, reviews),
-      versions: [versionFrom(draft, 1, actorId, today)],
+      versions: [versionFrom(draft, 1, actorId, today, approverId)],
     },
   };
 }
@@ -971,24 +1091,63 @@ export type PlaybookEdit =
   | { ok: true; patch: Pick<Playbook, 'productIds' | 'versions'> }
   | { ok: false; errors: PlaybookErrors };
 
-/** FR-9.3.04: an edit never touches a saved version, it adds the next one. */
+/**
+ * FR-9.3.04: an edit never touches an approved version, it adds the next one. LRN-004: with
+ * an approver the next version is a draft; a draft still open (waiting or sent back) is
+ * replaced by the new one, so there is never more than one.
+ */
 export function newPlaybookVersion(
   playbook: Playbook,
   draft: PlaybookDraft,
   reviews: readonly LearningReview[],
   actorId: string,
   today: string = TODAY,
+  approverId?: string,
 ): PlaybookEdit {
   const errors = validatePlaybookDraft(draft, reviews);
   if (Object.keys(errors).length > 0) return { ok: false, errors };
+  const kept = pendingVersion(playbook) ? playbook.versions.slice(0, -1) : playbook.versions;
+  const approved = [...kept].reverse().find(isApproved);
+  const next = (approved?.version ?? 0) + 1;
   return {
     ok: true,
     patch: {
       productIds: productsOf(draft.sourceReviewIds, reviews),
-      versions: [...playbook.versions, versionFrom(draft, currentVersion(playbook).version + 1, actorId, today)],
+      versions: [...kept, versionFrom(draft, next, actorId, today, approverId)],
     },
   };
 }
+
+export type PlaybookDecision = 'Approved' | 'Changes requested';
+
+/**
+ * LRN-004. The routed approver approves a draft, which becomes the current version, or
+ * sends it back with a note. Only the person it is routed to decides, never its drafter.
+ */
+export function decidePlaybook(
+  playbook: Playbook,
+  decision: PlaybookDecision,
+  actorId: string,
+  note: string,
+  today: string = TODAY,
+): { ok: true; patch: Pick<Playbook, 'versions'>; version: PlaybookVersion } | { ok: false; error: string } {
+  const pending = pendingVersion(playbook);
+  if (!pending || pending.status !== 'Draft') return { ok: false, error: 'No draft of this playbook is waiting on approval.' };
+  const refusal = stepDecisionRefusal({ routedTo: pending.approverStakeholderId ?? '', raisedBy: pending.savedBy }, actorId);
+  if (refusal) return { ok: false, error: refusal };
+  if (decision === 'Changes requested') {
+    const problem = reasonProblem(note, true);
+    if (problem) return { ok: false, error: problem };
+  }
+  const decided: PlaybookVersion = decision === 'Approved'
+    ? { ...pending, status: 'Approved', decidedBy: actorId, decidedOn: today }
+    : { ...pending, status: 'Changes requested', changesRequested: { by: actorId, note: note.trim(), on: today } };
+  return { ok: true, patch: { versions: [...playbook.versions.slice(0, -1), decided] }, version: decided };
+}
+
+/** LRN-004. Ids of the playbook draft notices; the bell opens the Playbooks tab on them. */
+export const PLAYBOOK_ASK_PREFIX = 'NTF-LRN-PBK-ASK-';
+export const PLAYBOOK_DECISION_PREFIX = 'NTF-LRN-PBK-DEC-';
 
 /* ------------------------------------------------------------------ */
 /* Tiles                                                               */

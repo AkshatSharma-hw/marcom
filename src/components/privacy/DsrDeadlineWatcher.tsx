@@ -14,21 +14,21 @@ import {
 } from "@/data/enterprise/privacy";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function DsrDeadlineWatcher({ nowMs }: { nowMs: number }) {
   const requests = useCollection<DataSubjectRequest>(PRIVACY_COLLECTIONS.requests, getPrivacySeed().requests);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const dpo = getSeedDB().stakeholders.find((s) => s.role === DPO_ROLE)?.id;
     for (const alert of dsrAlertsDue(requests.records, notifications.records, nowMs, dpo)) {
       if (raised.current.has(alert.id)) continue;
       raised.current.add(alert.id);
       notifications.createIn(alert);
     }
-  }, [requests.records, notifications, nowMs]);
+  }), [requests.records, notifications, nowMs]);
 
   return null;
 }

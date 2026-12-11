@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  scanProhibitedWording, usageTagLabel, type AssetClaimsRecord, type AssetConflict,
+  greenHitMessage, scanGreenWording, scanProhibitedWording, usageTagLabel, type AssetClaimsRecord, type AssetConflict,
 } from "@/data/enterprise/guardrails";
 import type { Asset } from "@/data/types";
 import { useAssetRegister } from "@/components/assets/useAssetRegister";
@@ -74,6 +74,8 @@ function RouteCell({ row }: { row: AssetRow }) {
 function TextScan({ env }: { env: GuardrailsEnv }) {
   const [text, setText] = useState("");
   const hits = useMemo(() => scanProhibitedWording(text, env.scopedRules), [text, env.scopedRules]);
+  /* R50: green wording is checked too, whatever the brand's own rules list. */
+  const green = useMemo(() => scanGreenWording(text), [text]);
   return (
     <Card>
       <CardContent className="space-y-2 p-4">
@@ -82,11 +84,12 @@ function TextScan({ env }: { env: GuardrailsEnv }) {
         </Field>
         {text.trim() && (
           <div data-testid="scan-result" className="text-xs">
-            {hits.length === 0 ? (
+            {hits.length === 0 && green.length === 0 ? (
               <p className="text-muted-foreground">No prohibited wording found.</p>
             ) : (
               <ul className="list-disc space-y-0.5 pl-4 text-destructive">
                 {hits.map((hit) => <li key={`${hit.ruleId}-${hit.index}`}>"{hit.found}" breaks <span className="font-mono">{hit.ruleId}</span>.</li>)}
+                {green.map((hit) => <li key={`green-${hit.index}`}>{greenHitMessage(hit)}</li>)}
               </ul>
             )}
           </div>

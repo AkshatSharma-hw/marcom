@@ -54,10 +54,19 @@ describe('XC-003 records outside the reader scope', () => {
     expect(hearth.campaignId).toBeUndefined();
     expect(mine.contents.some((c) => c.id === 'CNT-026')).toBe(false);
     expect(mine.communications.some((c) => c.id === 'COM-026')).toBe(false);
-    /* Campaign-less content of a brand that does run in India stays. */
+    /* Campaign-less content of a brand that does run in India stays, unless every version
+       of it names another market (U-10: the Brazil daily cream page, CNT-030, is Brazil's). */
     const indiaBrands = new Set(whole.campaigns.filter((c) => c.regionIds.includes(region('India').id)).map((c) => c.brandId));
-    const kept = whole.contents.filter((c) => !c.campaignId && indiaBrands.has(c.brandId));
+    const elsewhere = (id: string) => {
+      const versions = whole.contentVersions.filter((v) => v.contentId === id);
+      return versions.length > 0 && versions.every((v) => v.regionId !== undefined && v.regionId !== region('India').id);
+    };
+    const kept = whole.contents.filter((c) => !c.campaignId && indiaBrands.has(c.brandId) && !elsewhere(c.id));
+    expect(kept.length).toBeGreaterThan(0);
     for (const c of kept) expect(mine.contents.some((m) => m.id === c.id), c.id).toBe(true);
+    expect(elsewhere('CNT-030')).toBe(true);
+    expect(mine.contents.some((c) => c.id === 'CNT-030')).toBe(false);
+    expect(mine.communications.some((c) => c.id === 'COM-031')).toBe(false);
   });
 
   it('says a record is outside the scope and names its owner, not that it does not exist', () => {

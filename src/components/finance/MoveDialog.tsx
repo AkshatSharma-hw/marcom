@@ -110,6 +110,12 @@ export function MoveDialog({ env, onClose, move }: { env: FinanceEnv; onClose: (
           {readyToRoute && (
             <p data-testid="move-route" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-xs">
               {verdict.rule?.name}: {routeText(verdict)}
+              {/* Report R22: the limit reads this move with the related moves of the month. */}
+              {(verdict.related ?? 0) > 0 && (
+                <span className="block" data-testid="move-related">
+                  {`Read with ${fmtAmount(verdict.related ?? 0, currency)} already moved between these brands this month: ${fmtAmount((verdict.related ?? 0) + verdict.amount, currency)} in all.`}
+                </span>
+              )}
             </p>
           )}
         </div>

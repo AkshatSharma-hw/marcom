@@ -100,8 +100,7 @@ describe('SOC-003: the media picker offers the post\'s own brand, with the right
     }
     const label = assets.find((a) => a.name === 'hearth-tea-zero-sugar-label-closeup.jpg')!;
     expect(seed.posts.filter((p) => p.assetIds.includes(label.id)).every((p) => p.brandId === HT)).toBe(true);
-    /* Silk Hair posts never carry the Hearth Tea label close-up. The register clears no Silk Hair
-       asset for social (AST-011 is web and press), so its media slots stay empty: a data gap. */
+    /* Silk Hair posts never carry the Hearth Tea label close-up; they carry the Silk Hair pack shot (SOC-003). */
     const silk = seed.posts.filter((p) => p.brandId === SH);
     expect(silk.every((p) => p.assetIds.every((id) => assets.find((a) => a.id === id)!.name.startsWith('silk-hair-')))).toBe(true);
     expect(offeredAssets(assets, SH).every((a) => a.brandId === SH)).toBe(true);

@@ -11,14 +11,17 @@
  * only record of money moving and an approval cannot be double counted.
  */
 
+import type { DecisionEvent } from "@/lib/notify";
 import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { demoDate } from '@/lib/demoClock';
 import type { AppRole, Campaign, CampaignType, Notification, SeedDB } from '@/data/types';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { fmtCurrency, fmtDate } from '@/lib/format';
+import { HELD_CURRENCY, fmtMoneyIn } from '@/lib/money';
+import { amountProblem, heldFromAmountText, shownAmountText } from '@/lib/approvalLimits';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
-import { OWN_DECISION_REFUSAL, isOwnDecision, narrowestHolder } from './orgApproval';
+import { OWN_DECISION_REFUSAL, isOwnDecision, narrowestHolder, otherGateDecidedBy, verdictNoteProblem, type ReviewVerdict } from './orgApproval';
 import { businessModelOf, getEnterpriseDB, kpisForBrand } from './index';
 import { unspentBudget } from './learning';
 import {
@@ -277,6 +280,65 @@ export function activationBlockers(program: Pick<Program, 'status' | 'criteria' 
   return blockers;
 }
 
+/** Report R34. The role that approves a program going live. */
+export const ACTIVATION_APPROVER_ROLE: AppRole = REVIEW_CHAIR_ROLE;
+
+/**
+ * Report R34. Why this person cannot activate this program themselves, or null. The CMO
+ * activates a program someone else owns; the owner (or whoever registered it) asks the CMO.
+ */
+export function activationDecisionBlock(
+  program: Pick<Program, 'status' | 'ownerStakeholderId' | 'registeredByStakeholderId'>,
+  actor: { id: string; role: AppRole },
+): string | null {
+  if (program.status !== 'Draft') return 'Only a draft program can be activated.';
+  if (isOwnDecision(actor.id, program.ownerStakeholderId, program.registeredByStakeholderId)) {
+    return 'You own this program, so the CMO approves its activation.';
+  }
+  return actor.role === ACTIVATION_APPROVER_ROLE ? null : 'The CMO approves a program before it goes live.';
+}
+
+export type ActivationResult = { ok: true; patch: Partial<Program> } | { ok: false; error: string };
+
+/** Report R34. The owner asks the CMO to activate it; the program stays a draft until then. */
+export function requestActivation(
+  program: Pick<Program, 'status' | 'criteria' | 'reviewDate' | 'activation'>,
+  actorId: string,
+  at: string = TODAY,
+): ActivationResult {
+  const blockers = activationBlockers(program);
+  if (blockers.length > 0) return { ok: false, error: blockers[0] };
+  if (program.activation?.state === 'Waiting') return { ok: false, error: 'Activation is already waiting on the CMO.' };
+  return { ok: true, patch: { activation: { state: 'Waiting', requestedByStakeholderId: actorId, requestedAt: at } } };
+}
+
+/** Report R34, R39. The CMO approves (it goes live), sends it back or rejects it, with a reason for the last two. */
+export function decideActivation(
+  program: Program,
+  verdict: ReviewVerdict,
+  actor: { id: string; role: AppRole },
+  note: string,
+  at: string = TODAY,
+): ActivationResult {
+  const blocked = activationDecisionBlock(program, actor);
+  if (blocked) return { ok: false, error: blocked };
+  if (verdict === 'Approved') {
+    const blockers = activationBlockers(program);
+    if (blockers.length > 0) return { ok: false, error: blockers[0] };
+  }
+  const problem = verdictNoteProblem(verdict, note);
+  if (problem) return { ok: false, error: problem };
+  const activation = {
+    state: verdict,
+    requestedByStakeholderId: program.activation?.requestedByStakeholderId ?? actor.id,
+    requestedAt: program.activation?.requestedAt ?? at,
+    decidedByStakeholderId: actor.id,
+    decidedAt: at,
+    ...(note.trim() ? { note: note.trim() } : {}),
+  };
+  return { ok: true, patch: verdict === 'Approved' ? { status: 'Active', activation } : { activation } };
+}
+
 /** The decision that stands: the newest by date, then by sequence on the same day. */
 export function latestDecision(
   programId: string,
@@ -410,7 +472,8 @@ export function draftFromProgram(
     businessUnitId: program.businessUnitId,
     ownerStakeholderId: program.ownerStakeholderId,
     campaignIds: program.campaignIds,
-    budget: String(program.budget),
+    /* The field is typed in the company's currency (report N2, here on /programs). */
+    budget: shownAmountText(program.budget),
     reviewDate: program.reviewDate,
     criteria: program.criteria.map((c) => ({
       id: c.id,
@@ -459,6 +522,11 @@ export function validateProgramDraft(
   if (!draft.businessUnitId) errors.businessUnitId = 'Choose a business unit.';
   if (!draft.ownerStakeholderId) errors.ownerStakeholderId = 'Choose an owner.';
   if (budget === null || budget < 0) errors.budget = 'Enter a budget of zero or more.';
+  else {
+    const held = heldFromAmountText(draft.budget);
+    const problem = Number.isNaN(held) ? 'Enter a budget of zero or more.' : amountProblem(held, { allowZero: true });
+    if (problem) errors.budget = problem;
+  }
   if (status === 'Active') {
     if (!draft.reviewDate) errors.reviewDate = 'An active program needs a review date.';
     if (draft.criteria.length === 0) errors.criteria = 'An active program needs at least one criterion.';
@@ -481,9 +549,11 @@ export function programFromDraft(draft: ProgramDraft, id: string, before?: Progr
     businessUnitId: draft.businessUnitId,
     ownerStakeholderId: draft.ownerStakeholderId,
     campaignIds: draft.campaignIds,
-    budget: Number(draft.budget),
+    budget: heldFromAmountText(draft.budget, before?.budget),
     reviewDate: draft.reviewDate,
     status: before?.status ?? 'Draft',
+    ...(before?.registeredByStakeholderId ? { registeredByStakeholderId: before.registeredByStakeholderId } : {}),
+    ...(before?.activation ? { activation: before.activation } : {}),
     criteria: draft.criteria.map((c): PersonaCriterion => {
       next += c.id ? 0 : 1;
       return {
@@ -846,6 +916,11 @@ export function validateDecisionDraft(draft: DecisionDraft, context: DecisionCon
   else if (program.status !== 'Active') errors.programId = 'Only an active program can take a decision.';
 
   if (!draft.decision) errors.decision = 'Choose scale, fix or stop.';
+  /* Report R41: a stopped (killed) program takes no later Scale or Fix. */
+  const standing = program ? latestDecision(program.id, decisions) : undefined;
+  if (standing?.decision === 'Stop' && draft.decision && draft.decision !== 'Stop') {
+    errors.decision = `${standing.id} stopped this program on ${standing.decidedOn}, so a later ${draft.decision.toLowerCase()} is refused.`;
+  }
   if (!draft.reason.trim()) errors.reason = 'Give the reason for this decision.';
   if (!draft.evidenceLink.trim()) errors.evidenceLink = 'Link the evidence.';
   else if (!isInAppPath(draft.evidenceLink)) errors.evidenceLink = 'Use an in-app path that starts with /.';
@@ -1069,6 +1144,20 @@ export function moveApprovalNote(limit: number, people: readonly NamedPerson[]):
   return `Above ${fmtCurrency(limit)}, or between brands, a move needs CFO approval (${who}, acting as CFO). The ${REVIEW_CHAIR_ROLE} proposes.`;
 }
 
+/**
+ * Gap noted 7 Dec (U-62). The live limit an allocation is checked against, what the month's
+ * related allocations between the same brands already used of it, and what is left before the
+ * CFO, each in the company's reporting currency: "The limit is €46,685 on Budget governance;
+ * €9,337 already allocated between these brands this month leaves €37,348."
+ */
+export function poolLimitNote(limit: number, related: number): string {
+  const money = (held: number): string => fmtMoneyIn(held, HELD_CURRENCY);
+  const left = Math.max(0, limit - related);
+  return related > 0
+    ? `The limit is ${money(limit)} on Budget governance; ${money(related)} already allocated between these brands this month leaves ${money(left)}.`
+    : `The limit is ${money(limit)} on Budget governance; nothing is allocated between these brands this month yet.`;
+}
+
 export interface AllocationDraft {
   sourceBrandId: string;
   target: AllocationTarget;
@@ -1119,17 +1208,36 @@ export function validateAllocationDraft(
 }
 
 /** Above a gate the record is a request: it holds the money but moves none of it. */
+/**
+ * Report R22. Pool allocations from the same source brand to the same target brand in the same
+ * month count together toward the CFO limit, so splitting one cannot avoid it.
+ */
+export function relatedAllocationTotal(
+  entries: readonly PoolEntry[],
+  pair: Pick<PoolAllocation, 'sourceBrandId' | 'targetBrandId'>,
+  on: string,
+  excludeId?: string,
+): number {
+  const period = on.slice(0, 7);
+  return entries
+    .filter((e): e is PoolAllocation => e.kind === 'Allocation')
+    .filter((e) => e.id !== excludeId && e.status === 'Approved')
+    .filter((e) => e.sourceBrandId === pair.sourceBrandId && e.targetBrandId === pair.targetBrandId && e.proposedOn.slice(0, 7) === period)
+    .reduce((total, e) => total + e.amount, 0);
+}
+
 export function allocationFromDraft(
   draft: AllocationDraft,
-  context: { id: string; limit: number; programs: Program[]; proposerId: string; today?: string },
+  context: { id: string; limit: number; programs: Program[]; proposerId: string; today?: string; entries?: readonly PoolEntry[] },
 ): PoolAllocation {
-  const { id, limit, programs, proposerId, today = TODAY } = context;
+  const { id, limit, programs, proposerId, today = TODAY, entries = [] } = context;
   const base = {
     amount: Number(draft.amount),
     sourceBrandId: draft.sourceBrandId,
     targetBrandId: targetBrandOf(draft, programs),
   };
-  const gates = approvalsRequired(base, limit);
+  const related = relatedAllocationTotal(entries, base, today, id);
+  const gates = approvalsRequired({ ...base, amount: base.amount + related }, limit);
   return {
     ...base,
     id,
@@ -1145,7 +1253,7 @@ export function allocationFromDraft(
   };
 }
 
-export type GateResult = { ok: true; patch: Partial<PoolAllocation> } | { ok: false; error: string };
+export type GateResult = { ok: true; patch: Partial<PoolAllocation>; event?: DecisionEvent } | { ok: false; error: string };
 
 export interface GateContext {
   role: AppRole;
@@ -1166,6 +1274,9 @@ export function decideGate(
   verdict: 'Approved' | 'Rejected' | 'Changes requested',
   context: GateContext,
 ): GateResult {
+  /* XC-001: the proposer is told of the decision; ALLOCATION_NOTICE_PREFIX's row says who. */
+  const told = (outcome: string): DecisionEvent =>
+    ({ notice: ALLOCATION_NOTICE_PREFIX, kind: 'decided', subjectId: allocation.id, actorId: context.actorId, outcome });
   const { role, actorId, note, programs, decisions, today = TODAY } = context;
   if (!canDecideGate(role, gate)) {
     return { ok: false, error: `${gate === 'CFO' ? 'CFO' : 'Enterprise'} approval sits with the ${CFO_ROLE} role.` };
@@ -1174,10 +1285,13 @@ export function decideGate(
   if (allocation.status !== 'In approval' || !allocation.approvals.some((a) => a.gate === gate && a.status === 'Pending')) {
     return { ok: false, error: 'This approval has already been decided.' };
   }
+  /* Report R20: one person never decides both gates of a move. */
+  const twice = otherGateDecidedBy(allocation.approvals, gate, actorId);
+  if (twice) return { ok: false, error: twice };
   if (verdict === 'Rejected' && !note.trim()) return { ok: false, error: 'Give the reason for rejecting this.' };
   if (verdict === 'Changes requested') {
     if (!note.trim()) return { ok: false, error: 'Say what needs to change.' };
-    return { ok: true, patch: { status: 'Changes requested', decisionNote: note.trim(), decidedByStakeholderId: actorId } };
+    return { ok: true, patch: { status: 'Changes requested', decisionNote: note.trim(), decidedByStakeholderId: actorId }, event: told(verdict) };
   }
   if (
     verdict === 'Approved' &&
@@ -1191,9 +1305,9 @@ export function decideGate(
       ? { ...a, status: verdict, decidedByStakeholderId: actorId, decidedOn: today, ...(note.trim() ? { note: note.trim() } : {}) }
       : a,
   );
-  if (verdict === 'Rejected') return { ok: true, patch: { approvals, status: 'Rejected', decisionNote: note.trim(), decidedByStakeholderId: actorId } };
+  if (verdict === 'Rejected') return { ok: true, patch: { approvals, status: 'Rejected', decisionNote: note.trim(), decidedByStakeholderId: actorId }, event: told(verdict) };
   const done = approvals.every((a) => a.status === 'Approved');
-  return { ok: true, patch: { approvals, ...(done ? { status: 'Approved' as const, appliedOn: today, decidedByStakeholderId: actorId } : {}) } };
+  return { ok: true, patch: { approvals, ...(done ? { status: 'Approved' as const, appliedOn: today, decidedByStakeholderId: actorId } : {}) }, event: told(done ? 'Approved' : 'Signed') };
 }
 
 /**
@@ -1203,12 +1317,12 @@ export function decideGate(
 export function resubmitAllocation(
   allocation: PoolAllocation,
   draft: AllocationDraft,
-  context: { actorId: string; limit: number; programs: Program[]; today?: string },
+  context: { actorId: string; limit: number; programs: Program[]; today?: string; entries?: readonly PoolEntry[] },
 ): GateResult {
   if (allocation.status !== 'Changes requested') return { ok: false, error: 'Only an allocation sent back for changes can be resubmitted.' };
   if (allocation.proposedByStakeholderId !== context.actorId) return { ok: false, error: 'Only the person who proposed this allocation resubmits it.' };
   const fresh = allocationFromDraft(draft, {
-    id: allocation.id, limit: context.limit, programs: context.programs, proposerId: allocation.proposedByStakeholderId, today: context.today,
+    id: allocation.id, limit: context.limit, programs: context.programs, proposerId: allocation.proposedByStakeholderId, today: context.today, entries: context.entries,
   });
   return { ok: true, patch: { ...fresh, decisionNote: undefined, decidedByStakeholderId: undefined } };
 }

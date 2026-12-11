@@ -27,9 +27,9 @@ import {
 import { CONTENT_EDIT_REFUSAL, IN_REVIEW_LOCK } from '@/lib/contentVersionSave';
 import { activeDemoPackId } from '@/lib/demoPack';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ContentDetail from '@/pages/ContentDetail';
-import { DataProvider } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 import { installPageStubs, storeRows, storedRows } from './sweep/orgMount';
 

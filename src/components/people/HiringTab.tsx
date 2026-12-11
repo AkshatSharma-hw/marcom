@@ -47,7 +47,8 @@ export function HiringTab({ env }: { env: PeopleEnv }) {
   const detail = env.scopedRoles.find((r) => r.id === detailId);
   const canRaise = env.brandIds.some((id) => canRaiseRole(actor, id));
   const raise = () => setEditing({ role: null });
-  const isManager = (role: OpenRole) => actor.personId === role.hiringManagerId;
+  /* CAMP-002: a Brand Manager off the roster can be the hiring manager of its own brand's role. */
+  const isManager = (role: OpenRole) => (actor.personId ?? env.selfId) === role.hiringManagerId;
   const gapText = (role: OpenRole) => {
     const gap = liveGap(role, allViews);
     return gap ? `${gap.skill.name}, ${gap.gap} below target` : "";
@@ -64,7 +65,9 @@ export function HiringTab({ env }: { env: PeopleEnv }) {
       setDating(role);
       return;
     }
-    env.roles.updateIn(role.id, advancePatch(role));
+    const patch = advancePatch(role);
+    env.roles.updateIn(role.id, patch);
+    env.tellHiringMove(role, { ...role, ...patch });
     toast.success(`${role.title} moved to ${nextRoleStatus(role.status)}`);
   };
 

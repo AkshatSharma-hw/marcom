@@ -29,9 +29,10 @@ export function Money({ value, currency, hidden = false }: { value: number; curr
 
 /** Awaiting approval waits on a person, so it is amber. */
 export function RunStatusBadge({ run }: { run: Pick<MmmRun, "status"> }) {
-  return run.status === "Approved"
-    ? <StatusBadge status="Approved">Approved</StatusBadge>
-    : <StatusBadge status="In Approval">Awaiting approval</StatusBadge>;
+  if (run.status === "Approved") return <StatusBadge status="Approved">Approved</StatusBadge>;
+  if (run.status === "Rejected") return <StatusBadge status="Rejected">Rejected</StatusBadge>;
+  if (run.status === "Changes requested") return <StatusBadge status="Changes Requested">Changes requested</StatusBadge>;
+  return <StatusBadge status="In Approval">Awaiting approval</StatusBadge>;
 }
 
 /** An estimate that says nothing either way is neither good nor bad, so it stays neutral. */

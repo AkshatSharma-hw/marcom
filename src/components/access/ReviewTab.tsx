@@ -14,7 +14,7 @@ import { DataList, type Column } from "@/components/programs/DataList";
 import { DefinedTile } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
 import {
-  ACCESS_JOBS_REFUSAL, REVIEW_DEADLINE, REVIEW_QUARTER, canDecideLine, type ReviewLine,
+  ACCESS_JOBS_REFUSAL, REVIEW_DEADLINE, REVIEW_QUARTER, canDecideLine, canRemoveOffCycle, type ReviewLine,
 } from "@/data/enterprise/accessReview";
 import { fmtDateShort } from "@/lib/format";
 import { useRole } from "@/lib/rbac";
@@ -27,6 +27,7 @@ type DecisionFilter = "all" | ReviewLine["decision"];
 
 export function ReviewTab({ env }: { env: AccessEnv }) {
   const [confirming, setConfirming] = useState<ReviewLine | null>(null);
+  const [removingConfirmed, setRemovingConfirmed] = useState<ReviewLine | null>(null);
   /* Which decision card is chosen. View state only: it narrows the rows handed to the list. */
   const [decision, setDecision] = useState<DecisionFilter>("all");
   const rows = decision === "all" ? env.reviewLines : env.reviewLines.filter((l) => l.decision === decision);
@@ -64,6 +65,12 @@ export function ReviewTab({ env }: { env: AccessEnv }) {
             <Button size="sm" variant="outline" onClick={() => env.confirmLine(l)}>Confirm {env.personName(l.userId)}</Button>
             <Button size="sm" variant="outline" onClick={() => setConfirming(l)}>Remove {env.personName(l.userId)}</Button>
           </div>
+        ) : l.decision === "Removed" && env.canRegrant && !viewingAs && env.isRemoved(l.userId) ? (
+          /* U-69: the removal says "A Platform Admin can re-grant", so the line offers it. */
+          <Button size="sm" variant="outline" onClick={() => env.regrant(l.userId)}>Re-grant {env.personName(l.userId)}</Button>
+        ) : canRemoveOffCycle(l, env.userId, env.role) && !viewingAs ? (
+          /* Report R18: confirmed access can still be removed before the next review. */
+          <Button size="sm" variant="outline" onClick={() => setRemovingConfirmed(l)}>Remove {env.personName(l.userId)} off-cycle</Button>
         ) : null,
     },
   ];
@@ -159,6 +166,20 @@ export function ReviewTab({ env }: { env: AccessEnv }) {
             setConfirming(null);
           }}
           onCancel={() => setConfirming(null)}
+        />
+      )}
+      {removingConfirmed && (
+        <DecisionConfirm
+          open
+          verb="Remove"
+          object={`${env.personName(removingConfirmed.userId)}'s access`}
+          title={`Remove confirmed access for ${env.personName(removingConfirmed.userId)}?`}
+          reasonLabel="Reason for removing before the next review (required)"
+          consequence="Their access was confirmed this quarter. All their grants go now, the line reads Removed with your reason, and they are told."
+          onConfirm={(reason) => {
+            if (env.removeConfirmedLine(removingConfirmed, reason)) setRemovingConfirmed(null);
+          }}
+          onCancel={() => setRemovingConfirmed(null)}
         />
       )}
     </div>

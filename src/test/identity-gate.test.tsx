@@ -10,7 +10,8 @@ import { RequireIdentity } from '@/components/marcomm/RequireIdentity';
 import { ReadOnlyViewError, loginUrlFor, safeNext, viewedAsDetail } from '@/lib/viewAs';
 import { ViewAsButton } from '@/components/access/ViewAs';
 import { RoleProvider, hasSavedIdentity, useRole, type AppRole } from '@/lib/rbac';
-import { DataProvider, useAuditRecords, useCollection } from '@/store/DataStore';
+import { useAuditRecords, useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 afterEach(() => localStorage.clear());
 

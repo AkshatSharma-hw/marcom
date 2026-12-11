@@ -26,7 +26,7 @@ import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
 import { useWholeLiveDB } from "@/data/useLiveDB";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function MediaChainWatcher() {
   const db = useWholeLiveDB();
@@ -46,7 +46,7 @@ export function MediaChainWatcher() {
   const people = useMemo(() => routablePeople(), []);
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const existingIds = notifications.records.map((n) => n.id);
     const brandName = (id: string) => brandLabel(db.brands, id);
     const items = reserveQueue({
@@ -74,7 +74,7 @@ export function MediaChainWatcher() {
       raised.current.add(notice.id);
       notifications.createIn(notice);
     }
-  }, [db.brands, edb, segments, lines, channels, splits, limits, signoffs, uploads, audiences, connectors, runs, people, notifications]);
+  }), [db.brands, edb, segments, lines, channels, splits, limits, signoffs, uploads, audiences, connectors, runs, people, notifications]);
 
   return null;
 }

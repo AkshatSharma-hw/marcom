@@ -226,7 +226,7 @@ export function ProfilesTab({ env }: { env: AccessEnv }) {
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        A sample person for every role in the organizational structure. Open a profile to read their rights, their limits and what is still proposed, and to sign in as them.
+        A sample person for every role in the organizational structure. Open a profile to read their rights, their limits and what is still proposed. The Platform Admin can also view the app as them, read only.
       </p>
       <Tabs defaultValue="directory">
         <TabsList>

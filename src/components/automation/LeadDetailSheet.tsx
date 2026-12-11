@@ -86,7 +86,7 @@ export function LeadDetailSheet({ env, lead, person, onClose }: { env: Automatio
 
           <DetailSection title="From MQL to a sales answer" chip={sla ? `Target ${sla.targetHours} h` : undefined}>
             <WorkflowPreview steps={steps} label={`Route of ${person.name} from MQL to a sales answer`} orientation="vertical" />
-            <p className="text-xs text-muted-foreground">Times are on the simulated clock. A response is a simulated Salesforce event.</p>
+            <p className="text-xs text-muted-foreground">A response is a Salesforce event.</p>
           </DetailSection>
         </div>
       </SheetContent>

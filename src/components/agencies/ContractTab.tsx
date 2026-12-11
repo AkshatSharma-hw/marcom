@@ -1,5 +1,8 @@
 /** FR-X5.01. The agency's record as it stands, on its own page. */
 
+import { useState } from "react";
+
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { Button } from "@/components/ui/button";
 import { CardHeading } from "@/components/platform/CardHeading";
 import { Card, CardContent } from "@/components/ui/card";
@@ -10,6 +13,10 @@ import type { AgenciesEnv } from "./useAgenciesEnv";
 
 export function ContractTab({ env, record, onEdit }: { env: AgenciesEnv; record: AgencyRecord; onEdit: () => void }) {
   const dateOf = (iso: string) => (iso ? fmtDate(iso) : "None set");
+  /* Report R30: a rate change waits on someone other than the person who raised it. */
+  const [deciding, setDeciding] = useState<"Approved" | "Rejected" | null>(null);
+  const pending = record.pendingFeeTerms;
+  const mayDecide = pending !== undefined && env.rateChangeBlock(record) === null;
   const facts = [
     { label: "Contract reference", value: <ContractCell record={record} /> },
     { label: "Status", value: <AgencyStatusBadge status={record.status} /> },
@@ -18,7 +25,25 @@ export function ContractTab({ env, record, onEdit }: { env: AgenciesEnv; record:
     { label: "Major partner", value: record.majorPartner ? "Yes: the CMO decides its status" : "No" },
     { label: "Renewal date", value: dateOf(record.renewalDate) },
     { label: "Exit date", value: dateOf(record.exitDate) },
-    { label: "Fee terms", value: record.feeTerms },
+    {
+      label: "Fee terms",
+      value: (
+        <span className="block space-y-1">
+          <span className="block">{record.feeTerms}</span>
+          {pending && (
+            <span className="block text-xs text-muted-foreground" data-testid="rate-change-pending">
+              Rate change waiting on approval by the CMO or procurement: {pending.terms}. Raised by {env.personName(pending.raisedByStakeholderId)}.
+            </span>
+          )}
+          {mayDecide && (
+            <span className="flex gap-1">
+              <Button size="sm" onClick={() => setDeciding("Approved")}>Approve rate change</Button>
+              <Button size="sm" variant="outline" onClick={() => setDeciding("Rejected")}>Reject rate change</Button>
+            </span>
+          )}
+        </span>
+      ),
+    },
   ];
 
   return (
@@ -56,6 +81,17 @@ export function ContractTab({ env, record, onEdit }: { env: AgenciesEnv; record:
         </CardContent>
       </Card>
       <p className="text-xs text-muted-foreground">{ROLE_NOTE}</p>
+      <DecisionConfirm
+        open={deciding !== null}
+        verb={deciding === "Approved" ? "Approve" : "Reject"}
+        object={`the rate change for ${record.name}`}
+        consequence={deciding === "Approved" ? `The fee terms become: ${pending?.terms ?? ""}` : "The fee terms stay as they are, and the person who raised it reads your reason."}
+        onCancel={() => setDeciding(null)}
+        onConfirm={(note) => {
+          if (deciding) env.decideRateChange(record, deciding, note);
+          setDeciding(null);
+        }}
+      />
     </div>
   );
 }

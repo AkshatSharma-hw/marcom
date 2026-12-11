@@ -25,10 +25,18 @@ TabsList.displayName = TabsPrimitive.List.displayName;
 
 const TabsTrigger = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.Trigger>,
-  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>
->(({ className, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger> & {
+    /**
+     * Testing report R67. For a tab row that switches a view or a filter and renders
+     * no TabsContent: Radix would point aria-controls at a panel that never exists,
+     * which axe reports as a critical invalid ARIA value. The attribute is dropped.
+     */
+    noPanel?: boolean;
+  }
+>(({ className, noPanel, ...props }, ref) => (
   <TabsPrimitive.Trigger
     ref={ref}
+    {...(noPanel ? { "aria-controls": undefined } : {})}
     className={cn(
       "-mb-px inline-flex items-center justify-center whitespace-nowrap rounded-t-sm border-b-2 border-transparent px-0.5 py-1.5 text-sm font-medium ring-offset-background transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50",
       className,

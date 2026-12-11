@@ -771,7 +771,7 @@ export default function ApprovalDetail() {
                         to={`/approvals/${a.id}`}
                         className="text-sm text-info hover:underline"
                       >
-                        {stageName(a.workflowStageId)}
+                        {a.stageLabel ?? stageName(a.workflowStageId)}
                       </Link>
                       <span className="block text-xs text-muted-foreground">
                         {a.id} · {approverName(a.approverStakeholderId)} · due{" "}

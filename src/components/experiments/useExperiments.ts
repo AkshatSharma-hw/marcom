@@ -6,10 +6,10 @@
 
 import { getEnterpriseDB } from "@/data/enterprise";
 import {
-  GOVERNANCE_COLLECTION, canApprove, canApproveEarlyStop, canClose, canRunTest, canSeeTest, canStop, canStopTest,
+  GOVERNANCE_COLLECTION, canApproveEarlyStop, canClose, canRunTest, canSeeTest, canStop, canStopTest,
   draftBrandIds, fieldsFromDraft, getExperimentsSeed, governanceFor, isMaterialEdit, launchBlockers,
-  launchPatch, newTestFromDraft, scopeText, stopNotices, stopPatch, stopRequestNotices, testBrandIds, testInScope, validateStopReason,
-  withApproval,
+  launchNotices, launchPatch, newTestFromDraft, scopeText, stopNotices, stopPatch, stopRequestNotices, testBrandIds, testInScope, validateStopReason,
+  approvalWaitingOn, decideTestApproval, testApprovalBlock, withApproval,
   type ApprovalKind, type LaunchBlocker, type RegistryContext, type TestDraft, type TestGovernance,
   type TestScope,
 } from "@/data/enterprise/experiments";
@@ -18,7 +18,8 @@ import {
   type LoopTest, type Program, type ProgramDecision,
 } from "@/data/enterprise/loop";
 import { businessModelOf } from "@/data/enterprise";
-import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
+import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 import { routablePeople } from "@/data/enterprise/access";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
@@ -27,6 +28,7 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useExperiments() {
   const seed = getExperimentsSeed();
@@ -43,7 +45,7 @@ export function useExperiments() {
   const programs = useHeldCollection<Program>(LOOP_COLLECTIONS.programs, loop.programs).records;
 
   /* The signed-in person, so one of two people in a role acts as themselves (EXP-001). */
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   /* Not held: bell items reach people whatever they hold. */
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const notify = (notices: readonly Notification[]) => {
@@ -87,7 +89,7 @@ export function useExperiments() {
     const additionalBrandIds = draft.additionalBrandIds;
     if (!existing) {
       const id = tests.createIn(newTestFromDraft(draft), "EXP-");
-      writeGovernance(id, { additionalBrandIds, approvals: [] });
+      writeGovernance(id, { additionalBrandIds, approvals: [], ...(me ? { createdByStakeholderId: me.id } : {}) });
       return { id, approvalsCleared: false };
     }
     const fields = fieldsFromDraft(draft);
@@ -98,17 +100,34 @@ export function useExperiments() {
     return { id: existing.id, approvalsCleared: material && before.approvals.length > 0 };
   };
 
-  const approve = (test: LoopTest, kind: ApprovalKind): void => {
-    if (!canApprove(kind, role)) return;
-    writeGovernance(test.id, {
-      approvals: withApproval(governanceOf(test.id), { kind, role, approvedBy: actorName, approvedOn: TODAY }),
-    });
+  /* Report R38: the role of whoever designed the test, so a CMO's own design goes up to the Chief Executive. */
+  const designerRoleOf = (test: LoopTest): string | undefined => {
+    const designer = governanceOf(test.id).createdByStakeholderId ?? test.ownerStakeholderId;
+    return db.stakeholders.find((s) => s.id === designer)?.role;
   };
+  const actorRef = { id: me?.id ?? "", role, name: actorName };
+  /** Report R38. Who a sign-off waits on: the Chief Executive where the CMO designed the test. */
+  const waitingOn = (test: LoopTest, kind: ApprovalKind): string => approvalWaitingOn(kind, designerRoleOf(test));
+  /** Report R38, R39. Why this person cannot decide this sign-off, or null. */
+  const approvalBlockOf = (test: LoopTest, kind: ApprovalKind): string | null =>
+    testApprovalBlock(kind, test, governanceOf(test.id), actorRef, designerRoleOf(test));
+  /** Report R38, R39. Approve, send back or reject one sign-off. Returns the refusal, or null. */
+  const decideApproval = (test: LoopTest, kind: ApprovalKind, verdict: ReviewVerdict, note = ""): string | null => {
+    const result = decideTestApproval(kind, verdict, test, governanceOf(test.id), actorRef, note, designerRoleOf(test));
+    if (result.ok === false) return result.error;
+    writeGovernance(test.id, result.patch);
+    return null;
+  };
+  const approve = (test: LoopTest, kind: ApprovalKind): string | null => decideApproval(test, kind, "Approved");
 
   /** Returns what stopped the launch. An empty list means it went ahead. */
   const launch = (test: LoopTest, overrideReason: string): LaunchBlocker[] => {
     const blockers = launchBlockers({ ...test, overrideReason }, governanceOf(test.id), modelsOf(test));
-    if (blockers.length === 0 && canRun(test)) tests.updateIn(test.id, launchPatch(test, overrideReason));
+    if (blockers.length === 0 && canRun(test)) {
+      tests.updateIn(test.id, launchPatch(test, overrideReason));
+      /* XC-001 (U-59): the owner, the brand owners and the analyst hear that the test is live. */
+      notify(launchNotices(test, brandIdsOf(test), actor, routablePeople(), DEMO_NOW_ISO));
+    }
     return blockers;
   };
 
@@ -142,7 +161,7 @@ export function useExperiments() {
   };
 
   return {
-    seed, db, edb, role, me, myBrandIds, actorName, programs, decisions, context,
+    seed, db, edb, role, me, myBrandIds, actorName, programs, decisions, context, waitingOn,
     tests: tests.records, visible, scoped,
     scopeLabel: scopeText(scope, db),
     /** Role alone: whether this person designs tests at all. */
@@ -150,7 +169,7 @@ export function useExperiments() {
     governanceOf, brandIdsOf, modelsOf, canRun, kpiOf,
     kpiName: (id: string) => kpiOf(id)?.name ?? id,
     directionOf: (id: string) => kpiOf(id)?.direction ?? ("up" as const),
-    saveDraft, approve, launch, stop, requestStop, mayStop, mayRequestStop, approveEarlyStop, close,
+    saveDraft, approve, approvalBlockOf, decideApproval, launch, stop, requestStop, mayStop, mayRequestStop, approveEarlyStop, close,
   };
 }
 

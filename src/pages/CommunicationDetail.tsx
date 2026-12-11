@@ -67,6 +67,7 @@ import { blockerFor } from "@/data/selectors/blockerSelectors";
 import { isPastOnDemoClock } from "@/data/selectors/campaignSelectors";
 import { originOf, type OriginInfo } from "@/data/selectors/originSelectors";
 import { useRole } from "@/lib/rbac";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 import { withOrgRights } from "@/lib/orgRoles";
 import { agencyScopeForRole } from "@/lib/agencyScope";
 import { fmtDate, plural } from "@/lib/format";
@@ -319,7 +320,8 @@ export default function CommunicationDetail() {
   // agency, or through a draft they own. Same predicate as the list, so a page
   // cannot become a way around the list's scoping.
   const agencyScope = agencyScopeForRole(db, role);
-  const stakeholder = db.stakeholders.find((s) => s.role === role);
+  /* The signed-in person, so the owner of a draft they created is recognised as its owner. */
+  const stakeholder = signedInPersonIn(db.stakeholders, role, userId);
   const inAgencyScope =
     !agencyScope ||
     (comm !== undefined &&
@@ -387,6 +389,9 @@ export default function CommunicationDetail() {
     db.channels.find((ch) => ch.id === cid)?.name ?? cid;
   const channelKind = (cid: string): string =>
     db.channels.find((ch) => ch.id === cid)?.channelKind ?? "channel";
+  /* XC-012: "Employee intranet send, Nov 1", not "intranet · CHX-040". */
+  const sendLabel = (x: ChannelExecution): string =>
+    `${channelName(x.channelId)} send${x.scheduledAt ? `, ${new Date(x.scheduledAt).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}` : ""}`;
 
   /* The preview. It is drawn in the frame of each channel kind the record is
      sent on, from the copy the record holds: its own body, or where it has
@@ -923,7 +928,8 @@ export default function CommunicationDetail() {
                       <StatusBadge status={content.status} />
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
-                      {content.contentType} · {content.id}
+                      <span className="capitalize">{content.contentType}</span>{" "}
+                      <span className="font-mono text-[10px]">{content.id}</span>
                     </div>
                     <BlockerLine
                       blocker={blockerFor(db, "Content", content.id, content.status)}
@@ -1073,8 +1079,9 @@ export default function CommunicationDetail() {
                   end={sendWindow.end}
                   rows={datedExecutions.map((x) => ({
                     id: x.id,
-                    label: channelName(x.channelId),
-                    sub: `${channelKind(x.channelId)} · ${x.id}`,
+                    /* XC-012: the send by name and date; the execution id is secondary text. */
+                    label: sendLabel(x),
+                    sub: x.id,
                     bars: [],
                     milestones: [
                       /* COMM-009: a frozen send's pending execution is held, with a grey marker. */
@@ -1128,8 +1135,8 @@ export default function CommunicationDetail() {
                     {executions.map((x) => (
                       <TableRow key={x.id}>
                         <TableCell className="font-medium">
-                          {channelName(x.channelId)}
-                          <div className="mt-0.5 font-mono text-xs font-normal text-muted-foreground">
+                          {sendLabel(x)}
+                          <div className="mt-0.5 font-mono text-[10px] font-normal text-muted-foreground">
                             {x.id}
                           </div>
                         </TableCell>

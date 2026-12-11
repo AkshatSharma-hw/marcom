@@ -94,6 +94,7 @@ import {
   gapPct,
   goalAttainment,
   isGapBreached,
+  livePlanYear,
   parseTargetCsv,
   requestsBlockingFocusRemoval,
   resolveCascade,
@@ -104,6 +105,10 @@ import {
   type TargetImportResult,
 } from "@/data/enterprise/strategy";
 import { getPlanningSeed, type PlanLine } from "@/data/enterprise/planning";
+import {
+  FINANCE_COLLECTIONS, getFinanceSeed, nextFinanceId, planningRevenue, revenueTotalChange, standingTotal, totalChangeNotices, type TotalChange,
+} from "@/data/enterprise/finance";
+import { routablePeople } from "@/data/enterprise/access";
 import { canModelScenarios, seededScenarios, targetOwnerOptions, visibleScenarios } from "@/data/enterprise/strategyPack";
 import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
 import { getSeedDB } from "@/data/seed";
@@ -192,9 +197,9 @@ function CascadeTab({
   const root = nodes.find((n) => n.parentId === null);
   if (!root) return null;
 
-  const owners = [...new Set(nodes.map((n) => n.ownerStakeholderId))]
-    .map((id) => stakeholders.find((s) => s.id === id))
-    .filter((s): s is Stakeholder => Boolean(s));
+  /* U-01 (STRAT-004): the drop targets are the owners the picker offers, not whoever owns a
+     row today, so a drag cannot hand a target to a role the picker would refuse. */
+  const owners = targetOwnerOptions(stakeholders);
 
   const rows: { node: CascadeNode; depth: number }[] = [];
   const walk = (node: CascadeNode, depth: number): void => {
@@ -393,6 +398,7 @@ function CascadeTab({
             {owners.map((owner) => (
               <div
                 key={owner.id}
+                data-testid={`owner-drop-${owner.id}`}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={() => {
                   const node = dragged ? byId.get(dragged) : undefined;
@@ -1633,7 +1639,7 @@ function ImportTab({
 export default function StrategyPage() {
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role, currentUser } = useRole();
+  const { role, currentUser, userId } = useRole();
   const canEdit = canEditGoals(role);
 
   const focusCol = useHeldCollection<FocusArea>("strategy.focusAreas", edb.focusAreas);
@@ -1645,6 +1651,8 @@ export default function StrategyPage() {
   const scenarioSeed = useMemo(() => seededScenarios(), []);
   const scenariosCol = useHeldCollection<CascadeScenario>("strategy.scenarios", scenarioSeed);
   const importedCol = useHeldCollection<FinanceTarget>("strategy.financeTargets", NO_FINANCE_TARGETS);
+  const financeSeed = getFinanceSeed();
+  const totalChangesCol = useHeldCollection<TotalChange>(FINANCE_COLLECTIONS.totalChanges, financeSeed.totalChanges);
   const settingsCol = useHeldCollection<{ id: string; value: number }>("strategy.settings", THRESHOLD_SEED);
   const requests = useHeldCollection<IntakeRequest>("intakeRequests", edb.intakeRequests).records;
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
@@ -1708,6 +1716,8 @@ export default function StrategyPage() {
   const importTargets = (result: TargetImportResult): void => {
     /* A row the preview refused, such as one for another plan year, never reaches the cascade. */
     const accepted = result.rows.filter((row) => !row.error);
+    /* Report R23: the overrides as they will stand, so the revenue the import moves to is known. */
+    const after = new Map(overridesCol.records.map((o) => [o.id, o.target]));
     for (const row of accepted) {
       const id = importedCol.createIn(
         toFinanceTarget(row, `FTG-${importedCol.records.length + row.row}`),
@@ -1718,6 +1728,7 @@ export default function StrategyPage() {
       const brandNodes = liveNodes.filter((n) => n.level === "brand" && n.refId === imported.brandId);
       const shares = splitExact(imported.target, brandNodes.map((n) => n.target));
       brandNodes.forEach((node, index) => {
+        after.set(node.id, shares[index]);
         if (overridesCol.records.some((o) => o.id === node.id)) {
           overridesCol.updateIn(node.id, { target: shares[index] });
         } else {
@@ -1725,7 +1736,28 @@ export default function StrategyPage() {
         }
       });
     }
-    toast.success(`Imported ${accepted.length} target${accepted.length === 1 ? "" : "s"}`);
+    /* Report R23: the approved marketing total does not move with the revenue. The import
+       raises a change on it for the CFO, who decides it on /finance Total. */
+    const standing = standingTotal(edb.cascadeNodes, new Map(overridesCol.records.map((o) => [o.id, o.target])), totalChangesCol.records);
+    const raised = revenueTotalChange({
+      id: nextFinanceId("TCH", totalChangesCol.records),
+      fiscalYear: financeSeed.totalChanges[0]?.fiscalYear ?? livePlanYear(),
+      changes: totalChangesCol.records,
+      standing,
+      revenue: planningRevenue(edb.cascadeNodes, after),
+      proposerId: userId,
+      money: fmtCurrency,
+    });
+    if (raised) {
+      totalChangesCol.createIn(raised);
+      for (const n of totalChangeNotices(raised, "proposed", {
+        people: routablePeople(), revenue: standing.revenue, money: fmtCurrency,
+        existingIds: new Set(notifications.records.map((x) => x.id)), actorId: userId,
+      })) notifications.createIn(n);
+    }
+    toast.success(`Imported ${accepted.length} target${accepted.length === 1 ? "" : "s"}`, {
+      description: raised ? `The marketing total stays at ${fmtCurrency(standing.total)} until the CFO decides ${raised.id}.` : undefined,
+    });
   };
 
   return (

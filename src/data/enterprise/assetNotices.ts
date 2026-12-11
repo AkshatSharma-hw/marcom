@@ -15,6 +15,7 @@
 
 import type { Notification, NotifKind } from '@/data/types';
 import { fmtDate, fmtDateShort } from '@/lib/format';
+import { notify } from '@/lib/notifyItem';
 
 /** Ids: request, decision, placement and rights expiry. NotificationPopover routes on them. */
 export const ASSET_REQUEST_PREFIX = 'NTF-ASTREQ-';
@@ -25,6 +26,7 @@ export const ASSET_RIGHTS_PREFIX = 'NTF-ASTRX-';
 /** Rights that end within this many days are warned about. */
 export const RIGHTS_WARNING_DAYS = 60;
 
+/* XC-001: every asset bell item is built by the shared builder. */
 const bell = (
   id: string,
   recipientStakeholderId: string,
@@ -32,18 +34,7 @@ const bell = (
   assetId: string,
   message: string,
   at: string,
-): Notification => ({
-  id,
-  recipientStakeholderId,
-  notifKind,
-  subjectEntity: 'Asset',
-  subjectId: assetId,
-  message,
-  read: false,
-  at,
-  createdAt: at,
-  updatedAt: at,
-});
+): Notification => notify({ id, to: recipientStakeholderId, kind: notifKind, subjectEntity: 'Asset', subjectId: assetId, message, at });
 
 const sentence = (text: string): string => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
@@ -174,8 +165,40 @@ export function rightsExpiryNotices(
     const n = a.liveCampaignCount;
     const use = n === 0 ? 'no live item uses it' : `used on ${n} live item${n === 1 ? '' : 's'}`;
     const message = `${a.assetId} rights expire ${fmtDate(a.expiryDate)}; ${use}.`;
+    /* XC-001: stamped when the asset entered the warning window (the event), never later than now. */
+    const entered = new Date(Date.parse(a.expiryDate) - RIGHTS_WARNING_DAYS * 86_400_000).toISOString().replace('.000Z', 'Z');
+    const when = entered < at ? entered : at;
     return recipients([a.uploaderId, a.brandOwnerId, ...a.liveCampaignOwnerIds], '')
       .filter((id) => !alreadyTold(a.assetId, id))
-      .map((id) => bell(`${ASSET_RIGHTS_PREFIX}${a.assetId}-${a.expiryDate}-${id}`, id, 'asset-expiry', a.assetId, message, at));
+      .map((id) => bell(`${ASSET_RIGHTS_PREFIX}${a.assetId}-${a.expiryDate}-${id}`, id, 'asset-expiry', a.assetId, message, when));
   });
+}
+
+/** DAM-007. An uploader's request that the DAM manager retire an asset. */
+export const ASSET_RETIRE_ASK_PREFIX = 'NTF-ASTRET-';
+
+/**
+ * DAM-007. "Graphic Designer, Enterprise Marketing asks you to retire AST-009
+ * hearth-tea-zero-sugar-label-closeup.jpg. Reason: …" One request per asset and person:
+ * asking again is the same item.
+ */
+export function retirementRequestNotice(input: {
+  assetId: string;
+  filename: string;
+  actorId: string;
+  actorName: string;
+  damManagerId?: string;
+  reason: string;
+  at: string;
+}): Notification | null {
+  const [to] = recipients([input.damManagerId], input.actorId);
+  if (!to) return null;
+  return bell(
+    `${ASSET_RETIRE_ASK_PREFIX}${input.assetId}-${input.actorId}`,
+    to,
+    'assignment',
+    input.assetId,
+    `${input.actorName} asks you to retire ${input.assetId} ${input.filename}. Reason: ${sentence(input.reason)}`,
+    input.at,
+  );
 }

@@ -258,7 +258,9 @@ export const HOME_OF: Readonly<Partial<Record<AppRole, HomeSpec>>> = {
       d('audienceSyncsFailed', 'Audience syncs failed', '/customers', 0),
     ],
   },
-  'Regional Retail Manager': { route: '/dashboard', drivers: REGIONAL_RETAIL },
+  /* XC-008, decided: the Regional Retail Manager and the VPs hold no Command center right, so
+     they keep their own landing page and their home sits on top of it there. */
+  'Regional Retail Manager': { route: '/planning', drivers: REGIONAL_RETAIL },
   'Regional Marketing Lead': {
     route: '/dashboard',
     drivers: [...REGIONAL_RETAIL, d('localizationDueThisWeek', 'Localization tasks due this week', '/localization', 0)],
@@ -288,7 +290,7 @@ export const HOME_OF: Readonly<Partial<Record<AppRole, HomeSpec>>> = {
     ],
   },
   'VP of Brand': {
-    route: '/dashboard',
+    route: '/strategy',
     drivers: [
       d('waitingOnMe', 'Waiting for my signature', '/approvals', 0),
       d('assetsBlocked', 'Assets blocked', '/dam', 0),
@@ -298,7 +300,7 @@ export const HOME_OF: Readonly<Partial<Record<AppRole, HomeSpec>>> = {
     ],
   },
   'VP of Digital Marketing': {
-    route: '/dashboard',
+    route: '/strategy',
     drivers: [
       d('mediaSpendVsPlan', 'Media spend vs plan', '/adtech'),
       d('costPerConversion', 'Conversions and cost per conversion', '/adtech'),
@@ -308,7 +310,7 @@ export const HOME_OF: Readonly<Partial<Record<AppRole, HomeSpec>>> = {
     ],
   },
   'VP of Retail': {
-    route: '/dashboard',
+    route: '/strategy',
     drivers: [
       d('numericDistribution', 'Numeric distribution', '/accounts'),
       d('sellThrough', 'Retail sell-through', '/accounts'),

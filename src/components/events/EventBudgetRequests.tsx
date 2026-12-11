@@ -18,6 +18,7 @@ import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
 import { canSeeBudgetLine } from "@/lib/budgetAccess";
 import { HELD_CURRENCY, fmtMoneyIn } from "@/lib/money";
 import { useRole } from "@/lib/rbac";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function EventBudgetRequests({ eventId }: { eventId: string }) {
   const db = useLiveDB();
@@ -25,7 +26,7 @@ export function EventBudgetRequests({ eventId }: { eventId: string }) {
   const requests = useHeldCollection<PlanRequest>("intakeRequests", getEnterpriseDB().intakeRequests);
   const rows = requestsForEvent(eventId, requests.records);
   if (rows.length === 0) return null;
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const personName = (id: string) => db.stakeholders.find((s) => s.id === id)?.name ?? id;
   const seesAmount = (r: PlanRequest) => canSeeBudgetLine(role) || r.requesterStakeholderId === me?.id || r.ownerStakeholderId === me?.id;
 

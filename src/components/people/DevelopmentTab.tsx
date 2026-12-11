@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/marcomm/EmptyState";
 import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
 import { DataList, type Column } from "@/components/programs/DataList";
 import {
-  canApprovePlan, canEditPlan, canSharePlan, planApproverOf, planSentNotices, reviewState, skillName, submitPlanBlock,
+  canApprovePlan, canEditPlan, canSharePlan, planApprovedNotices, planApproverOf, planSentNotices, reviewState, skillName, submitPlanBlock,
   type DevelopmentPlan, type PlanStatus,
 } from "@/data/enterprise/people";
 import { getSeedDB } from "@/data/seed";
@@ -53,7 +53,10 @@ export function DevelopmentTab({ env, onOpen }: { env: PeopleEnv; onOpen: (perso
     toast.success(`Plan for ${name(plan)} sent to HR${approver ? `: ${approver.name} approves it` : ""}`);
   };
   const approve = (plan: DevelopmentPlan) => {
+    if (!canApprovePlan(actor, plan)) return;
     env.plans.updateIn(plan.id, { status: "Approved", approvedById: actor.personId, approvedOn: TODAY });
+    /* U-73: the line manager who sent it, and the person, hear it was approved. */
+    for (const notice of planApprovedNotices({ plan, approverId: actor.personId, lineManagers, people: env.seed.people })) notifications.createIn(notice);
     toast.success(`Plan for ${name(plan)} approved`);
   };
 

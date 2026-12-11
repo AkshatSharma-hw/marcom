@@ -98,7 +98,9 @@ describe('CRE-003 rules: who a brief goes to, who works on concepts, who makes t
 
   it('the Creative Lead works on concepts on its brands only; a Graphic Designer only once assigned', () => {
     expect(canWorkOnConcepts(actorOf(CREATIVE_LEAD), BRIEF)).toBe(true);
-    expect(canWorkOnConcepts(actorOf(CREATIVE_LEAD), { ...BRIEF, brandId: HEARTH_TEA })).toBe(false);
+    /* N3 (report of 7 Dec): the Creative Lead now holds every Meridian brand with claims to sign,
+       Hearth Tea included, so a brand outside its grants stands in for "not its brand". */
+    expect(canWorkOnConcepts({ ...actorOf(CREATIVE_LEAD), brandIds: actorOf(CREATIVE_LEAD).brandIds.filter((b) => b !== HEARTH_TEA) }, { ...BRIEF, brandId: HEARTH_TEA })).toBe(false);
     expect(canWorkOnConcepts(actorOf(CREATIVE_LEAD), { ...BRIEF, stage: 'Closed' })).toBe(false);
     expect(canWorkOnConcepts(actorOf(DESIGNER), BRIEF)).toBe(false);
     expect(canWorkOnConcepts(actorOf(DESIGNER), { ...BRIEF, assigneeStakeholderId: DESIGNER })).toBe(true);

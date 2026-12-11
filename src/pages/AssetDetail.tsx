@@ -27,6 +27,7 @@ import { Link, useParams } from "react-router-dom";
 import { Images, ShieldCheck } from "lucide-react";
 
 import { useLiveDB } from "@/data/useLiveDB";
+import { corporateAssetLabel } from "@/data/enterprise/channelCreative";
 import { assetImpact } from "@/data/selectors";
 import { EXPIRY_WARNING_DAYS, daysUntil } from "@/lib/assetRights";
 import { ExpiryChip } from "@/components/marcomm/ExpiryChip";
@@ -233,6 +234,8 @@ export default function AssetDetail() {
 
   const brand = db.brands.find((b) => b.id === asset.brandId);
   const brandLabel = brand?.name ?? asset.brandId;
+  /* ASSET-007: a company asset reads as the company's, not the brand the seed files it under. */
+  const ownerLabel = corporateAssetLabel(asset.id) ?? brandLabel;
   const status = register.statusOf(asset).status;
   const blocker = blockerFor(db, "Asset", asset.id, status);
   const origin = originOf(db, "Asset", asset.id);
@@ -294,7 +297,7 @@ export default function AssetDetail() {
 
   const facts: { label: string; value: React.ReactNode; title?: string }[] = [
     { label: "Media type", value: asset.mediaType, title: asset.mediaType },
-    { label: "Brand", value: brandLabel, title: brandLabel },
+    { label: "Brand", value: ownerLabel, title: ownerLabel },
     {
       label: "Rights expiry",
       value: rightsExpiry ? (
@@ -346,7 +349,7 @@ export default function AssetDetail() {
         entity="Asset"
         id={asset.id}
         title={asset.filename}
-        description={`${asset.mediaType} · ${brandLabel}`}
+        description={`${asset.mediaType} · ${ownerLabel}`}
         status={status}
         blocker={blocker}
         backTo="/assets"

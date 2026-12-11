@@ -226,8 +226,10 @@ describe('Scorecard page on Meridian', () => {
     await drawn();
     expect(screen.getByRole('tab', { name: 'Brand comparison' })).toBeInTheDocument();
     cleanup();
-    const homeCare = personOf((p) => p.name === 'Brand Manager, Home Care');
-    localStorage.setItem('marcomm-user', homeCare.id);
+    /* Testing report R19 seats Brightwash beside Sparkle Dish on the Home Care Brand Manager,
+       so the one-brand view is the Beauty & Personal Care Brand Manager's (Silk Hair). */
+    const oneBrand = personOf((p) => p.name === 'Brand Manager, Beauty & Personal Care');
+    localStorage.setItem('marcomm-user', oneBrand.id);
     mountPage(ScorecardPage, '/scorecard?tab=compare', 'Brand Manager');
     await drawn();
     expect(screen.queryByRole('tab', { name: 'Brand comparison' })).not.toBeInTheDocument();

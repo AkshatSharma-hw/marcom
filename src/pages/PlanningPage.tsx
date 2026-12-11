@@ -5,6 +5,7 @@
  */
 
 import { csvCell, fmtMoneyIn, HELD_CURRENCY } from "@/lib/money";
+import { amountFieldLabel, heldFromAmountText, shownAmountText } from "@/lib/approvalLimits";
 import { MASKED_FIELD } from "@/lib/restricted";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { canSeeBudgetLine } from "@/lib/budgetAccess";
@@ -58,14 +59,15 @@ import { businessModelOf, channelsForBrand, getEnterpriseDB, SCORE_CRITERIA } fr
 import type { FocusArea, Goal, IntakeStatus } from "@/data/enterprise";
 import {
   COMMITTED_WARNING_PCT, INTAKE_REQUIRED_FIELDS, MAX_TASK_HOURS, PLAN_APPROVER_ROLE, SCORE_CRITERION_LABELS, YEAR_TO_DATE,
-  actualsFromExtract, annualPlan, applyWeightChange, approverCandidates, budgetRow, canEditRequest,
-  changedRequestFields, changedTasks, closedPeriods, decideChangeRequest, describePatch,
+  actualsFromExtract, annualPlan, applyWeightChange, approverCandidates, budgetRow, canEditRequest, changeApproverFor, NO_CHANGE_APPROVER,
+  changeAmount, changedRequestFields, changedTasks, closedPeriods, decideChangeRequest, describePatch, isApprovedRequest, plannedAmountProblem, reapprovalOf, spentOnLine,
+  toleranceFor,
   changeAppliedNotices, changeAwaitsReview, changeDecisionNotices, changeWaitsOn, mediaReviewerFor, reviewChangeRequest,
   draftsFor, emptyIntakeForm, focusAreaBrandOf, focusAreasForBrands, formFromRequest, getPlanningSeed, guardPlanEdit, isOpenRequest, lineInScope,
   linePatch, lockPlan, moveTask, nextQuarterStart, openAndAttachLesson, outputTypesFor, overAllocations,
   PLAN_LINE_PARAM, campaignFromLineBlock, personInScope, personasForBrands, personasOf, planEditTarget, planningRights, planningWeeks, quarterLockState, reassignTask, requestWaitingOn,
   requestFromForm, requestInScope, requestScore, requesterOf, resubmitRefusal, scoreRequest, setTaskHours, shiftBrandPriority,
-  unitOfFocusArea, validateChangeRequest, validateIntakeSubmission, validateTolerance,
+  unitOfFocusArea, validateChangeRequest, validateIntakeSubmission,
   validateWeights, weekLoad, weeksOfTask,
 } from "@/data/enterprise/planning";
 import type {
@@ -80,8 +82,10 @@ import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
 import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
+import { ToleranceControl } from "@/components/planning/ToleranceControl";
 import { useSavedViews } from "@/hooks/useSavedViews";
 import { leadReviewFor, type LeadReview } from "@/data/enterprise/orgApproval";
+import { brandTeamOptions } from "@/lib/campaignForm";
 import { usePlanFlow } from "@/components/planning/usePlanFlow";
 import { useBudgetBook } from "@/components/finance/useBudgetBook";
 import { campaignCreateRefusal } from "@/lib/campaignCreate";
@@ -98,6 +102,7 @@ import { nextId } from "@/store/DataStore";
 import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
 import { STORE_BUDGET_COLLECTION, STORE_BUDGET_ROLE, storeBudgetSeed, type StoreBudget } from "@/data/enterprise/storeBudget";
 import { storeIdOfName, storeOfPerson, storeRecords } from "@/data/enterprise/stores";
+import { seededHeldScope } from "@/data/enterprise/access";
 import { OWN_LINE_COLLECTION, chargeLineFor, ownLineSeed, ownLinesOf, type OwnBudgetLine } from "@/data/enterprise/ownBudgetLine";
 import {
   TRADE_MECHANICS, emptyTradeRequest, tradeIntakeForm, tradeRequestErrors, type TradeRequestErrors, type TradeRequestInput,
@@ -474,7 +479,7 @@ function usePlanning() {
       return { leadReview: review, ...(storeId ? { storeId } : {}) };
     },
     weights: weightSets.records[0].weights,
-    tolerance: settings.records[0].tolerancePct,
+    tolerance: toleranceFor(settings.records[0], YEAR_TO_DATE),
     plan,
     person: (id: string) => db.stakeholders.find((s) => s.id === id)?.name ?? flow.people.find((s) => s.id === id)?.name ?? id,
     brand: (id: string) => nameOf(db.brands, id),
@@ -607,6 +612,8 @@ function TradeRequestDialog({ p, onClose }: { p: Planning; onClose: () => void }
 
 function RequestDialog({ p, initial, onClose, onRaise }: { p: Planning; initial: IntakeForm; onClose: () => void; onRaise: (draft: ChangeDraft) => void }) {
   const [form, setForm] = useState(initial);
+  /* Report N2: the budget is typed in the currency the page shows, and held as stored. */
+  const [budgetText, setBudgetText] = useState(initial.requestedBudget ? shownAmountText(initial.requestedBudget) : "");
   const [errors, setErrors] = useState<IntakeErrors>({});
   const [refusal, setRefusal] = useState<string | null>(null);
   const [opened, setOpened] = useState<PostLaunchReview | null>(null);
@@ -636,6 +643,9 @@ function RequestDialog({ p, initial, onClose, onRaise }: { p: Planning; initial:
   const goalOptions = linkableGoals(p.goals).filter((g) =>
     (!form.focusAreaId || g.focusAreaId === form.focusAreaId) && (brandFocusIds.has(g.focusAreaId) || g.id === form.goalId));
   const personaOptions = personasForBrands(p.db.customerPersonas, brandScope, form.personaIds);
+  /* CAMP-002: the owner is the brand's campaign team or the signed-in person, who is the default. */
+  const ownersFor = (brandId: string) => brandTeamOptions(p.db.stakeholders, brandId, [p.actorId, stored?.ownerStakeholderId]);
+  const ownerOptions = ownersFor(form.brandId);
   /* M9.3 is the source of truth, so a review submitted there is suggested here at once. */
   const reviews = useHeldCollection<LearningReview>(LEARNING_COLLECTIONS.reviews, getLearningSeed().reviews).records;
   const suggestions = suggestForIntake(reviews, form.focusAreaId, form.channelKind);
@@ -656,9 +666,14 @@ function RequestDialog({ p, initial, onClose, onRaise }: { p: Planning; initial:
       return;
     }
     const before = formFromRequest(stored, p.seed.requestPersonas);
-    const { regionId: changedRegion, ...patch } = changedRequestFields(before, form);
-    const verdict = guardPlanEdit(stored, patch, p.changes.records);
+    const changed = changedRequestFields(before, form);
+    const { regionId: changedRegion, ...patch } = changed;
+    /* Report R01: an approved request's budget, date or scope goes back for approval. */
+    const verdict = guardPlanEdit({ id: stored.id, locked: Boolean(stored.locked), approved: isApprovedRequest(stored) }, changed, p.changes.records);
     if (verdict.ok === false) return setRefusal(verdict.error);
+    const fundedLine = p.plan.find((l) => l.requestId === stored.id);
+    const belowSpend = patch.requestedBudget !== undefined && fundedLine ? plannedAmountProblem(Number(patch.requestedBudget), spentOnLine(fundedLine, p.seed.commitments)) : null;
+    if (belowSpend) return setRefusal(belowSpend);
     const again = resubmitting && stored.leadReview ? resubmitLeadReview(stored.leadReview, p.actorId, DEMO_NOW_ISO) : null;
     if (again && again.ok === false) return setRefusal(again.error);
     const leadReview = again && again.ok ? { leadReview: again.leadReview } : p.leadReviewOf(form.brandId, status);
@@ -722,7 +737,12 @@ function RequestDialog({ p, initial, onClose, onRaise }: { p: Planning; initial:
               <ul className="mt-1 list-disc pl-5">{errorList.map((e) => <li key={e}>{e}</li>)}</ul>
             </div>
           )}
-          {refusal && <Refusal message={refusal} onRaise={p.rights.canSubmit ? raiseChange : undefined} />}
+          {refusal && <Refusal message={refusal} onRaise={p.rights.canSubmit || p.rights.canEditPlan ? raiseChange : undefined} />}
+          {stored && reapprovalOf(stored.id, p.changes.records) && (
+            <p role="status" data-testid="reapproval-needed" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
+              {reapprovalOf(stored.id, p.changes.records)}: a change to this request waits for approval. The approved {fmtCurrency(stored.requestedBudget)} stands until then.
+            </p>
+          )}
           {stored?.changesRequested && (
             <p role="status" data-testid="changes-requested" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">
               Changes requested by {p.person(stored.changesRequested.by)} on {fmtDate(stored.changesRequested.at)}: {stored.changesRequested.note} Edit the request and submit it again.
@@ -755,6 +775,7 @@ function RequestDialog({ p, initial, onClose, onRaise }: { p: Planning; initial:
                   brandId, outputType: "", channelKind: channelsForBrand(brandId, p.edb).some((c) => c.kind === form.channelKind) ? form.channelKind : "",
                   ...(focusFits ? {} : { focusAreaId: "", goalId: "" }),
                   personaIds: form.personaIds.filter((id) => personasFit.has(id)),
+                  ...(ownersFor(brandId).some((o) => o.id === form.ownerStakeholderId) ? {} : { ownerStakeholderId: p.actorId }),
                 });
               }} />
           </Field>
@@ -784,11 +805,16 @@ function RequestDialog({ p, initial, onClose, onRaise }: { p: Planning; initial:
           <Field id="req-channel" label="Channel" required={marked("channelKind")} error={errors.channelKind}>
             <Pick id="req-channel" disabled={readOnly} value={form.channelKind} placeholder="Choose a channel" options={channels.map((c) => ({ value: c.kind, label: c.name }))} onChange={(channelKind) => update({ channelKind })} />
           </Field>
-          <Field id="req-budget" label="Requested budget" required={marked("requestedBudget")} error={errors.requestedBudget}>
-            <Input id="req-budget" type="number" min={0} value={form.requestedBudget || ""} onChange={(e) => update({ requestedBudget: Number(e.target.value) })} />
+          <Field id="req-budget" label={amountFieldLabel("Requested budget")} required={marked("requestedBudget")} error={errors.requestedBudget}>
+            <Input id="req-budget" inputMode="decimal" value={budgetText}
+              onChange={(e) => {
+                setBudgetText(e.target.value);
+                const held = heldFromAmountText(e.target.value, initial.requestedBudget || undefined);
+                update({ requestedBudget: Number.isNaN(held) ? 0 : held });
+              }} />
           </Field>
           <Field id="req-owner" label="Owner" required={marked("ownerStakeholderId")} error={errors.ownerStakeholderId}>
-            <Pick id="req-owner" disabled={readOnly} value={form.ownerStakeholderId} placeholder="Choose an owner" options={p.db.stakeholders.filter((s) => !s.agencyId).map((s) => ({ value: s.id, label: `${s.name}, ${s.role}` }))} onChange={(ownerStakeholderId) => update({ ownerStakeholderId })} />
+            <Pick id="req-owner" disabled={readOnly} value={form.ownerStakeholderId} placeholder="Choose an owner" options={ownerOptions.map((s) => ({ value: s.id, label: `${s.name}, ${s.role}` }))} onChange={(ownerStakeholderId) => update({ ownerStakeholderId })} />
           </Field>
           <Field id="req-date" label="Required by" required={marked("requiredBy")} error={errors.requiredBy}>
             <Input id="req-date" type="date" value={form.requiredBy} onChange={(e) => update({ requiredBy: e.target.value })} />
@@ -981,6 +1007,7 @@ function IntakeTab({ p, onRaise }: { p: Planning; onRaise: (draft: ChangeDraft) 
       <Card>
         <CardHeading
           title="My drafts"
+          level={2}
           right={
             <>
               <CountChip>{plural(drafts.length, "draft")}</CountChip>
@@ -989,7 +1016,6 @@ function IntakeTab({ p, onRaise }: { p: Planning; onRaise: (draft: ChangeDraft) 
           className="pb-2"
         />
         <CardContent className="space-y-2">
-          <p className="text-xs text-muted-foreground">Drafts are kept in this browser. The demo has no backend, so they do not reach your other devices.</p>
           {drafts.length === 0 ? (
             <p className="text-sm text-muted-foreground">You have no drafts.</p>
           ) : (
@@ -1396,11 +1422,15 @@ function OverList({ people }: { people: OverAllocatedPerson[] }) {
 
 function LineDialog({ p, line, onClose, onRaise }: { p: Planning; line: PlanLine; onClose: () => void; onRaise: (draft: ChangeDraft) => void }) {
   const [name, setName] = useState(line.name);
-  const [planned, setPlanned] = useState(line.planned);
+  /* Report N2: typed in the currency the line is shown in, named on the field; held as stored. */
+  const [plannedText, setPlannedText] = useState(shownAmountText(line.planned));
+  const planned = heldFromAmountText(plannedText, line.planned);
   const [refusal, setRefusal] = useState<string | null>(null);
   const target = planEditTarget(line);
   const patch = linePatch(line, { name, planned });
-  const invalid = !name.trim() || !(planned > 0);
+  /* Report R01: a line is never cut below what is spent or committed on it, and stays within the ceiling. */
+  const amountError = plannedAmountProblem(planned, spentOnLine(line, p.seed.commitments)) ?? undefined;
+  const invalid = !name.trim() || amountError !== undefined;
 
   const save = () => {
     const verdict = guardPlanEdit(target, patch, p.changes.records);
@@ -1423,14 +1453,14 @@ function LineDialog({ p, line, onClose, onRaise }: { p: Planning; line: PlanLine
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Edit plan item</DialogTitle>
-          <DialogDescription>{line.locked ? "This item is locked. Saving needs an approved change request for these values." : "This item is not locked yet."}</DialogDescription>
+          <DialogDescription>{line.locked ? "This item is locked. Saving needs an approved change request for these values." : target.approved ? "This item is approved. A change to its budget goes back for approval through a change request." : "This item is not locked yet."}</DialogDescription>
         </DialogHeader>
-        {refusal && <Refusal message={refusal} onRaise={p.rights.canSubmit ? raise : undefined} />}
+        {refusal && <Refusal message={refusal} onRaise={p.rights.canSubmit || p.rights.canEditPlan ? raise : undefined} />}
         <Field id="line-name" label="Name" required error={name.trim() ? undefined : "Name the plan item."}>
           <Input id="line-name" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field id="line-planned" label="Planned" required error={planned > 0 ? undefined : "Enter an amount above zero."}>
-          <Input id="line-planned" type="number" min={0} value={planned || ""} onChange={(e) => setPlanned(Number(e.target.value))} />
+        <Field id="line-planned" label={amountFieldLabel("Planned")} required error={amountError}>
+          <Input id="line-planned" inputMode="decimal" value={plannedText} onChange={(e) => setPlannedText(e.target.value)} />
         </Field>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -1443,9 +1473,15 @@ function LineDialog({ p, line, onClose, onRaise }: { p: Planning; line: PlanLine
 
 function ChangeDialog({ p, draft, onClose }: { p: Planning; draft: ChangeDraft; onClose: () => void }) {
   const [reason, setReason] = useState("");
-  const [approver, setApprover] = useState("");
   const [errors, setErrors] = useState<ReturnType<typeof validateChangeRequest>>({});
-  const candidates = approverCandidates(p.db.stakeholders, p.actorId);
+  /* Report R29: the rules set the approver (brand and market, never the requester); nobody picks one.
+     Report R01: above the CMO threshold that approver is the CMO. */
+  const item = draft.kind === "request" ? p.requests.records.find((r) => r.id === draft.id) : p.plan.find((l) => l.id === draft.id);
+  const ruled = item
+    ? changeApproverFor({ brandId: item.brandId, regionIds: item.regionIds ?? [] }, p.actorId, p.flow.people, (person) => seededHeldScope(person.id).regionIds, changeAmount(draft))
+    : undefined;
+  const candidates = ruled ? [ruled] : [];
+  const approver = ruled?.id ?? "";
 
   /* PLAN-011: a change to a line that books media goes to the Paid Media Manager first. */
   const reviewer = mediaReviewerFor({ targetKind: draft.kind, targetId: draft.id }, p.plan.find((l) => l.id === draft.id)?.brandId, p.seed.commitments, p.flow.people, p.actorId);
@@ -1476,8 +1512,10 @@ function ChangeDialog({ p, draft, onClose }: { p: Planning; draft: ChangeDraft; 
           <Textarea id="chg-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
         {reviewer && <p className="text-sm">Reviewer: {reviewer.name}. This line books media, so the review comes before the approver.</p>}
-        <Field id="chg-approver" label="Approver" required error={errors.approverStakeholderId}>
-          <Pick id="chg-approver" value={approver} placeholder="Choose an approver" options={candidates.map((s) => ({ value: s.id, label: `${s.name}, ${s.role}` }))} onChange={setApprover} />
+        <Field id="chg-approver" label="Approver" error={errors.approverStakeholderId}>
+          <p id="chg-approver" data-testid="chg-approver" className="text-sm">
+            {ruled ? `${ruled.name}, ${ruled.role}. Set by the rules: the approver of plan changes who holds this brand and market.` : NO_CHANGE_APPROVER}
+          </p>
         </Field>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -1536,7 +1574,7 @@ function PlanTab({ p, onRaise }: { p: Planning; onRaise: (draft: ChangeDraft) =>
     const { change, decision } = deciding;
     setDeciding(null);
     const reviewing = changeAwaitsReview(change);
-    const result = reviewing ? reviewChangeRequest(change, decision, p.actorId, note) : decideChangeRequest(change, decision, p.actorId, note.trim());
+    const result = reviewing ? reviewChangeRequest(change, decision, p.actorId, note) : decideChangeRequest(change, decision, p.actorId, note.trim(), p.role);
     if (result.ok === false) return void toast.error(result.error);
     p.changes.updateIn(change.id, result.patch);
     const told = changeDecisionNotices(change, decision, {
@@ -1549,7 +1587,8 @@ function PlanTab({ p, onRaise }: { p: Planning; onRaise: (draft: ChangeDraft) =>
 
   const apply = (change: ChangeRequest) => {
     const locked = change.targetKind === "request" ? p.requests.records.find((r) => r.id === change.targetId)?.locked : p.plan.find((l) => l.id === change.targetId)?.locked;
-    const verdict = guardPlanEdit({ id: change.targetId, locked: locked ?? false }, change.patch, p.changes.records);
+    const approved = change.targetKind === "request" ? isApprovedRequest(p.requests.records.find((r) => r.id === change.targetId)) : Boolean(p.plan.find((l) => l.id === change.targetId)?.budgetApproved);
+    const verdict = guardPlanEdit({ id: change.targetId, locked: locked ?? false, approved }, change.patch, p.changes.records);
     if (verdict.ok === false) return void toast.error(verdict.error);
     if (change.targetKind === "request") p.requests.updateIn(change.targetId, change.patch);
     else p.lines.updateIn(change.targetId, change.patch);
@@ -1564,7 +1603,19 @@ function PlanTab({ p, onRaise }: { p: Planning; onRaise: (draft: ChangeDraft) =>
     { key: "name", label: "Plan item", sort: (l) => l.name, csv: (l) => l.name, cell: (l) => (l.campaignId ? <Link to={`/campaigns/${l.campaignId}`} className="font-medium text-info hover:underline">{l.name}</Link> : <span className="font-medium">{l.name}</span>) },
     { key: "source", label: "Source", sort: (l) => l.source, csv: (l) => l.source, cell: (l) => (l.source === "campaign" ? "Campaign budget" : `Request ${l.requestId}`) },
     { key: "brand", label: "Brand", sort: (l) => p.brand(l.brandId), csv: (l) => p.brand(l.brandId), cell: (l) => p.brand(l.brandId) },
-    { key: "planned", label: "Planned", right: true, money: HELD_CURRENCY, sort: (l) => (p.seesMoney ? l.planned : 0), csv: (l) => (p.seesMoney ? l.planned : RESTRICTED), cell: (l) => (p.seesMoney ? fmtCurrency(l.planned) : <Masked />) },
+    {
+      key: "planned", label: "Planned", right: true, money: HELD_CURRENCY, sort: (l) => (p.seesMoney ? l.planned : 0), csv: (l) => (p.seesMoney ? l.planned : RESTRICTED),
+      cell: (l) => {
+        /* Report R01: the approved figure stands while a change to it waits. */
+        const reapproval = reapprovalOf(l.requestId ?? l.id, p.changes.records);
+        return (
+          <span className="block">
+            {p.seesMoney ? fmtCurrency(l.planned) : <Masked />}
+            {reapproval && <StatusBadge status="Requested" className="ml-1">{reapproval}</StatusBadge>}
+          </span>
+        );
+      },
+    },
     { key: "lock", label: "Lock", sort: (l) => (l.locked ? 1 : 0), csv: (l) => (l.locked ? `Locked ${lockOf(l)}`.trim() : "Open"), cell: (l) => (l.locked ? <span className="inline-flex items-center gap-1 text-sm"><Lock className="h-3 w-3" aria-hidden="true" /> {lockOf(l) || "Locked"}</span> : <span className="inline-flex items-center gap-1 text-sm text-muted-foreground"><Unlock className="h-3 w-3" aria-hidden="true" /> Open</span>) },
     { key: "actions", label: "Actions", cell: (l) => p.seesMoney && (p.rights.canEditPlan || (l.locked && p.rights.canSubmit)) && <Button size="sm" variant="outline" className="h-7" onClick={() => setEditing(p.rawLine(l.id) ?? l)}>Edit</Button> },
     {
@@ -1737,11 +1788,12 @@ const BUDGET_LINE_TONE: Record<string, FilterTone> = {
 
 function BudgetTab({ p }: { p: Planning }) {
   const [period, setPeriod] = useState(YEAR_TO_DATE);
-  const [tolerance, setTolerance] = useState(String(p.tolerance));
-  const [toleranceError, setToleranceError] = useState<string | undefined>();
   const [approving, setApproving] = useState<PlanLine | null>(null);
   const { commitments, sapExtract } = p.seed;
-  const rows = p.plan.filter((l) => lineInScope(l, p.scope)).map((l) => budgetRow(l, commitments, sapExtract, period, p.tolerance));
+  /* Report R27: a period reconciles at the tolerance in force for it, never one widened later. */
+  const settingsRow = p.settings.records[0];
+  const tolerance = toleranceFor(settingsRow, period);
+  const rows = p.plan.filter((l) => lineInScope(l, p.scope)).map((l) => budgetRow(l, commitments, sapExtract, period, tolerance));
   const total = (pickValue: (r: BudgetRow) => number) => rows.reduce((sum, r) => sum + pickValue(r), 0);
   const outside = rows.filter((r) => !r.reconciliation.withinTolerance);
   const lastSync = [...p.syncs.records].sort((a, b) => b.at.localeCompare(a.at, DEFAULT_LOCALE))[0];
@@ -1751,12 +1803,6 @@ function BudgetTab({ p }: { p: Planning }) {
   const csvMoney = (value: number) => (p.seesMoney ? value : RESTRICTED);
   const lineMoney = (value: number) => fmtMoneyIn(value, HELD_CURRENCY);
 
-  const saveTolerance = () => {
-    const value = Number(tolerance);
-    const error = validateTolerance(value);
-    setToleranceError(error);
-    if (!error) p.settings.updateIn(p.settings.records[0].id, { tolerancePct: value });
-  };
 
   /* Simulated: there is no connector, so this reloads the seeded extract and
      writes a local sync record. It covers every line, whatever the scope. */
@@ -1842,14 +1888,10 @@ function BudgetTab({ p }: { p: Planning }) {
               <Pick id="budget-period" value={period} placeholder="Period" onChange={setPeriod} options={[{ value: YEAR_TO_DATE, label: "Year to date" }, ...closedPeriods().map((m) => ({ value: m, label: m }))]} />
             </Field>
           </div>
-          <div className="w-44">
-            <Field id="budget-tolerance" label="Tolerance, percent" error={toleranceError} hint="Set by finance">
-              <div className="flex gap-1">
-                <Input id="budget-tolerance" type="number" min={0} step={0.1} disabled={!p.rights.canManageExtract} value={tolerance} onChange={(e) => setTolerance(e.target.value)} />
-                {p.rights.canManageExtract && <Button size="sm" variant="outline" onClick={saveTolerance}>Set</Button>}
-              </div>
-            </Field>
-          </div>
+          {settingsRow && (
+            <ToleranceControl id="budget-tolerance" label="Tolerance, percent" hint="Set by finance" settings={settingsRow} canManage={p.rights.canManageExtract}
+              actorId={p.actorId} personName={p.person} onPatch={(patch) => p.settings.updateIn(settingsRow.id, patch)} />
+          )}
           <div className="min-w-0 flex-1 space-y-1 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <ExternalDataLabel feed="m1.2-sap-spend" />
@@ -1858,7 +1900,7 @@ function BudgetTab({ p }: { p: Planning }) {
               <span className="text-xs text-muted-foreground">Last sync {lastSync ? fmtStamp(lastSync.at) : "never"}</span>
             </div>
             <p className={cn("text-xs", outside.length > 0 ? "text-destructive" : "text-muted-foreground")}>
-              {outside.length === 0 ? `Every line matches the extract for ${periodLabel} within ${p.tolerance.toFixed(1)}%.` : `${plural(outside.length, "line")} outside the ${p.tolerance.toFixed(1)}% tolerance for ${periodLabel}.`}
+              {outside.length === 0 ? `Every line matches the extract for ${periodLabel} within ${tolerance.toFixed(1)}%.` : `${plural(outside.length, "line")} outside the ${tolerance.toFixed(1)}% tolerance for ${periodLabel}.`}
             </p>
           </div>
           {p.rights.canManageExtract && <Button size="sm" variant="outline" onClick={reload}>Reload extract</Button>}

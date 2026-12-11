@@ -81,9 +81,10 @@ import { DEMO_NOW_ISO, DEMO_NOW_MS } from '@/data/selectors/campaignSelectors';
 import type { AppRole, Classification } from '@/data/types';
 import { exportCsv } from '@/lib/csv';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ResearchPage from '@/pages/ResearchPage';
-import { DataProvider } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 vi.mock('@/lib/csv', () => ({ exportCsv: vi.fn() }));

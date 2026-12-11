@@ -5,20 +5,18 @@
  */
 
 import { useState } from "react";
-import { Clock, UserRound } from "lucide-react";
+import { UserRound } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { ExternalDataLabel } from "@/components/marcomm/ExternalData";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { PickList, SimulatedChip } from "@/components/programs/shared";
-import { Button } from "@/components/ui/button";
 import { CardHeading } from "@/components/platform/CardHeading";
 import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import {
-  SYNC_WINDOW_HOURS, applySyncWindow, emailOf, gateProof, personName, phoneOf, preferenceAction, preferenceLines,
-  type PreferenceChange, type PreferenceLine,
+  SYNC_WINDOW_HOURS, emailOf, gateProof, personName, phoneOf, preferenceAction, preferenceLines, type PreferenceChange, type PreferenceLine,
 } from "@/data/enterprise/privacy";
 import { fmtStamp, plural } from "@/lib/format";
 import { GateBadge, MaskedText } from "./shared";
@@ -100,13 +98,6 @@ export function PreferenceTab({ env }: { env: PrivacyEnv }) {
     }
   };
 
-  const simulateWindow = () => {
-    const result = applySyncWindow(changes, env.input);
-    env.applyWrites(result.writes);
-    result.settled.forEach((s) => preferenceChanges.updateIn(s.id, s.patch));
-    toast.success(`${plural(result.settled.length, "change")} applied`);
-  };
-
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <Card>
@@ -152,23 +143,11 @@ export function PreferenceTab({ env }: { env: PrivacyEnv }) {
         <Card>
           <CardHeading
             title="Sync window"
-            beside={
-              <>
-                <SimulatedChip />
-                <ExternalDataLabel feed="x1-consent-sync" />
-              </>
-            }
-            description={
-              <>
-                A change reaches every system within {SYNC_WINDOW_HOURS} hours. The demo clock does not move, so this control stands in for that wait and applies every pending change.
-              </>
-            }
+            beside={<ExternalDataLabel feed="x1-consent-sync" />}
+            description={<>A change reaches every system within {SYNC_WINDOW_HOURS} hours, and applies then.</>}
             className="pb-2"
           />
           <CardContent className="space-y-2">
-            <Button size="sm" disabled={pending.length === 0} onClick={simulateWindow}>
-              <Clock className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Simulate the sync window
-            </Button>
             <p className="text-xs text-muted-foreground">
               {pending.length === 0 ? "Nothing is pending." : `${plural(pending.length, "change")} pending across all people.`}
             </p>

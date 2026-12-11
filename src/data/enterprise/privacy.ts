@@ -21,7 +21,9 @@ import { fmtDate } from '@/lib/format';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import type { AppRole } from '@/lib/rbac';
 import {
+  CONSENT_CAPTURE_SOURCES,
   CONSENT_CHANNELS,
+  CONSENT_REGRANT_SOURCES,
   DATA_COLLECTIONS,
   MARKET_RULES,
   canSeePii,
@@ -306,11 +308,19 @@ export function registerSearchText(row: RegisterRow): string {
   return [row.person, row.contact.text, row.brand, row.market, record.channel, record.source, row.notice, row.basis, record.id].join(' ');
 }
 
-/** Own notice first, so a new record does not reach another brand by accident. */
-export function currentNoticeFor(brandId: string, notices: readonly ConsentNotice[]): ConsentNotice | undefined {
-  return notices
-    .filter((n) => n.brandIds.includes(brandId))
-    .sort((a, b) => a.brandIds.length - b.brandIds.length || b.version - a.version)[0];
+/** R45. Whether a notice may be used in this market: a market-specific notice only in its own. */
+export const noticeServesMarket = (notice: Pick<ConsentNotice, 'markets'>, market: string): boolean =>
+  !notice.markets || notice.markets.includes(market);
+
+/**
+ * Own notice first, so a new record does not reach another brand by accident. Given a
+ * market with a notice of its own (Brazil's LGPD notice), that notice comes first (R45).
+ */
+export function currentNoticeFor(brandId: string, notices: readonly ConsentNotice[], market?: string): ConsentNotice | undefined {
+  const forBrand = notices.filter((n) => n.brandIds.includes(brandId));
+  const local = market ? forBrand.filter((n) => n.markets?.includes(market)) : [];
+  const pool = local.length > 0 ? local : forBrand.filter((n) => !n.markets);
+  return pool.sort((a, b) => a.brandIds.length - b.brandIds.length || b.version - a.version)[0];
 }
 
 export interface ConsentWrites {
@@ -344,7 +354,7 @@ export function consentWrites(
 ): ConsentWrites {
   const existing = consent.filter((r) => sameKey(r, query));
   if (existing.length > 0) return { updates: existing.map((r) => ({ id: r.id, patch: fields })), creates: [] };
-  const notice = currentNoticeFor(query.brandId, notices);
+  const notice = currentNoticeFor(query.brandId, notices, query.market);
   return {
     updates: [],
     creates: [
@@ -384,10 +394,61 @@ export function emptyConsentDraft(today: string): ConsentDraft {
   return { individualId: '', brandId: '', channel: '', market: '', status: 'Granted', purpose: '', date: today, source: '', noticeId: '' };
 }
 
+/**
+ * Testing report R11 and R45. What a capture is checked against beyond the form: who
+ * is recording it, the person it is for, and the records already on the key. The page
+ * always passes it; a bare call (a unit test of the form) checks the form alone.
+ */
+export interface ConsentCaptureContext {
+  role: AppRole;
+  individuals: readonly Pick<Individual, 'id' | 'regionId'>[];
+  consent: readonly ConsentRecord[];
+}
+
+/** R11. The withdrawal standing on the draft's key, latest first, or undefined. */
+export function standingWithdrawal(
+  draft: Pick<ConsentDraft, 'individualId' | 'brandId' | 'channel' | 'market'>,
+  consent: readonly ConsentRecord[],
+): ConsentRecord | undefined {
+  return consent
+    .filter(
+      (r) =>
+        r.individualId === draft.individualId &&
+        r.brandId === draft.brandId &&
+        r.channel === draft.channel &&
+        r.market === draft.market &&
+        r.status === 'Withdrawn',
+    )
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))[0];
+}
+
+/**
+ * R11. Why this role may not grant over a consumer's withdrawal, or null. A withdrawal
+ * is the consumer's act: marketing never lifts it. A grant again is the consumer's
+ * (preference centre) or the consent platform's, recorded by the data protection
+ * officer, after the withdrawal.
+ */
+export function regrantRefusal(
+  draft: Pick<ConsentDraft, 'status' | 'source' | 'date'>,
+  withdrawal: Pick<ConsentRecord, 'id' | 'date'>,
+  role: AppRole,
+): string | null {
+  if (draft.status !== 'Granted') return null;
+  if (role !== DPO_ROLE) {
+    return `The consumer withdrew this consent (${withdrawal.id}). Marketing cannot grant it again: only the consumer, in the preference centre, or the consent platform can.`;
+  }
+  if (!CONSENT_REGRANT_SOURCES.includes(draft.source.trim())) {
+    return `A grant after a withdrawal must come from the consumer or the consent platform (${CONSENT_REGRANT_SOURCES.join(' or ')}).`;
+  }
+  if (draft.date <= withdrawal.date) return `A new grant must be dated after the withdrawal of ${fmtDate(withdrawal.date)}.`;
+  return null;
+}
+
 export function validateConsentDraft(
   draft: ConsentDraft,
   notices: readonly ConsentNotice[],
   today: string,
+  context?: ConsentCaptureContext,
 ): Record<string, string | undefined> {
   const errors: Record<string, string | undefined> = {};
   if (!draft.individualId) errors.individualId = 'Choose the person.';
@@ -395,12 +456,34 @@ export function validateConsentDraft(
   if (!draft.channel) errors.channel = 'Choose the channel.';
   if (!draft.market) errors.market = 'Choose the market.';
   if (!draft.purpose.trim()) errors.purpose = 'State the purpose.';
-  if (!ISO_DATE.test(draft.date)) errors.date = 'Enter the date of consent.';
-  else if (draft.date > today) errors.date = 'The date cannot be in the future.';
-  if (!draft.source.trim()) errors.source = 'Enter how this was captured. A record with no source is not valid.';
   const notice = notices.find((n) => n.id === draft.noticeId);
+  if (!ISO_DATE.test(draft.date) || Number.isNaN(Date.parse(`${draft.date}T00:00:00Z`))) errors.date = 'Enter the date of consent.';
+  else if (draft.date > today) errors.date = 'The date cannot be in the future.';
+  /* R45: nobody agreed to a notice before it existed (a 1990 date is caught here). */
+  else if (notice && draft.date < notice.effectiveFrom) {
+    errors.date = `The date is before this notice took effect on ${fmtDate(notice.effectiveFrom)}.`;
+  }
+  if (!draft.source.trim()) errors.source = 'Enter how this was captured. A record with no source is not valid.';
+  /* R11: the source is one the consent platform records, not free text. */
+  else if (!CONSENT_CAPTURE_SOURCES.includes(draft.source.trim())) {
+    errors.source = `Use a source the consent platform records: ${CONSENT_CAPTURE_SOURCES.join(', ')}.`;
+  }
   if (!notice) errors.noticeId = 'Choose the notice the person saw.';
   else if (draft.brandId && !notice.brandIds.includes(draft.brandId)) errors.noticeId = 'This notice does not name the brand.';
+  else if (draft.market && !noticeServesMarket(notice, draft.market)) errors.noticeId = 'This notice is not for this market.';
+  else if (draft.market && !notice.markets && notices.some((n) => n.markets?.includes(draft.market) && (!draft.brandId || n.brandIds.includes(draft.brandId)))) {
+    /* R45: Brazil's consent is taken under the pt-BR LGPD notice. */
+    errors.noticeId = 'This market has its own notice. Record consent under it.';
+  }
+  if (!context) return errors;
+  /* R45: consent is given in the person's own market, not any market picked. */
+  const person = context.individuals.find((p) => p.id === draft.individualId);
+  if (person && draft.market && draft.market !== person.regionId) {
+    errors.market = "Consent is recorded in the person's own market.";
+  }
+  const withdrawal = standingWithdrawal(draft, context.consent);
+  const refusal = withdrawal ? regrantRefusal(draft, withdrawal, context.role) : null;
+  if (refusal) errors.status = refusal;
   return errors;
 }
 
@@ -663,7 +746,7 @@ export function applySyncWindow(changes: readonly PreferenceChange[], input: Con
     };
     const before = decide(query, { ...input, consent: working });
     const date = change.applyBy.slice(0, 10);
-    const notice = change.to === 'Granted' ? currentNoticeFor(change.brandId, input.notices) : undefined;
+    const notice = change.to === 'Granted' ? currentNoticeFor(change.brandId, input.notices, change.market) : undefined;
     const fields: ConsentFields = { status: change.to, date, source: PREFERENCE_SOURCE };
     if (notice) Object.assign(fields, { noticeId: notice.id, noticeVersion: notice.version, purpose: notice.purpose });
     const step = consentWrites(query, fields, working, input.notices);

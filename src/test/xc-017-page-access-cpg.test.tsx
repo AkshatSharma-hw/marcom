@@ -84,10 +84,10 @@ describe('XC-017: the page-request rules', () => {
     expect(requestRefusal(pageRequest(), ADMIN.id, 'Platform Admin')).toBeNull();
     expect(requestRefusal(pageRequest(), HR.id, HR.role)).toBe(`Waiting on Platform Admin: ${ADMIN.name}`);
     expect(requestRefusal(pageRequest(), TRADE.id, TRADE.role)).toBe(`Waiting on Platform Admin: ${ADMIN.name}`);
-    expect(approveRequest(pageRequest(), ADMIN.id)).toEqual({ status: 'Approved', approvedBy: ADMIN.id });
+    expect(approveRequest(pageRequest(), ADMIN.id).patch).toEqual({ status: 'Approved', approvedBy: ADMIN.id });
     const scope = getAccessSeed('cpg').requests[0];
     expect(scope.kind).toBeUndefined();
-    expect(approveRequest(scope, HR.id)).toEqual({ status: 'Awaiting security', hrBy: HR.id });
+    expect(approveRequest(scope, HR.id).patch).toEqual({ status: 'Awaiting security', hrBy: HR.id });
   });
 
   it('tells the Platform Admin when raised and the requester either way', () => {

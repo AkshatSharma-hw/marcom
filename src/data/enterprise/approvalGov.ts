@@ -329,6 +329,40 @@ export function reviewerFor<T extends Person>(
   return narrowestHolder(free.filter((s) => s.role === role && s.brandIds.includes(brandId))) ?? free.find((s) => s.role === 'CMO' && s.brandIds.includes(brandId));
 }
 
+/**
+ * APPR-003. Where the company says its Chief Executive takes escalations only, a chain's
+ * finance step (pricing, procurement) goes to the finance analyst who holds the brand, and
+ * the Executive is left to the SLA escalations that reach it. Elsewhere the Executive stays
+ * the finance approver.
+ */
+const FINANCE_REVIEWER_ROLE_IN: Readonly<Partial<Record<DemoPackId, AppRole>>> = { cpg: 'Finance Analyst' };
+
+function financeReviewerFor<T extends Person>(brandId: string, people: readonly T[], pack: DemoPackId): T | undefined {
+  const role = FINANCE_REVIEWER_ROLE_IN[pack];
+  return role ? narrowestHolder(people.filter((p) => p.role === role && p.brandIds.includes(brandId))) : undefined;
+}
+
+/**
+ * APPR-003. Who answers for a brand's asset approvals: its own Brand Manager, the Head of
+ * Brand only where no one-brand Brand Manager holds it.
+ */
+export const brandOwnerOf = <T extends Person>(brandId: string, people: readonly T[]): T | undefined =>
+  narrowestHolder(people.filter((p) => p.role === BRAND_APPROVER_ROLE && p.brandIds.includes(brandId)));
+
+/**
+ * APPR-003. What an approval escalated to this person says about where it came from:
+ * "Escalated from Chief Marketing Officer". Null when it was not escalated to them.
+ */
+export function escalatedFromLine(
+  rowId: string,
+  toStakeholderId: string,
+  escalations: readonly Pick<EscalationRecord, 'rowId' | 'toStakeholderId' | 'fromStakeholderId'>[],
+  nameOf: (stakeholderId: string) => string,
+): string | null {
+  const escalation = escalations.find((e) => e.rowId === rowId && e.toStakeholderId === toStakeholderId);
+  return escalation ? `Escalated from ${nameOf(escalation.fromStakeholderId).split(',')[0].trim()}` : null;
+}
+
 /** SC-16: only someone who holds the brand can be named on its chain. */
 export const reviewerOptions = <T extends Person>(brandId: string, stakeholders: readonly T[]): T[] =>
   stakeholders.filter((s) => s.brandIds.includes(brandId) && s.role !== 'Agency User');
@@ -346,7 +380,7 @@ function buildChains(db: SeedDB, edb: EnterpriseDB, pack: DemoPackId): ApprovalC
       CHAIN_CATEGORIES[side].map((category): ApprovalChain => {
         const shape = CHAIN_SHAPES[category];
         const reviewers = shape.roles.flatMap(([label, role]) => {
-          const person = reviewerFor(role, brand.id, [], people);
+          const person = (role === FINANCE_APPROVER_ROLE ? financeReviewerFor(brand.id, people, pack) : undefined) ?? reviewerFor(role, brand.id, [], people);
           return person ? [{ label, role: person.role, stakeholderId: person.id }] : [];
         });
         const sampler = reviewerFor(BRAND_APPROVER_ROLE, brand.id, [], people);
@@ -579,14 +613,27 @@ export function stageFor(
   return (own.find((s) => s.assigneeRole === role) ?? own[own.length - 1] ?? stages[0])?.id ?? '';
 }
 
+/**
+ * APPR-003. A legal step reads "Legal review" and a finance step its own label ("Pricing
+ * review"): the content workflow has no stage for either role, so the row would otherwise
+ * read as its last stage, "Brand approval". Brand and owner steps keep the workflow's stage.
+ */
+export function stageLabelOf(step: Pick<GovStep, 'role' | 'label' | 'kind'>): string | undefined {
+  if (step.kind !== 'Review') return undefined;
+  if (step.role === LEGAL_APPROVER_ROLE) return 'Legal review';
+  return step.role === FINANCE_APPROVER_ROLE || step.role === 'Finance Analyst' ? step.label : undefined;
+}
+
 /** The row that carries an open step. It is an ordinary approval from here on. */
 export function rowForStep(item: GovItem, step: GovStep, workflowStageId: string): Approval {
+  const stageLabel = stageLabelOf(step);
   return {
     id: step.approvalId,
     subjectEntity: item.subjectEntity,
     subjectId: item.subjectId,
     subjectVersionId: item.versionId,
     workflowStageId,
+    ...(stageLabel ? { stageLabel } : {}),
     approverStakeholderId: step.reviewerStakeholderId,
     status: 'Requested',
     slaDueAt: step.dueAt,
@@ -1540,6 +1587,8 @@ export function reapprovalsDue(input: {
   rows: readonly Pick<QueueRow, 'id' | 'open' | 'subjectEntity' | 'subjectId'>[];
   stageOf: (record: ApprovalRecord) => string;
   at: string;
+  /** APPR-003. Who decides the new version; the last approver where this names nobody. */
+  approverOf?: (record: ApprovalRecord) => string | undefined;
 }): ReapprovalDue[] {
   const { records, sources, rows, stageOf, at } = input;
   const raised = new Set<string>();
@@ -1552,6 +1601,7 @@ export function reapprovalsDue(input: {
     if (!version || covered || raised.has(id)) return [];
     raised.add(id);
     const note = `Re-approval: ${record.versionLabel} was approved, and ${version.label} is now current.`;
+    const approver = input.approverOf?.(record) || record.approverStakeholderId;
     return [{
       record,
       version,
@@ -1560,15 +1610,15 @@ export function reapprovalsDue(input: {
         subjectEntity: record.subjectEntity,
         subjectId: record.subjectId,
         subjectVersionId: version.id,
-        workflowStageId: stageOf(record),
-        approverStakeholderId: record.approverStakeholderId,
+        workflowStageId: stageOf({ ...record, approverStakeholderId: approver }),
+        approverStakeholderId: approver,
         status: 'Requested',
         slaDueAt: hoursAfter(at, 48),
         comment: note,
         createdAt: at,
         updatedAt: at,
       },
-      notification: notificationOf(`NTF-GOV-RE-${version.id}`, record.approverStakeholderId, 'approval-due', record.subjectEntity, record.subjectId, `${record.title} changed after approval. ${note}`, at),
+      notification: notificationOf(`NTF-GOV-RE-${version.id}`, approver, 'approval-due', record.subjectEntity, record.subjectId, `${record.title} changed after approval. ${note}`, at),
     }];
   });
 }

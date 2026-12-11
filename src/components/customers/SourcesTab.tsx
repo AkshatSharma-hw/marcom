@@ -13,6 +13,7 @@ import { connectorAlertId, type Connector, type ConnectorStatus } from "@/data/e
 import { mappingPath } from "@/data/enterprise/customers";
 import type { FeedId } from "@/data/enterprise/externalSources";
 import { fmtCompact, fmtStamp } from "@/lib/format";
+import { canReachPath } from "@/lib/rbac";
 import { SourceBadge } from "./shared";
 import type { CustomersEnv } from "./useCustomersEnv";
 
@@ -35,6 +36,9 @@ export function SourcesTab({ env }: { env: CustomersEnv }) {
   const shown = health === "all" ? env.scopedSources : env.scopedSources.filter((c) => c.status === health);
   const alerted = (c: Connector) => env.notifications.records.some((n) => n.id === connectorAlertId(c));
   const owner = (c: Connector) => (c.ownerStakeholderId ? env.personName(c.ownerStakeholderId) : "No owner");
+  /* U-03: a source opens in Integrations only for a role that can open it; for anyone else
+     the row is the detail (owner, schedule, last error) and nothing links to a closed page. */
+  const opensMapping = canReachPath(env.role, mappingPath(""));
 
   const columns: Column<Connector>[] = [
     {
@@ -44,9 +48,13 @@ export function SourcesTab({ env }: { env: CustomersEnv }) {
       csv: (c) => c.name,
       cell: (c) => (
         <div className="space-y-0.5">
-          <Link className="font-medium text-info hover:underline" to={mappingPath(c.id)} aria-label={`Open field mapping for ${c.name}`}>
-            {c.name}
-          </Link>
+          {opensMapping ? (
+            <Link className="font-medium text-info hover:underline" to={mappingPath(c.id)} aria-label={`Open field mapping for ${c.name}`}>
+              {c.name}
+            </Link>
+          ) : (
+            <span className="font-medium">{c.name}</span>
+          )}
           <div className="text-xs text-muted-foreground">{c.system}</div>
           {SOURCE_FEED[c.id] && <ExternalDataLabel feed={SOURCE_FEED[c.id]} compact />}
         </div>
@@ -64,7 +72,11 @@ export function SourcesTab({ env }: { env: CustomersEnv }) {
             <div className="max-w-xs text-xs text-muted-foreground">
               <p className="text-destructive">{c.lastError}</p>
               <p>Last successful sync {fmtStamp(c.lastSuccessAt)} UTC.</p>
-              <Link className="text-info underline" to={mappingPath(c.id)}>Retry in integrations</Link>
+              {opensMapping ? (
+                <Link className="text-info underline" to={mappingPath(c.id)}>Retry in integrations</Link>
+              ) : (
+                <p>{c.ownerStakeholderId ? `Retried in Integrations by ${owner(c)}.` : "Retried in Integrations."}</p>
+              )}
             </div>
           )}
         </div>
@@ -92,7 +104,9 @@ export function SourcesTab({ env }: { env: CustomersEnv }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <SimulatedChip>Simulated feeds</SimulatedChip>
-        Open a source to see its field mapping in Integrations, which also holds retry and schedule changes.
+        {opensMapping
+          ? "Open a source to see its field mapping in Integrations, which also holds retry and schedule changes."
+          : "Field mapping, retry and schedule changes are made in Integrations by each source's data owner."}
       </div>
       {env.scopedSources.length > 0 && (
         <StatusFilterCards<SourceFilter>

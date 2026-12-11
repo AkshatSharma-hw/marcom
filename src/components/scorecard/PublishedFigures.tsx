@@ -42,6 +42,7 @@ export function PublishedFigures() {
     <Card data-testid="published-figures">
       <CardHeading
         title="Published from attribution"
+        level={2}
         description={
           <>
             Figures published on Attribution &amp; MMM, newest first, each as it stood when it was published.

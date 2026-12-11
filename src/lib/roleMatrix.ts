@@ -69,7 +69,8 @@ const BASE_RIGHTS: Readonly<Record<string, ActionRights>> = {
   budget: { create: [], edit: ["CMO"], approve: [] },
   finance: { create: [], edit: ["CMO", "Campaign Manager", "Executive", "Finance Analyst"], approve: ["Campaign Manager", "Executive"] },
   calendar: { create: [], edit: [], approve: [] },
-  events: { create: [], edit: [], approve: [] },
+  /* EVT-001: the Campaign Manager, with the structure's two event roles from their rows. */
+  events: { create: ["Campaign Manager"], edit: ["Campaign Manager"], approve: [] },
   /* CRE-010: the Content Manager (the Content Lead) reads creative decisions; the Creative Lead approves them. */
   creative: { create: ["Campaign Manager", "Brand Manager"], edit: ["Campaign Manager", "Brand Manager"], approve: ["Legal/Compliance Reviewer"] },
   content: { create: [], edit: ["CMO", "Campaign Manager", "Corporate Comms Manager", "Content Manager", "Brand Manager", "PR Manager", "Internal Comms Manager", "Legal/Compliance Reviewer", "Executive", "Agency User"], approve: [] },
@@ -86,7 +87,8 @@ const BASE_RIGHTS: Readonly<Record<string, ActionRights>> = {
   adtech: { create: ["CMO", "Campaign Manager"], edit: ["CMO", "Campaign Manager", "Agency User"], approve: ["CMO", "Executive"] },
   social: { create: [], edit: ["Campaign Manager", "Content Manager", "Brand Manager", "PR Manager"], approve: ["Legal/Compliance Reviewer"] },
   personalization: { create: [], edit: ["CMO", "Campaign Manager", "Content Manager"], approve: [] },
-  commerce: { create: [], edit: ["Campaign Manager"], approve: ["Campaign Manager"] },
+  /* Report R05: the CMO decides a marketplace price change the VP of Brand raised (src/data/enterprise/priceChange.ts). */
+  commerce: { create: [], edit: ["Campaign Manager"], approve: ["Campaign Manager", "CMO"] },
   automation: { create: [], edit: ["CMO", "Campaign Manager", "Platform Admin"], approve: [] },
   internal: { create: [], edit: [], approve: [] },
   pr: { create: [], edit: [], approve: [] },
@@ -114,8 +116,10 @@ const BASE_RIGHTS: Readonly<Record<string, ActionRights>> = {
   aicontext: { create: [], edit: ["Platform Admin"], approve: ["Legal/Compliance Reviewer"] },
   access: { create: ["CMO", "Campaign Manager", "Corporate Comms Manager", "Brand Manager", "Regional Marketing Lead"], edit: ["Platform Admin"], approve: ["Legal/Compliance Reviewer", "Executive"] },
   people: { create: [], edit: ["CMO", "Campaign Manager", "Corporate Comms Manager", "Brand Manager"], approve: [] },
-  /* Read-only: the data set is shown as supplied. */
-  companydata: { create: [], edit: [], approve: [] },
+  /* The data set is shown as supplied; report R64: a price, pack or SKU change on its price
+     list is raised (the table's C: Brand Manager, VP of Brand) and decided (VP of Brand, CMO)
+     as a change record, never an edit in place. */
+  companydata: { create: [], edit: [], approve: ["CMO"] },
 };
 
 /** The structure's table, laid over the list above, so each right stays one fact. */

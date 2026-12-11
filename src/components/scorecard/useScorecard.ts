@@ -35,6 +35,8 @@ export interface ScorecardModel {
   edb: EnterpriseDB;
   role: AppRole;
   actor: string;
+  /** Report R40. The signed-in person's id, so nobody approves a KPI they added. */
+  actorId: string;
   scope: ScorecardScope;
   access: ScorecardAccess;
   ctx: ScorecardContext;
@@ -48,7 +50,7 @@ export interface ScorecardModel {
 
 export function useScorecard(): ScorecardModel {
   const db = useLiveDB();
-  const { role, currentUser } = useRole();
+  const { role, currentUser, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const edb = useHeldSeed(getEnterpriseDB());
   const seed = getScorecardSeed();
@@ -82,6 +84,7 @@ export function useScorecard(): ScorecardModel {
     edb,
     role,
     actor: currentUser.name,
+    actorId: userId,
     scope,
     access,
     ctx,

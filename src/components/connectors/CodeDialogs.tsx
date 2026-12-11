@@ -52,7 +52,7 @@ export function CodeDialog({ env, onClose }: { env: ConnectorsEnv; onClose: () =
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>New code or link</DialogTitle>
-          <DialogDescription>Each code and link is unique, and belongs to one channel and one campaign. Nothing resolves yet: links are simulated.</DialogDescription>
+          <DialogDescription>Each code and link is unique, and belongs to one channel and one campaign.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <ErrorSummary errors={errors} />

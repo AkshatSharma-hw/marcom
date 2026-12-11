@@ -247,6 +247,10 @@ export interface AccountTouch {
   campaignId?: string;
   contactId: string | null;
   buyingRole: BuyingRole | null;
+  /** ACC-003. A customer meeting the account owner logged, and who logged it. */
+  kind?: 'meeting';
+  loggedBy?: string;
+  nextStep?: string;
 }
 
 /* ACC-001. A company that sells through retailers works trade accounts, not B2B buyers. */
@@ -578,6 +582,15 @@ export function promoCompliant(promotion: TradePromotion): boolean | null {
 const ABM_LEAD_ROLES: readonly AppRole[] = ['CMO', 'Campaign Manager'];
 /** These work only the accounts on a brand they hold. */
 const BRAND_ACCOUNT_ROLES: readonly AppRole[] = withOrgRights<AppRole>(['Brand Manager'], 'accounts', 'C', 'E');
+/** Report R58: the structure's distributor account lead, who works distributors, not retailers. */
+const DISTRIBUTOR_LEAD_ROLE: AppRole = 'Distributor Account Lead';
+
+/** Whether the pack knows this account as a retailer (a trade account that is not a distributor). */
+function isRetailerAccount(accountId: string | undefined, pack: DemoPackId): boolean {
+  if (!accountId) return false;
+  const trade = getAccountsSeed(pack).trade.find((t) => t.accountId === accountId);
+  return trade !== undefined && !trade.distributor;
+}
 
 /**
  * ABM leads edit every account. A brand manager edits an account they own or
@@ -586,7 +599,7 @@ const BRAND_ACCOUNT_ROLES: readonly AppRole[] = withOrgRights<AppRole>(['Brand M
  */
 export function canEditAccount(
   role: AppRole,
-  account: Pick<Account, 'brandIds' | 'ownerStakeholderId'>,
+  account: Pick<Account, 'brandIds' | 'ownerStakeholderId'> & { id?: string },
   actor?: Pick<Stakeholder, 'id' | 'brandIds'>,
   pack: DemoPackId = activeDemoPackId(),
 ): boolean {
@@ -596,10 +609,90 @@ export function canEditAccount(
   /* ACC-003: the account owner edits their own account, whatever their role. */
   if (actor && actor.id !== "" && account.ownerStakeholderId === actor.id) return true;
   if (!BRAND_ACCOUNT_ROLES.includes(role) || !actor) return false;
+  /* Report R58: a distributor's account lead works distributor accounts. A retailer's account
+     is its Key Account Executive's: anyone else on the brand reads it unless they own it. */
+  if (role === DISTRIBUTOR_LEAD_ROLE && isRetailerAccount(account.id, pack)) return false;
   return (
     account.ownerStakeholderId === actor.id ||
     account.brandIds.some((brandId) => actor.brandIds.includes(brandId))
   );
+}
+
+/**
+ * ACC-003. The plays on an account, and the responses to their tasks, are the account
+ * owner's. On a trade account only the owner runs them (the ABM leads keep their programme
+ * right); everyone else reads them, with the owner named. A B2B company keeps its rule:
+ * whoever edits the account runs its plays.
+ */
+export function canRunPlays(
+  role: AppRole,
+  account: Pick<Account, 'brandIds' | 'ownerStakeholderId'>,
+  actor?: Pick<Stakeholder, 'id' | 'brandIds'>,
+  pack: DemoPackId = activeDemoPackId(),
+): boolean {
+  if (!canEditAccount(role, account, actor, pack)) return false;
+  if (accountsFlavour(pack) !== 'trade') return true;
+  return ABM_LEAD_ROLES.includes(role) || isAccountOwner(account, actor?.id ?? '');
+}
+
+/** ACC-003. Whether this person owns the account. */
+export const isAccountOwner = (account: Pick<Account, 'ownerStakeholderId'>, actorId: string): boolean =>
+  actorId !== '' && account.ownerStakeholderId === actorId;
+
+/** ACC-003: what everyone but the owner reads on the Plays tab. */
+export const playsReadOnlyLine = (ownerName: string): string =>
+  `Read only. Plays and responses on this account are run by the account owner, ${ownerName}.`;
+
+/** ACC-003. A customer meeting the account owner logs. */
+export interface MeetingDraft {
+  date: string;
+  contactId: string;
+  summary: string;
+  nextStep: string;
+}
+
+export const MEETING_SUMMARY_MIN = 10;
+
+export function validateMeetingDraft(draft: MeetingDraft, today: string = TODAY): FieldErrors<keyof MeetingDraft> {
+  const errors: FieldErrors<keyof MeetingDraft> = {};
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date)) errors.date = 'Enter the date of the meeting.';
+  else if (draft.date > today) errors.date = 'A meeting is logged once it has taken place.';
+  if (draft.summary.trim().length < MEETING_SUMMARY_MIN) errors.summary = `Say what was discussed, in at least ${MEETING_SUMMARY_MIN} characters.`;
+  return errors;
+}
+
+/**
+ * ACC-003. Only the account owner logs a customer meeting. It is kept as an engagement
+ * touch on the account (channel "Sales outreach", kind "meeting"), with who logged it.
+ */
+export function logCustomerMeeting(
+  account: Pick<Account, 'id' | 'brandIds' | 'ownerStakeholderId'>,
+  draft: MeetingDraft,
+  actorId: string,
+  contacts: readonly Pick<AccountContact, 'id' | 'accountId' | 'buyingRole'>[],
+  touches: readonly Pick<AccountTouch, 'id'>[],
+  today: string = TODAY,
+): { ok: true; touch: AccountTouch } | { ok: false; errors: FieldErrors<keyof MeetingDraft | 'owner'> } {
+  if (!isAccountOwner(account, actorId)) return { ok: false, errors: { owner: 'Only the account owner logs a customer meeting.' } };
+  const errors = validateMeetingDraft(draft, today);
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  const contact = contacts.find((c) => c.id === draft.contactId && c.accountId === account.id);
+  return {
+    ok: true,
+    touch: {
+      id: nextRecordIds(touches, 'TCH-', 1)[0],
+      accountId: account.id,
+      brandId: account.brandIds[0] ?? '',
+      channel: 'sales',
+      date: draft.date,
+      summary: draft.summary.trim(),
+      contactId: contact?.id ?? null,
+      buyingRole: contact?.buyingRole ?? null,
+      kind: 'meeting',
+      loggedBy: actorId,
+      ...(draft.nextStep.trim() ? { nextStep: draft.nextStep.trim() } : {}),
+    },
+  };
 }
 
 /**
@@ -860,7 +953,7 @@ export function accountListTiles(
     {
       label: 'Open pipeline',
       value: fmtMoney(openUsd, 'USD'),
-      unit: `${shownCurrency('USD')}, simulated Salesforce`,
+      unit: `${shownCurrency('USD')}, Salesforce`,
       definition: convertsForDisplay()
         ? `Value of open opportunities, in ${shownCurrency('USD')}.`
         : 'Value of open opportunities, converted to USD at simulated rates.',
@@ -1671,6 +1764,8 @@ export function accountRecordIds(
     contacts: AccountContact[];
     plans: AccountPlan[];
     opportunities: Opportunity[];
+    /** ACC-003: a logged customer meeting is part of the account's history. */
+    touches?: AccountTouch[];
   },
 ): Set<string> {
   const owned = [
@@ -1680,6 +1775,7 @@ export function accountRecordIds(
     ...rows.tasks,
     ...rows.syncs,
     ...rows.opportunities,
+    ...(rows.touches ?? []),
   ].filter((row) => row.accountId === accountId);
   return new Set([accountId, ...owned.map((row) => row.id)]);
 }

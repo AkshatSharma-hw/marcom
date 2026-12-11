@@ -110,7 +110,11 @@ import {
   campaignAllocation,
   campaignCommitted,
   canReforecast as canReforecastRole,
+  canReforecastUnit,
   decideReforecast,
+  decideReforecastRequest,
+  reforecastNeedsSecond,
+  REFORECAST_LIMIT_PCT,
   reforecastLog,
   reforecastNotices,
   scopeTotal,
@@ -149,6 +153,8 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 import { StoreBudgetCard } from "@/components/finance/StoreBudgetCard";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
+import { CMO_APPROVAL_THRESHOLD_USD, amountProblem } from "@/lib/approvalLimits";
 
 /* ------------------------------------------------------------------ */
 /* Formatting & chart styling — theme tokens only, no raw hex          */
@@ -483,7 +489,7 @@ const OPEN_APPROVAL_STATUSES: ReadonlyArray<Approval["status"]> = [
  * approval copy, so the delegation rule is visible where the money is rather
  * than buried in an admin screen.
  */
-const CMO_APPROVAL_THRESHOLD_USD = 250_000;
+/* Report R01/R02: one threshold, shared with planning and campaigns (src/lib/approvalLimits.ts). */
 
 /** The open approval gating a budget (e.g. APR-015 on BUD-001), if any. */
 function pendingBudgetApproval(
@@ -587,6 +593,10 @@ interface ReforecastTarget {
   linesTotal: number;
   /** Sum of the campaign allocations shown under the card. */
   allocated: number;
+  /** Report R26. What is committed in the unit: a reforecast never goes below it. */
+  committed: number;
+  /** The brands whose campaigns run in the unit. */
+  unitBrandIds: string[];
 }
 
 function ReforecastDialog({
@@ -607,7 +617,12 @@ function ReforecastDialog({
   }, [target]);
 
   const parsed = Number(amount);
-  const valid = Number.isFinite(parsed) && parsed > 0;
+  /* Report R26: the ceiling and the committed floor are checked here, before the confirm step,
+     so the confirm never says a trillion "goes to the CFO". decideReforecast checks them again. */
+  const bounds = Number.isFinite(parsed) && parsed > 0 && target
+    ? amountProblem(Math.round(shownToHeld(parsed, HELD_CURRENCY)), { floor: target.committed, floorWhat: "already committed in this business unit" })
+    : null;
+  const valid = Number.isFinite(parsed) && parsed > 0 && bounds === null;
   const allocated = target?.allocated ?? 0;
 
   return (
@@ -640,7 +655,7 @@ function ReforecastDialog({
             onChange={(e) => setAmount(e.target.value)}
           />
           {!valid && (
-            <p className="text-xs text-destructive">Enter an amount above zero.</p>
+            <p className="text-xs text-destructive">{bounds ?? "Enter an amount above zero."}</p>
           )}
           <p id="reforecast-amount-help" className="text-xs text-muted-foreground">
             Current {target ? fmtCurrency(target.planned) : ""} ·{" "}
@@ -1113,18 +1128,55 @@ function BudgetContent() {
   const logAudit = useAuditLogger();
   const [reforecastTarget, setReforecastTarget] = useState<ReforecastTarget | null>(null);
 
+  /* Report R26: the amount is chosen in the dialog, then confirmed with a reason. */
+  const [confirming, setConfirming] = useState<{ target: ReforecastTarget; amount: number } | null>(null);
+  const [decidingRequest, setDecidingRequest] = useState<{ budget: Budget; buName: string; decision: "Approved" | "Rejected" } | null>(null);
+  const actorPerson = db.stakeholders.find((s) => s.id === userId) ?? db.stakeholders.find((s) => s.role === role);
+  const unitBrandsOf = (businessUnitId: string): string[] =>
+    [...new Set(db.campaigns.filter((c) => c.businessUnitId === businessUnitId).map((c) => c.brandId))];
+  const holdsUnit = (businessUnitId: string): boolean =>
+    canReforecastUnit(role, actorPerson?.brandIds ?? [], unitBrandsOf(businessUnitId));
+
   const saveReforecast = (target: ReforecastTarget, amountPlanned: number): void => {
-    const actor = db.stakeholders.find((s) => s.id === userId) ?? db.stakeholders.find((s) => s.role === role);
+    setReforecastTarget(null);
+    setConfirming({ target, amount: amountPlanned });
+  };
+
+  const applyReforecast = (reason: string): void => {
+    if (!confirming) return;
+    const { target, amount: amountPlanned } = confirming;
+    setConfirming(null);
+    const actor = actorPerson;
     const actorId = actor?.id ?? userId;
     const decision = decideReforecast({
       role,
-      plan: { planned: target.planned, linesTotal: target.linesTotal },
+      plan: { planned: target.planned, linesTotal: target.linesTotal, committed: target.committed },
       amount: amountPlanned,
       actorId,
       at: DEMO_NOW_ISO,
+      reason,
+      holdsUnit: canReforecastUnit(role, actor?.brandIds ?? [], target.unitBrandIds),
+      pending: target.budget.reforecastRequest,
     });
     if (decision.ok === false) {
       toast.error(decision.error);
+      return;
+    }
+    if (decision.pending) {
+      budgets.updateIn(target.budget.id, decision.patch);
+      const cfo = routablePeople().find((p) => p.role === "Executive");
+      const message = `${actor?.name ?? role} asks you to approve a reforecast of ${target.buName} from ${fmtCurrency(target.planned)} to ${fmtCurrency(amountPlanned)}, more than ${REFORECAST_LIMIT_PCT}% of its plan: ${reason}`;
+      logAudit({ action: "budget.reforecast.requested", entityType: "Budget", entityId: target.budget.id, detail: message });
+      if (cfo && cfo.id !== actorId) {
+        notifications.createIn({
+          id: `NTF-RFC-ASK-${target.budget.id}-${cfo.id}-${notifications.records.length}`,
+          recipientStakeholderId: cfo.id, notifKind: "approval-due", subjectEntity: "Budget", subjectId: target.budget.id,
+          message, read: false, at: DEMO_NOW_ISO, createdAt: DEMO_NOW_ISO, updatedAt: DEMO_NOW_ISO,
+        });
+      }
+      toast.info(`Reforecast of ${target.buName} sent to the CFO`, {
+        description: `More than ${REFORECAST_LIMIT_PCT}% of the plan, so it waits on a second approver. ${fmtCurrency(target.planned)} stands until then.`,
+      });
       return;
     }
     const reforecast = decision.patch.reforecast!;
@@ -1136,21 +1188,54 @@ function BudgetContent() {
       date: fmtDate,
     });
     budgets.updateIn(target.budget.id, decision.patch);
-    logAudit({ action: "budget.reforecast", entityType: "Budget", entityId: target.budget.id, detail: `${log}.` });
+    logAudit({ action: "budget.reforecast", entityType: "Budget", entityId: target.budget.id, detail: `${log}: ${reason}` });
     for (const notice of reforecastNotices({
       budget: target.budget,
       unitBrandIds: [...new Set(db.campaigns.filter((c) => c.businessUnitId === target.budget.businessUnitId).map((c) => c.brandId))],
-      message: `${log}.`,
+      message: `${log}: ${reason}`,
       people: routablePeople(),
       actorId,
       at: DEMO_NOW_ISO,
     })) {
       if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
     }
-    setReforecastTarget(null);
     toast.success(`Reforecast saved — ${target.buName} planned at ${fmtCurrency(amountPlanned)}`, {
       description: "Utilization, variance, and KPI figures re-derived from the new plan. The finance analyst and the business unit's brand managers were notified.",
     });
+  };
+
+  /* Report R26: the CFO approves or rejects a reforecast beyond the limit. */
+  const decideRequest = (note: string): void => {
+    const asked = decidingRequest;
+    setDecidingRequest(null);
+    const request = asked?.budget.reforecastRequest;
+    if (!asked || !request) return;
+    const result = decideReforecastRequest({ role, request, decision: asked.decision, actorId: actorPerson?.id ?? userId, note, at: DEMO_NOW_ISO });
+    if (result.ok === false) return void toast.error(result.error);
+    budgets.updateIn(asked.budget.id, result.patch);
+    const verb = asked.decision === "Approved" ? "approved" : "rejected";
+    logAudit({ action: "budget.reforecast." + verb, entityType: "Budget", entityId: asked.budget.id, detail: `${asked.buName}: ${fmtCurrency(request.amount)}${note ? ": " + note : ""}` });
+    /* Approved, the plan moved: finance and the unit's brand managers hear it, as on a reforecast within the limit. */
+    if (asked.decision === "Approved" && result.patch.reforecast) {
+      const log = reforecastLog({
+        reforecast: result.patch.reforecast,
+        unitName: asked.buName,
+        byName: db.stakeholders.find((s) => s.id === request.byStakeholderId)?.name ?? "the CMO",
+        fmt: fmtCurrency,
+        date: fmtDate,
+      });
+      for (const notice of reforecastNotices({
+        budget: asked.budget,
+        unitBrandIds: unitBrandsOf(asked.budget.businessUnitId),
+        message: `${log}: ${request.reason}`,
+        people: routablePeople(),
+        actorId: request.byStakeholderId,
+        at: DEMO_NOW_ISO,
+      })) {
+        if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+      }
+    }
+    toast.success(`Reforecast of ${asked.buName} ${verb}`);
   };
 
   /* KPI strip — the scope's total from the budget book: the /finance total for
@@ -1388,7 +1473,7 @@ function BudgetContent() {
                     <div className="flex flex-wrap items-center gap-2">
                       {pending && <PendingApprovalChip approval={pending} />}
                       <VarianceChip variance={rollup.variance} />
-                      {canReforecast && rollup.budget && (
+                      {canReforecast && rollup.budget && holdsUnit(rollup.bu.id) && !rollup.budget.reforecastRequest && (
                         <Button
                           variant="outline"
                           size="sm"
@@ -1403,6 +1488,8 @@ function BudgetContent() {
                               allocated: whole.lines
                                 .filter((l) => l.kind === "Campaign")
                                 .reduce((sum, l) => sum + l.current, 0),
+                              committed: whole.committed,
+                              unitBrandIds: unitBrandsOf(rollup.bu.id),
                             });
                           }}
                         >
@@ -1416,6 +1503,20 @@ function BudgetContent() {
                 className="pb-2"
               />
               <CardContent className="space-y-3">
+                {/* Report R26: a reforecast beyond the limit waits on the CFO; the plan stands meanwhile. */}
+                {rollup.budget?.reforecastRequest && (
+                  <div role="status" data-testid={`reforecast-pending-${rollup.bu.id}`} className="flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs">
+                    <span className="min-w-0 flex-1">
+                      {`Reforecast to ${fmtCurrency(rollup.budget.reforecastRequest.amount)} asked by ${db.stakeholders.find((s) => s.id === rollup.budget?.reforecastRequest?.byStakeholderId)?.name ?? "the CMO"}: ${rollup.budget.reforecastRequest.reason} It is more than ${REFORECAST_LIMIT_PCT}% of the plan, so it waits on the CFO.`}
+                    </span>
+                    {role === "Executive" && actorPerson?.id !== rollup.budget.reforecastRequest.byStakeholderId && (
+                      <>
+                        <Button size="sm" variant="outline" className="h-7" onClick={() => setDecidingRequest({ budget: rollup.budget!, buName: rollup.bu.name, decision: "Approved" })}>Approve reforecast</Button>
+                        <Button size="sm" variant="ghost" className="h-7" onClick={() => setDecidingRequest({ budget: rollup.budget!, buName: rollup.bu.name, decision: "Rejected" })}>Reject reforecast</Button>
+                      </>
+                    )}
+                  </div>
+                )}
                 {/* FR-PP-10 — the delegation rule behind the approval chip. */}
                 <SpendThresholdNote rows={rollup.rows} approval={pending} />
 
@@ -1586,6 +1687,31 @@ function BudgetContent() {
           if (!open) setReforecastTarget(null);
         }}
         onSave={saveReforecast}
+      />
+      <DecisionConfirm
+        open={confirming !== null}
+        verb="Reforecast"
+        object={confirming?.target.buName ?? "the business unit"}
+        consequence={
+          confirming
+            ? reforecastNeedsSecond({ planned: confirming.target.planned }, confirming.amount)
+              ? `${fmtCurrency(confirming.target.planned)} to ${fmtCurrency(confirming.amount)} is more than ${REFORECAST_LIMIT_PCT}% of the plan, so it goes to the CFO, and the plan stands until it is approved.`
+              : `The plan moves from ${fmtCurrency(confirming.target.planned)} to ${fmtCurrency(confirming.amount)}. The finance analysts and the unit's brand managers are told, with your reason.`
+            : ""
+        }
+        reasonRequired
+        onConfirm={applyReforecast}
+        onCancel={() => setConfirming(null)}
+      />
+      <DecisionConfirm
+        open={decidingRequest !== null}
+        verb={decidingRequest?.decision === "Rejected" ? "Reject" : "Approve"}
+        object={`the reforecast of ${decidingRequest?.buName ?? "the business unit"}`}
+        consequence={decidingRequest?.decision === "Rejected" ? "The plan stands, and the CMO reads your reason." : "The business unit's plan moves to the reforecast amount."}
+        reasonRequired={decidingRequest?.decision === "Rejected"}
+        destructive={decidingRequest?.decision === "Rejected"}
+        onConfirm={decideRequest}
+        onCancel={() => setDecidingRequest(null)}
       />
     </div>
   );

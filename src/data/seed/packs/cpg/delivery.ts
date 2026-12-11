@@ -265,12 +265,17 @@ export const crisisIncidents: CrisisIncident[] = [
     severity: 'High',
     status: 'Active',
     classification: 'Public',
-    summary: 'Hearth Tea US complaints reached 88 in October, 35% of the group total and up from 79 in August; 36 were about label claim accuracy, a rate of 48.6 per 100,000 units. Case CS-2026-0412 alleges the label wording does not match the product content; it is linked to matter LT-2026-006 (particularised 2026-09, EUR 950K claimed, EUR 45K provision) and to the "Zero added sugar" claim CL-2026-013. Q3 NPS for Hearth Tea US is 17. Every send leading with the claim is held.',
+    summary: 'Hearth Tea US complaints reached 88 in October, 35% of the group total and up from 79 in August; 36 were about label claim accuracy, a rate of 48.6 per 100,000 units. A consumer complaint case (CS-2026-0412) alleges the label wording does not match the product content; it is linked to the label-claim legal matter (LT-2026-006; particularised 2026-09, EUR 950K claimed, EUR 45K provision) and to the "Zero added sugar" claim (CL-2026-013). Q3 NPS for Hearth Tea US is 17. Every send leading with the claim is held.',
     holdingStatementContentId: 'CNT-026',
     /* WF-006: the war room warRoomFor assembles for Hearth Tea in the US, with the Head of
        Brand (Hearth Tea's Brand Manager) and the brand's Campaign Manager. */
     warRoomStakeholderIds: ['STK-004', 'STK-001', 'STK-003', 'STK-006', 'STK-008', 'STK-009', 'STK-007'],
     leadStakeholderId: 'STK-004',
+    /* Report R43, R60: declared by the Corporate Communications Lead, with freeze, on the
+       claim under complaint (CLM-005, CL-2026-013), so only what leads with it is held. */
+    declaredByStakeholderId: 'STK-004',
+    freezesSends: true,
+    affectedClaims: [{ id: 'CLM-005', wording: 'Zero added sugar' }],
     /* LIST-003: the Social Media Specialist (STK-O28) watches Hearth Tea mentions while it is open. */
     watcherStakeholderIds: ['STK-O28'],
     affectedBrandIds: [HT],

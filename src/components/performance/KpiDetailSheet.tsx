@@ -145,6 +145,14 @@ export function KpiDetailSheet(props: {
             <Fact label="Attainment">{attainment ? fmtPct(attainment.attainment) : "—"}</Fact>
             <Fact label={ownerLabel}>{owner}</Fact>
             <Fact label="Aggregation">{rate ? "Rate: averaged across rows" : "Additive: summed across rows"}</Fact>
+            {/* U-57: where the figures come from, so the sheet carries the list's "Illustrative" mark too. */}
+            <Fact label="Source">
+              {kpi.illustrative
+                ? "Illustrative: target and results set for the demo"
+                : weeks.length > 0
+                  ? `Weekly results, ${plural(weeks.reduce((total, week) => total + week.rows, 0), "fact row")}`
+                  : "No result reported yet"}
+            </Fact>
           </dl>
 
           {points.length > 0 && (

@@ -45,7 +45,7 @@ export function IntakeTab({ env, onOpen, onUpload }: { env: DamEnv; onOpen: (id:
       cell: (a) => (
         <div className="flex flex-wrap gap-1">
           {/* DAM-009: a ready asset is submitted from its row, by whoever may submit it in the sheet. */}
-          {a.stage === "Ready for approval" && env.canEdit(a) && submissionBlock(a, env.reviews.records) === null && (
+          {a.stage === "Ready for approval" && env.canEdit(a) && submissionBlock(a, env.reviews.records, undefined, env.claims.records) === null && (
             <Button size="sm" onClick={() => submit(a)}>Submit for approval</Button>
           )}
           <Button variant="ghost" size="sm" aria-label={`Open ${a.id}`} onClick={() => onOpen(a.id)}>Open</Button>

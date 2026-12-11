@@ -1,6 +1,7 @@
 /** The module's shared reads, rights and writes, built once and handed to each tab. */
 
 import { useMemo } from "react";
+import { toast } from "sonner";
 
 import { businessModelOf, getEnterpriseDB } from "@/data/enterprise";
 import { fmtMoney } from "@/data/enterprise/accounts";
@@ -13,7 +14,7 @@ import {
 import {
   CLEARED_MATCH, CONNECTOR_COLLECTIONS, batchCounts, buildImport, canEditResults,
   canAddSetup, canReviewCost, canSeeChannelCost, canSeeChannelFigures, canUploadResults, checkRows, codeFromDraft, connectorChannels, correctRow,
-  getConnectorsSeed, liveBlockers, manualMatch, nextFeedWeek, rejectedFile, retailRowFrom,
+  getConnectorsSeed, liveBlockers, manualMatch, nextFeedWeek, rejectedFile, retailRowFrom, retailSourceInRegions,
   simulatedFeedRows, simulatedPortalCells, templateFor, visibleCampaigns,
   type CodeDraft, type ConnectorSetup, type CostReview, type ImportBatch, type ImportContext, type ResultRow,
   type RetailContext, type RetailRow, type RetailSource, type SetupDraft, type StagedRow, type TrackingCode,
@@ -38,6 +39,7 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { nextId } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /** Ids for several new rows in one tick, since the store only sees them after the render. */
 function sequence(records: readonly { id: string }[], prefix: string, width: number) {
@@ -56,7 +58,7 @@ export function useConnectorsEnv(pickedBrandId: string | null) {
   const market = getBrandMarketSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId: scopeBrandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<ChannelScope>(
     () => ({ brandId: scopeBrandId, businessUnitId, regionId }),
@@ -80,7 +82,7 @@ export function useConnectorsEnv(pickedBrandId: string | null) {
 
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const view = useAccessView();
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? "";
   /* CONN-006: codes go on campaigns in the issuer's market only. */
   const codeMarkets = codeMarketsOf(me, view.restricted ? view.regionIds : null);
@@ -130,11 +132,19 @@ export function useConnectorsEnv(pickedBrandId: string | null) {
   const visibleBatches = batches.records.filter(
     (b) => brandOptions.includes(b.brandId) && (!assigned || b.importedBy === actorId),
   );
-  const visibleRetailSources = retailSources.records.filter((s) => brandOptions.includes(s.brandId));
+  /* Report R59: a retailer feed is in its retailer's market. A reader held to a market (or
+     narrowed to one by the switcher) sees and works only that market's feeds and rows. */
+  const retailRegions = regionId ? [regionId] : view.regionIds;
+  const inMarket = (sourceId: string) => {
+    const source = retailSources.records.find((s) => s.id === sourceId);
+    return source !== undefined && retailSourceInRegions(source, retailRegions);
+  };
+  const visibleRetailSources = retailSources.records.filter((s) => brandOptions.includes(s.brandId) && retailSourceInRegions(s, retailRegions));
   /* An unmatched line belongs to nobody yet, so an agency sees only its own matched lines. */
   const visibleRetailRows = retailRows.records.filter(
-    (r) => brandOptions.includes(r.brandId) && (r.campaignId ? campaignIds.has(r.campaignId) : !assigned),
+    (r) => brandOptions.includes(r.brandId) && inMarket(r.sourceId) && (r.campaignId ? campaignIds.has(r.campaignId) : !assigned),
   );
+  const OUTSIDE_MARKET = "This retailer's feed is outside your market, so it is not yours to retry or map.";
 
   const importContext = (setup: ConnectorSetup, template: TrackingTemplate): ImportContext => ({
     template,
@@ -241,7 +251,12 @@ export function useConnectorsEnv(pickedBrandId: string | null) {
   };
 
   /** A pull or a retry, simulated: it restores the source and brings the next week if there is one. */
-  const pullPortal = (source: RetailSource): { week: string | null; rows: number } => {
+  const pullPortal = (source: RetailSource): { week: string | null; rows: number; refused?: boolean } => {
+    /* Report R59: the write asks the market rule again, so a hidden button is not the only guard. */
+    if (!retailSourceInRegions(source, retailRegions)) {
+      toast.error(OUTSIDE_MARKET);
+      return { week: null, rows: 0, refused: true };
+    }
     const weeks = retailRows.records.filter((r) => r.sourceId === source.id).map((r) => r.week);
     const week = nextFeedWeek(weeks);
     retailSources.updateIn(source.id, { status: "Connected", lastSuccessAt: DEMO_NOW_ISO, failure: "" });
@@ -309,6 +324,8 @@ export function useConnectorsEnv(pickedBrandId: string | null) {
     /* CONN-008: redemptions come from the feed; a simulated one is recorded from Administration > Demo controls. */
     recordUse: (code: TrackingCode, on: string, count: number) => codes.updateIn(code.id, { uses: [...code.uses, { on, count }] }),
     mapRow: (id: string, campaignId: string) => {
+      const target = retailRows.records.find((r) => r.id === id);
+      if (!target || !inMarket(target.sourceId)) return void toast.error(OUTSIDE_MARKET);
       retailRows.updateIn(id, manualMatch(campaignId));
       /* WF-007 step 6: the campaign owner's totals change, so the owner is told. */
       const row = retailRows.records.find((r) => r.id === id);

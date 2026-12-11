@@ -193,8 +193,8 @@ describe('WF-001: request to campaign, through the pages', () => {
     cleanup();
     mountPage(CampaignList, `/campaigns?planLine=${LINE_ID}`, signInAs(null, 'CMO'));
     const dialog = screen.getByRole('dialog');
-    expect((within(dialog).getByLabelText('Budget allocation') as HTMLInputElement).value).toBe('€42,017');
-    expect((within(dialog).getByLabelText('Budget allocation') as HTMLInputElement).readOnly).toBe(true);
+    expect((within(dialog).getByLabelText(/^Budget allocation/) as HTMLInputElement).value).toBe('€42,017');
+    expect((within(dialog).getByLabelText(/^Budget allocation/) as HTMLInputElement).readOnly).toBe(true);
     expect(within(dialog).getByTestId('campaign-plan-link')).toHaveTextContent(goal?.title ?? '');
     /* CAMP-001: the classification is chosen, never defaulted. */
     fireEvent.keyDown(within(dialog).getByRole('combobox', { name: 'Classification' }), { key: 'ArrowDown' });

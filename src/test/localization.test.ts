@@ -4,6 +4,8 @@
  */
 
 import { createElement as h, useEffect, type ReactNode } from 'react';
+
+import { DeliveryFailureControls } from '@/components/admin/DemoControls';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -113,9 +115,11 @@ import { exportCsv } from '@/lib/csv';
 import type { GlossaryTerm, Stakeholder } from '@/data/types';
 import type { DemoPackId } from '@/lib/demoPack';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import LocalizationPage from '@/pages/LocalizationPage';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 vi.mock('@/lib/csv', () => ({ exportCsv: vi.fn() }));
 
@@ -353,9 +357,11 @@ describe('FR-6.4.01 reviewers and brand rights', () => {
   ];
   const rows: MarketReviewers[] = [{ id: 'M1', reviewerId: 'LEAD', legalId: 'LEGAL' }];
 
-  it('passes a marketing lead over on a brand they hold no rights on, and legal takes the task (SC-16)', () => {
+  /* R53: legal no longer takes the culture lane too. With no marketing lead on the brand the
+     market has no culture reviewer, so it cannot be assigned until one is named. */
+  it('passes a marketing lead over on a brand they hold no rights on, and never doubles legal into culture (SC-16, R53)', () => {
     expect(assignedReviewers('M1', 'B1', rows, people)).toEqual({ reviewerId: 'LEAD', legalId: 'LEGAL' });
-    expect(assignedReviewers('M1', 'B2', rows, people)).toEqual({ reviewerId: 'LEGAL', legalId: 'LEGAL' });
+    expect(assignedReviewers('M1', 'B2', rows, people)).toEqual({ reviewerId: '', legalId: 'LEGAL' });
   });
 
   it('treats a market as unmapped when nobody on it holds the brand', () => {
@@ -585,7 +591,8 @@ describe.each(PACKS)('FR-6.4.03 local review on the %s pack', (pack) => {
   });
 
   it('keeps a lane already signed from signing twice', () => {
-    if (humanInReview.reviewerId === humanInReview.legalId) return;
+    /* R53: a task with no distinct culture reviewer has no culture lane to sign. */
+    if (!humanInReview.reviewerId || humanInReview.reviewerId === humanInReview.legalId) return;
     expect(humanInReview.signOffs.culture).toBe(humanInReview.reviewerId);
     expect(passWrites({ task: humanInReview, actorId: humanInReview.reviewerId, ticked: ALL_CHECKS }).error).toMatch(/already passed/);
   });
@@ -934,9 +941,16 @@ describe('the mounted page', () => {
       h(
         MemoryRouter,
         { initialEntries: [`/localization?${query}`] },
-        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(LocalizationPage) }), h(Probe))))),
+        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(LocalizationPage) }), h(Probe), h(DeliveryFailureControls))))),
       ) as never,
     );
+  };
+
+  /* ADMIN-002: "Make the next delivery fail" is set from Administration > Demo controls. */
+  const failNext = (group: string, label: string) => {
+    fireEvent.click(within(screen.getByRole('group', { name: group })).getByRole('switch', { name: label }));
+    const confirm = screen.queryByTestId('decision-confirm');
+    if (confirm) fireEvent.click(within(confirm).getByRole('button', { name: 'Turn on' }));
   };
 
   const pick = (label: string, option: string | RegExp) => {
@@ -956,7 +970,7 @@ describe('the mounted page', () => {
   const signOff = (task: TranslationTask) => {
     const lead = mount(`tab=review&task=${task.id}`, LOCAL_MARKETING_ROLE);
     fireEvent.click(screen.getByLabelText('Culture'));
-    click('Pass my checks');
+    click('Approve');
     lead.unmount();
     const legal = mount(`tab=review&task=${task.id}`, LOCAL_LEGAL_ROLE);
     fireEvent.click(screen.getByLabelText('Claims'));
@@ -1122,7 +1136,7 @@ describe('the mounted page', () => {
     it('refuses a return with no comment and writes nothing', () => {
       mount(`tab=review&task=${task.id}`, LOCAL_LEGAL_ROLE);
       const panel = within(screen.getByTestId('review-panel'));
-      fireEvent.click(panel.getByRole('button', { name: 'Return with comment' }));
+      fireEvent.click(panel.getByRole('button', { name: 'Request changes' }));
       expect(panel.getByRole('alert')).toHaveTextContent(RETURN_NEEDS_COMMENT);
       expect(taskOf(task.id).status).toBe('In review');
       expect(view.reviews.records).toHaveLength(seed.reviews.length);
@@ -1131,7 +1145,7 @@ describe('the mounted page', () => {
     it('returns with a comment, which the translator then reads in the editor', () => {
       mount(`tab=review&task=${task.id}`, LOCAL_LEGAL_ROLE);
       type('Comment', 'The disclaimer is missing');
-      click('Return with comment');
+      click('Request changes');
       expect(taskOf(task.id)).toMatchObject({ status: 'In translation', returnComment: 'The disclaimer is missing' });
       expect(view.reviews.records.find((r) => r.taskId === task.id)).toMatchObject({ decision: 'Returned', actorId: legal.id });
     });
@@ -1140,7 +1154,7 @@ describe('the mounted page', () => {
       const first = mount(`tab=review&task=${task.id}`, LOCAL_MARKETING_ROLE);
       fireEvent.click(screen.getByLabelText('Culture'));
       expect(screen.getByLabelText('Claims')).toBeDisabled();
-      click('Pass my checks');
+      click('Approve');
       expect(taskOf(task.id).status).toBe('In review');
       expect(taskOf(task.id).signOffs.culture).toBe(rolePerson(LOCAL_MARKETING_ROLE).id);
       first.unmount();
@@ -1155,7 +1169,7 @@ describe('the mounted page', () => {
 
     it('will not approve until the checks are ticked', () => {
       mount(`tab=review&task=${task.id}`, LOCAL_LEGAL_ROLE);
-      click('Pass my checks');
+      click('Approve');
       expect(screen.getByTestId('loc-refusal')).toHaveTextContent(/Confirm claims and legal wording/);
       expect(taskOf(task.id).status).toBe('In review');
     });
@@ -1163,7 +1177,7 @@ describe('the mounted page', () => {
     it('leaves the page read only for someone not named on the task', () => {
       mount(`tab=review&task=${task.id}`, LOCALIZATION_MANAGER_ROLE);
       expect(screen.getByTestId('review-read-only')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Return with comment/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Request changes/ })).toBeNull();
     });
   });
 
@@ -1228,11 +1242,11 @@ describe('the mounted page', () => {
       mount(`tab=delivery&task=${failed.id}`);
       const before = view.deliveries.records.length;
       const panel = within(screen.getByTestId('publish-panel'));
-      fireEvent.click(panel.getByRole('switch', { name: 'Make the next delivery fail' }));
+      failNext('Localization', 'Make the next localized delivery fail');
       fireEvent.click(panel.getByRole('button', { name: 'Retry delivery' }));
       expect(view.deliveries.records).toHaveLength(before + 2);
       expect(view.versions.records.some((v) => v.taskId === failed.id)).toBe(false);
-      expect(panel.getByRole('switch', { name: 'Make the next delivery fail' })).not.toBeChecked();
+      expect(within(screen.getByRole('group', { name: 'Localization' })).getByRole('switch', { name: 'Make the next localized delivery fail' })).not.toBeChecked();
     });
 
     it('stops prohibited wording at publish, and writes no live record', () => {
@@ -1293,7 +1307,8 @@ describe('the mounted page', () => {
       expect(liveOf(task)).toBeDefined();
       tab('Market status');
       expect(cellOf(task).dataset.status).toBe('Published');
-    });
+      /* Four mounts in one test: near 20 s on a loaded machine. */
+    }, 60_000);
   });
 
   describe('glossary and tone', () => {

@@ -92,11 +92,13 @@ import type { Campaign } from '@/data/types';
 import { exportCsv } from '@/lib/csv';
 import { fmtCurrency } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import CampaignList from '@/pages/CampaignList';
 import LearningPage from '@/pages/LearningPage';
 import PlanningPage from '@/pages/PlanningPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 vi.mock('@/lib/csv', () => ({ exportCsv: vi.fn() }));
@@ -1046,12 +1048,13 @@ describe('the learning page', { timeout: 30_000 }, () => {
     expect(screen.getByText(/^Version 1,/)).toBeTruthy();
   });
 
-  it('FR-9.3.04: only marketing operations can edit a playbook', () => {
+  it('FR-9.3.04, LRN-004: a Brand Manager drafts a playbook version for its brands, and approves none', () => {
     holdEveryBrand('Brand Manager');
     mount('Brand Manager', { path: '/learning?tab=playbooks' });
-    expect(screen.queryByRole('button', { name: 'New playbook' })).toBeNull();
+    expect(screen.getByRole('button', { name: /New playbook/ })).toBeTruthy();
     click(currentVersion(seed.playbooks[0]).title);
-    expect(screen.queryByRole('button', { name: 'Edit as new version' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Edit as new version' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
   describe('as an Agency User', () => {

@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
-  ROLE_MAPPING_NOTE, TAG_KINDS, TAG_KIND_LABEL, approveReview, canDeleteReview, canEditReview, requestReviewChanges, reviewDecidedNotice,
+  ROLE_MAPPING_NOTE, TAG_KINDS, TAG_KIND_LABEL, approveReview, canDeleteReview, canEditReview, rejectReview, requestReviewChanges, reviewDecidedNotice,
   reviewDecisionBlock, reviewStatusLine,
   canShareEnterpriseWide, canWriteReview, currentVersion, draftFromReview, emptyReviewDraft, lessonSourcesFor, newestFirst, reviewTagRefs, searchReviews, tagFacets,
   visiblePlaybooks, visibleReviews,
@@ -34,7 +34,7 @@ import type { Learning } from "./useLearning";
 import { useListView } from "./useListView";
 
 /** StatusBadge's fixed colours: a submitted review waits on marketing operations. */
-const REVIEW_TONE: Record<ReviewStatus, string> = { Draft: "Draft", Submitted: "In Review", Approved: "Approved" };
+const REVIEW_TONE: Record<ReviewStatus, string> = { Draft: "Draft", Submitted: "In Review", Approved: "Approved", Rejected: "Rejected" };
 
 const ALL = "all";
 
@@ -122,7 +122,7 @@ export function ReviewsTab({ l, campaignId }: { l: Learning; campaignId?: string
 
   /* LRN-003: the routed approver decides, and the author is told either way. */
   const [returning, setReturning] = useState<LearningReview | null>(null);
-  const tellAuthor = (review: LearningReview, decision: "Approved" | "Changes requested", note: string) => {
+  const tellAuthor = (review: LearningReview, decision: "Approved" | "Changes requested" | "Rejected", note: string) => {
     const notice = reviewDecidedNotice(review, decision, { id: l.me?.id ?? "", name: l.me?.name ?? l.role }, note, DEMO_NOW_ISO);
     if (notice) l.notifications.createIn(notice);
   };
@@ -139,6 +139,15 @@ export function ReviewsTab({ l, campaignId }: { l: Learning; campaignId?: string
     l.reviews.updateIn(review.id, result.patch);
     tellAuthor(review, "Changes requested", note);
     toast.success(`${review.id} sent back`);
+  };
+  /* Report R39: a review can be rejected outright, with a reason. */
+  const [rejecting, setRejecting] = useState<LearningReview | null>(null);
+  const reject = (review: LearningReview, note: string) => {
+    const result = rejectReview(review, l.role, l.me?.id ?? "", note);
+    if (result.ok === false) return void toast.error(result.error);
+    l.reviews.updateIn(review.id, result.patch);
+    tellAuthor(review, "Rejected", note);
+    toast.success(`${review.id} rejected`);
   };
   const mayDecide = (review: LearningReview) => reviewDecisionBlock(review, l.role, l.me?.id ?? "") === null;
 
@@ -307,6 +316,7 @@ export function ReviewsTab({ l, campaignId }: { l: Learning; campaignId?: string
                   {canEditReview(opened, l.role) && <Button size="sm" variant="outline" onClick={() => { setOpenId(null); setForm(draftFromReview(opened)); }}>{opened.status === "Draft" ? "Continue" : "Edit"}</Button>}
                   {mayDecide(opened) && <Button size="sm" onClick={() => approve(opened)}>Approve</Button>}
                   {mayDecide(opened) && <Button size="sm" variant="outline" onClick={() => setReturning(opened)}>Request changes</Button>}
+                  {mayDecide(opened) && <Button size="sm" variant="outline" onClick={() => setRejecting(opened)}>Reject</Button>}
                   {canDeleteReview(opened, l.role) && <Button size="sm" variant="ghost" onClick={() => setToDelete(opened)}>Delete draft</Button>}
                 </div>
               </div>
@@ -327,6 +337,18 @@ export function ReviewsTab({ l, campaignId }: { l: Learning; campaignId?: string
           if (was) sendBack(was, note);
         }}
         onCancel={() => setReturning(null)}
+      />
+      <DecisionConfirm
+        open={rejecting !== null}
+        verb="Reject"
+        object={rejecting?.id ?? ""}
+        consequence={`${rejecting?.id ?? "The review"} is rejected and stays out of the learning base. Its author reads your reason.`}
+        onConfirm={(note) => {
+          const was = rejecting;
+          setRejecting(null);
+          if (was) reject(was, note);
+        }}
+        onCancel={() => setRejecting(null)}
       />
 
       <AlertDialog open={!!toDelete} onOpenChange={(open) => !open && setToDelete(null)}>

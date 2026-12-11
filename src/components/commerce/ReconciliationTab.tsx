@@ -1,6 +1,7 @@
 /** FR-7.5.03. Reported sales against the warehouse, by week and source, with a review for what is out of tolerance. */
 
 import { useState, type FormEvent } from "react";
+import { toast } from "sonner";
 
 import { FilteredEmpty } from "@/components/automation/detailKit";
 import { filterTone } from "@/components/platform/tones";
@@ -121,6 +122,11 @@ export function ReconciliationTab({ env }: { env: CommerceEnv }) {
         <span className="text-xs">
           {r.review.outcome}
           <span className="block text-muted-foreground">{r.review.note}, {env.personName(r.review.reviewerStakeholderId)}</span>
+          <span className="block text-muted-foreground" data-testid={`recon-confirm-${r.id}`}>
+            {r.review.confirmedByStakeholderId
+              ? `Confirmed by ${env.personName(r.review.confirmedByStakeholderId)}`
+              : "Waiting for a second person (the CMO or the CFO) to confirm"}
+          </span>
         </span>
       ),
       csv: reviewText,
@@ -128,7 +134,13 @@ export function ReconciliationTab({ env }: { env: CommerceEnv }) {
     {
       key: "actions",
       label: "Actions",
-      cell: (r) => r.state === "Flagged for review" && env.canReview && (
+      cell: (r) => r.review && !r.review.confirmedByStakeholderId ? (
+        env.confirmBlockersFor(r).length === 0 && (
+          <Button size="sm" variant="outline" aria-label={`Confirm review of ${r.source}`} onClick={() => { const refused = env.write.confirmReview(r); if (refused) toast.error(refused); }}>
+            Confirm review
+          </Button>
+        )
+      ) : r.state === "Flagged for review" && env.canReview && (
         <Button
           size="sm"
           variant="outline"

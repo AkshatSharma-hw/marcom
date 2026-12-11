@@ -61,7 +61,10 @@ export const canProposeClaim = (role: AppRole): boolean => role === GOVERNANCE_L
  */
 const CLAIM_APPROVER_ROLES: readonly AppRole[] = withOrgRights<AppRole>([LEGAL_REVIEWER_ROLE], 'guardrails', 'A');
 export const canApproveClaim = (role: AppRole): boolean => CLAIM_APPROVER_ROLES.includes(role);
-/** Renewing and withdrawing a live claim stays with Legal. The document names no one else. */
+/**
+ * Withdrawing a live claim, and asking to renew one, stay with Legal. R47: a renewal is then
+ * signed by the Creative Lead and the VP of Brand, as any approval is.
+ */
 export const canManageClaims = (role: AppRole): boolean => role === LEGAL_REVIEWER_ROLE;
 export const canEditStudy = (role: AppRole): boolean => role === HEALTH_RESEARCHER_ROLE;
 export const canSetWeights = (role: AppRole): boolean => role === ENTERPRISE_OWNER_ROLE;
@@ -80,7 +83,7 @@ export function canChangeClaim(
 
 export function roleNote(role: AppRole): string {
   if (role === GOVERNANCE_LEAD_ROLE) return 'Brand Manager acts as brand governance lead: edit your brands\' rules and propose claims.';
-  if (role === LEGAL_REVIEWER_ROLE) return 'Legal/Compliance Reviewer acts as legal reviewer: approve claims with a Creative Lead and the VP of Brand, and renew and withdraw them.';
+  if (role === LEGAL_REVIEWER_ROLE) return 'Legal/Compliance Reviewer acts as legal reviewer: approve claims with a Creative Lead and the VP of Brand, withdraw them, and ask the signers to renew them.';
   if (role === HEALTH_RESEARCHER_ROLE) return 'Campaign Manager acts as brand health researcher: set up and edit studies.';
   if (role === CREATIVE_LEAD_ROLE) return 'Content Manager acts as creative lead: view only.';
   if (role === ENTERPRISE_OWNER_ROLE) return 'CMO: set the index weights and edit corporate rules.';
@@ -460,7 +463,7 @@ export interface AssetClaimsInput {
 
 export type ConflictKind =
   | 'Missing rule' | 'Rule of another brand' | 'Proof lapsed' | 'Unknown claim' | 'Claim not selectable'
-  | 'Claim of another brand' | 'Market' | 'Persona' | 'Prohibited wording' | 'Usage rule';
+  | 'Claim of another brand' | 'Market' | 'Persona' | 'Prohibited wording' | 'Usage rule' | 'Environmental wording' | 'Claim wording';
 
 export interface AssetConflict {
   kind: ConflictKind;
@@ -505,18 +508,24 @@ export interface WordingHit {
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Characters that print as nothing, so "carbon" + a zero-width space + "neutral" cannot hide from a scan. */
+const INVISIBLE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+
 /** Every prohibited phrase in the text. Case, spacing and hyphens do not hide a match. */
 export function scanProhibitedWording(
   text: string,
   rules: readonly (Pick<GuardrailRule, 'id' | 'type' | 'wording'> & Partial<Pick<GuardrailRule, 'retirement'>>)[],
 ): WordingHit[] {
-  /* GRD-015: a rule waiting on its retirement still blocks; only an approved retirement lifts it. */
+  /* GRD-015: a rule waiting on its retirement still blocks; only an approved retirement lifts it.
+     Report V-H07: read the copy as the eye does, so a zero-width character or a full-width letter
+     cannot hide "guaranteed results" from the scan. */
+  const visible = text.normalize('NFKC').replace(INVISIBLE, '');
   return rules
     .filter((r) => r.type === 'Prohibited claim' && r.wording.trim() && !r.retirement?.approvedAt)
     .flatMap((rule) => {
       const words = rule.wording.trim().split(/[\s-]+/).map(escapeRegExp).join('[\\s-]+');
       const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${words}(?![\\p{L}\\p{N}])`, 'giu');
-      return [...text.matchAll(pattern)].map((match) => ({
+      return [...visible.matchAll(pattern)].map((match) => ({
         ruleId: rule.id,
         phrase: rule.wording,
         found: match[0],
@@ -524,6 +533,210 @@ export function scanProhibitedWording(
       }));
     })
     .sort((a, b) => a.index - b.index);
+}
+
+/* ------------------------------------------------------------------ */
+/* R50, N1, R49, R55: claim wording wherever copy is written           */
+/* ------------------------------------------------------------------ */
+
+
+/**
+ * R50 and R49. Copy as a scan reads it: compatibility forms folded (CO₂ reads CO2, full-width
+ * letters read plain), invisible characters dropped, case ignored, runs of space joined.
+ */
+export function normalizeClaimText(text: string): string {
+  return text.normalize('NFKC').replace(INVISIBLE, '').toLowerCase().replace(/[\u2010-\u2015]/g, '-').replace(/\s+/g, ' ').trim();
+}
+
+/** R49. Wording compared as words: punctuation and hyphens do not make two claims different. */
+export const claimWordingKey = (text: string): string =>
+  normalizeClaimText(text).replace(/[-\s]+/g, ' ').replace(/[^\p{L}\p{N}% ]/gu, '').replace(/\s+/g, ' ').trim();
+
+/** The environmental policy that green wording falls under on every pack that has one (Meridian's POL-004). */
+export const ENVIRONMENTAL_POLICY_ID = 'POL-004';
+
+export type GreenKind = 'vague' | 'absolute' | 'offset' | 'comparative';
+
+export interface GreenHit {
+  /** The phrase as the scan names it, e.g. "carbon neutral". */
+  phrase: string;
+  /** The words as found, after invisible characters are dropped. */
+  found: string;
+  index: number;
+  kind: GreenKind;
+}
+
+/* Joined, spaced or hyphenated: "carbonneutral", "carbon neutral" and "carbon-neutral" all match. */
+const GAP = '[\\s-]*';
+const GREEN_TERMS: readonly { phrase: string; kind: GreenKind; pattern: string }[] = [
+  { phrase: 'eco-friendly', kind: 'vague', pattern: `eco${GAP}friendly` },
+  { phrase: 'environmentally friendly', kind: 'vague', pattern: `environment(?:al(?:ly)?)?${GAP}friendly` },
+  { phrase: 'planet-friendly', kind: 'vague', pattern: `(?:planet|earth|nature)${GAP}friendly` },
+  { phrase: 'sustainable', kind: 'vague', pattern: 'sustainabl[ey]|sustainably' },
+  { phrase: 'green', kind: 'vague', pattern: `green(?:er)?${GAP}(?:choice|product|formula|clean|cleaning|living|planet)` },
+  { phrase: '100% recyclable', kind: 'absolute', pattern: `(?:100${GAP}%|100${GAP}percent|one hundred${GAP}percent|fully|completely|totally)${GAP}recycl(?:able|ed)` },
+  { phrase: 'recyclable', kind: 'absolute', pattern: 'recyclable' },
+  { phrase: 'carbon neutral', kind: 'absolute', pattern: `(?:carbon|co2|climate)${GAP}neutral(?:ity)?` },
+  { phrase: 'net zero', kind: 'absolute', pattern: `net${GAP}zero` },
+  { phrase: 'zero emissions', kind: 'absolute', pattern: `zero${GAP}(?:carbon|emissions?|co2)` },
+  { phrase: 'carbon negative', kind: 'absolute', pattern: `(?:carbon|climate)${GAP}(?:negative|positive)` },
+  { phrase: 'biodegradable', kind: 'absolute', pattern: 'biodegradable|compostable' },
+  { phrase: 'plastic-free', kind: 'absolute', pattern: `plastic${GAP}free` },
+  { phrase: 'offsets', kind: 'offset', pattern: `(?:carbon${GAP})?offset(?:s|ting)?` },
+  { phrase: 'less plastic', kind: 'comparative', pattern: `less${GAP}(?:plastic|packaging)` },
+];
+
+/**
+ * R50. Every piece of environmental wording in the text: vague ("eco-friendly"), absolute
+ * ("100% recyclable", "carbon neutral"), offset-based, or comparative ("70% less plastic").
+ * POL-004 asks for the study or certificate before any of it appears.
+ */
+export function scanGreenWording(text: string): GreenHit[] {
+  const plain = normalizeClaimText(text);
+  const taken: [number, number][] = [];
+  const hits: GreenHit[] = [];
+  for (const term of GREEN_TERMS) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(?:${term.pattern})(?![\\p{L}\\p{N}])`, 'gu');
+    for (const match of plain.matchAll(pattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      /* A longer phrase found first ("100% recyclable") keeps its words from a shorter one. */
+      if (taken.some(([s, e]) => start < e && end > s)) continue;
+      taken.push([start, end]);
+      hits.push({ phrase: term.phrase, found: match[0], index: start, kind: term.kind });
+    }
+  }
+  return hits.sort((a, b) => a.index - b.index);
+}
+
+/** R50. "\"carbon neutral\" is environmental wording: POL-004 needs the study or certificate on file." */
+export function greenHitMessage(hit: Pick<GreenHit, 'found' | 'kind'>): string {
+  const why = hit.kind === 'offset'
+    ? 'a claim resting on offsets must say so and show the scheme'
+    : hit.kind === 'vague'
+      ? 'vague green wording needs the evidence behind it, or more precise words'
+      : hit.kind === 'comparative'
+        ? 'it must say what is compared with what, with the study on file'
+        : 'an absolute claim needs the study or certificate on file';
+  return `"${hit.found}" is environmental wording under ${ENVIRONMENTAL_POLICY_ID}: ${why}.`;
+}
+
+/** Claims a consumer brand may only make with proof on file, whatever the library holds. */
+const PROOF_NEEDED_WORDING: readonly RegExp[] = [
+  /\bdermatologist[\s-]+(?:tested|approved|recommended)\b/i,
+  /\bclinically[\s-]+(?:proven|tested|shown)\b/i,
+  /\b(?:number[\s-]+one|no\.?\s?1|#1)\b/i,
+  /\b(?:zero|no)[\s-]+added[\s-]+sugars?\b/i,
+  /\b\d{1,3}\s?%\s+(?:less|more|fewer|faster|stronger)\b/i,
+];
+
+export interface ClaimWordingHit {
+  /** What the copy says, e.g. "Dermatologist tested". */
+  found: string;
+  /** The library claim it repeats, when it repeats one. */
+  claimId?: string;
+  why: string;
+}
+
+/**
+ * N1. The claim wording in a piece of copy: any library claim's words (whatever its status,
+ * since "Dermatologist tested" in review is still a claim), green wording (R50) and the kinds
+ * of claim that always need proof. An asset whose copy says any of these is a claim asset.
+ */
+export function claimWordingIn(
+  copy: string,
+  claims: readonly Pick<Claim, 'id' | 'wording'>[],
+): ClaimWordingHit[] {
+  if (!copy.trim()) return [];
+  const key = ` ${claimWordingKey(copy)} `;
+  const hits: ClaimWordingHit[] = [];
+  for (const claim of claims) {
+    const words = claimWordingKey(claim.wording);
+    if (words && key.includes(` ${words} `)) hits.push({ found: claim.wording, claimId: claim.id, why: `repeats ${claim.id}` });
+  }
+  const plain = normalizeClaimText(copy);
+  for (const pattern of PROOF_NEEDED_WORDING) {
+    const match = plain.match(pattern);
+    if (match && !hits.some((h) => normalizeClaimText(h.found).includes(match[0]))) hits.push({ found: match[0], why: 'needs proof on file' });
+  }
+  for (const hit of scanGreenWording(copy)) {
+    if (!hits.some((h) => normalizeClaimText(h.found).includes(hit.found))) hits.push({ found: hit.found, why: greenHitMessage(hit) });
+  }
+  return hits;
+}
+
+/** N1. Why an asset with claim wording in its copy cannot skip the claim route, or null. */
+export function noClaimBlock(
+  asset: { claimIds: readonly string[]; noClaim?: boolean; copy?: string },
+  claims: readonly Pick<Claim, 'id' | 'wording'>[],
+): string | null {
+  if (asset.claimIds.length > 0) return null;
+  const [hit] = claimWordingIn(asset.copy ?? '', claims);
+  if (!hit) return null;
+  return `The asset text carries claim wording ("${hit.found}"), so it cannot be marked "No claim". Pick its claim so the Creative Lead, the VP of Brand and Claims Counsel approve it, or change the text.`;
+}
+
+/**
+ * R52. The markets an asset is set for that its claims do not cover, with the claim that
+ * misses each. An approval for a market the claim is not valid in is refused, not weighed.
+ */
+export function claimMarketGaps(
+  asset: { claimIds: readonly string[]; markets: readonly string[] },
+  claims: readonly Pick<Claim, 'id' | 'markets'>[],
+): { claimId: string; marketIds: string[] }[] {
+  return asset.claimIds.flatMap((id) => {
+    const claim = claims.find((c) => c.id === id);
+    if (!claim) return [];
+    const missing = asset.markets.filter((m) => !claim.markets.includes(m));
+    return missing.length ? [{ claimId: id, marketIds: missing }] : [];
+  });
+}
+
+/** R52. "CLM-006 is valid only in IN, GB; this asset is also set for US, BR." */
+export function claimMarketBlock(
+  asset: { claimIds: readonly string[]; markets: readonly string[] },
+  claims: readonly Pick<Claim, 'id' | 'markets'>[],
+  marketName: (id: string) => string = (id) => id.replace(/^REG-/, ''),
+): string | null {
+  const [gap] = claimMarketGaps(asset, claims);
+  if (!gap) return null;
+  const claim = claims.find((c) => c.id === gap.claimId) as Pick<Claim, 'id' | 'markets'>;
+  return `${gap.claimId} is valid only in ${claim.markets.map(marketName).join(', ')}; this asset is also set for ${gap.marketIds.map(marketName).join(', ')}. Narrow the markets or cite a claim that covers them.`;
+}
+
+/** Disclaimers a claim carries in the same copy: removing one makes the claim unlawful. */
+const DISCLAIMER_PATTERNS: readonly RegExp[] = [
+  /\bnot a low[\s-]?calorie\b/i,
+  /\bsee the (?:nutrition|ingredients?) (?:panel|label|list)\b/i,
+  /\bas the label says\b/i,
+  /\bpaid partnership\b/i,
+  /\bterms(?: and conditions)? apply\b/i,
+  /\bwhile (?:supplies|stocks) last\b/i,
+  /\bresults (?:may )?vary\b/i,
+  /\bbased on (?:an? )?(?:independent|in-house|clinical|consumer)\b/i,
+  /\bparceria paga\b/i,
+];
+
+/**
+ * R55. The units of copy that carry a claim or its disclaimer: they are mandatory, so a
+ * refine keeps them word for word unless a person rewrites them by hand. `claims` is the
+ * brand's library; `clauses` the legal clause texts that apply.
+ */
+export function mandatoryFragments(
+  units: readonly string[],
+  claims: readonly Pick<Claim, 'wording'>[],
+  clauses: readonly string[] = [],
+): string[] {
+  const clauseKeys = clauses.map(claimWordingKey).filter((c) => c.length >= 8);
+  const claimKeys = claims.map((c) => claimWordingKey(c.wording)).filter(Boolean);
+  return units.filter((unit) => {
+    const unitKey = claimWordingKey(unit);
+    if (!unitKey) return false;
+    const key = ` ${unitKey} `;
+    if (claimKeys.some((w) => key.includes(` ${w} `))) return true;
+    if (clauseKeys.some((c) => unitKey.includes(c) || (unitKey.length >= 8 && c.includes(unitKey)))) return true;
+    return DISCLAIMER_PATTERNS.some((p) => p.test(unit));
+  });
 }
 
 /** A condition starting "Unless" lifts the ban when a current claim on the asset proves the phrase. */
@@ -587,6 +800,15 @@ export function checkAsset(
     if (!provenByClaim(rule, used, today)) {
       conflicts.push({ kind: 'Prohibited wording', ruleId, message: `Uses "${rule.wording}", prohibited by ${ruleId}. ${rule.condition}` });
     }
+  }
+
+  /* R50: green wording in the asset's own text needs a current claim on the asset that says it. */
+  const proven = used.filter((c) => isSelectableClaim(c, today)).map((c) => normalizeClaimText(c.wording));
+  const greenSeen = new Set<string>();
+  for (const hit of scanGreenWording(overlay.copy)) {
+    if (proven.some((wording) => wording.includes(hit.found)) || greenSeen.has(hit.phrase)) continue;
+    greenSeen.add(hit.phrase);
+    conflicts.push({ kind: 'Environmental wording', ruleId: ENVIRONMENTAL_POLICY_ID, message: greenHitMessage(hit) });
   }
 
   for (const rule of applicable) {

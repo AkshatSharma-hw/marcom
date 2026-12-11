@@ -28,6 +28,15 @@ import type {
 import { fmtDate, fmtDateShort } from '@/lib/format';
 import { isOverlayId } from '@/data/enterprise/accessUsers';
 import { narrowestHolder } from '@/data/enterprise/orgApproval';
+import {
+  declaredBy,
+  duplicateIncidentRefusal,
+  freezeCovers,
+  isIncidentResponse,
+  OWN_FREEZE_REFUSAL,
+  type FreezeIncident,
+  type FreezeSubject,
+} from '@/lib/crisisFreeze';
 
 /** Roles that may declare an incident for any brand and market. */
 export const DECLARE_ROLES: readonly AppRole[] = ['Corporate Comms Manager', 'CMO', 'Legal/Compliance Reviewer'];
@@ -133,18 +142,33 @@ export const DECLARE_ROLE_REFUSAL =
   'Only the Corporate Communications Lead, the CMO, Legal or the PR lead for the market can declare an incident.';
 export const DECLARE_SCOPE_REFUSAL = 'Choose the brand and the region before declaring.';
 
-/** Why this person may not declare this incident, or null. */
+/** Report R60: a declarer declares only for a brand they hold. */
+export const DECLARE_BRAND_REFUSAL =
+  "You do not hold this brand, so you cannot declare an incident on it.";
+
+/**
+ * Why this person may not declare this incident, or null. The enterprise PR lead
+ * (Medium/Low theme var-s9-A17) declares in any market; a market's PR Manager only in
+ * their own. Everyone declares only for a brand they hold (R60), and an incident already
+ * open is not declared again (V-G06) when the open incidents are passed.
+ */
 export function declareRefusal<T extends Person>(
   declarer: Pick<Person, 'id' | 'role'>,
-  draft: { brandId: string; regionId: string },
+  draft: { brandId: string; regionId: string; title?: string; claimId?: string },
   people: readonly T[],
   regions: readonly Region[],
+  incidents?: readonly (FreezeIncident & Pick<CrisisIncident, 'title'>)[],
 ): string | null {
   if (!canOfferDeclare(declarer.role)) return DECLARE_ROLE_REFUSAL;
   if (!draft.brandId || !draft.regionId) return DECLARE_SCOPE_REFUSAL;
-  if (DECLARE_ROLES.includes(declarer.role as AppRole)) return null;
+  const self = people.find((p) => p.id === declarer.id && p.role === declarer.role);
+  if (self && !self.brandIds.includes(draft.brandId)) return DECLARE_BRAND_REFUSAL;
+  const duplicate = incidents
+    ? duplicateIncidentRefusal({ title: draft.title ?? '', brandId: draft.brandId, regionId: draft.regionId, claimId: draft.claimId }, incidents)
+    : null;
+  if (DECLARE_ROLES.includes(declarer.role as AppRole) || declarer.role === ENTERPRISE_PR_ROLE) return duplicate;
   const pr = marketPrFor(people, draft.brandId, draft.regionId, regions);
-  if (pr?.id === declarer.id) return null;
+  if (pr?.id === declarer.id) return duplicate;
   const region = regions.find((r) => r.id === draft.regionId)?.code ?? draft.regionId;
   return pr
     ? `${pr.name} leads PR for ${region}, so only they can declare an incident there.`
@@ -184,16 +208,57 @@ export function brandIdForCommunication(
   return undefined;
 }
 
-/** The brand's Scheduled and Live communications: what a declaration with freeze pauses. */
-export function sendsToFreeze(
+/** What the freeze rule reads off a communication: its brand, its campaign's markets and its words. */
+export function freezeSubjectOfCommunication(
   db: Lineage,
+  comm: Communication,
+  executions: readonly ChannelExecution[],
+): FreezeSubject {
+  const activity = comm.campaignActivityId ? db.campaignActivities.find((a) => a.id === comm.campaignActivityId) : undefined;
+  const campaign = activity ? db.campaigns.find((c) => c.id === activity.campaignId) : undefined;
+  const content = comm.contentId ? db.contents.find((c) => c.id === comm.contentId) : undefined;
+  return {
+    brandId: brandIdForCommunication(db, comm, executions),
+    regionIds: campaign?.regionIds ?? [],
+    texts: [comm.subject, comm.body, content?.title, activity?.name, campaign?.name],
+  };
+}
+
+/** Report R43. What a freeze covers: brand, market and, when one is named, the claim. */
+export interface FreezeScope {
+  brandId: string;
+  regionId?: string;
+  claims?: { id: string; wording: string }[];
+}
+
+/**
+ * The Scheduled and Live communications a declaration with freeze pauses: the brand's, in
+ * the incident's market, leading with the claim when one is named. The incident response
+ * (a live holding statement, a note answering an incident) is never paused (R43).
+ * A bare brand id covers every market and every claim.
+ */
+export function sendsToFreeze(
+  db: Lineage & { crisisIncidents?: readonly Pick<FreezeIncident, 'holdingStatementContentId'>[] },
   communications: readonly Communication[],
   executions: readonly ChannelExecution[],
-  brandId: string,
+  scope: string | FreezeScope,
 ): Communication[] {
+  const { brandId, regionId, claims } = typeof scope === 'string' ? { brandId: scope, regionId: undefined, claims: undefined } : scope;
   if (!brandId) return [];
+  const probe: FreezeIncident = {
+    id: '',
+    status: 'Active',
+    declaredAt: '',
+    freezesSends: true,
+    affectedBrandIds: [brandId],
+    affectedRegionIds: regionId ? [regionId] : [],
+    affectedClaims: claims,
+  };
   return communications.filter(
-    (c) => (c.status === 'Scheduled' || c.status === 'Live') && brandIdForCommunication(db, c, executions) === brandId,
+    (c) =>
+      (c.status === 'Scheduled' || c.status === 'Live') &&
+      !isIncidentResponse(c, db.crisisIncidents ?? []) &&
+      freezeCovers(probe, freezeSubjectOfCommunication(db, c, executions)),
   );
 }
 
@@ -414,7 +479,8 @@ export const LEGAL_CLEARANCE_STAGE_ID = 'WFS-017';
 /** Who lifts a freeze once Claims Counsel has cleared the send. */
 export const LIFT_ROLES: readonly AppRole[] = ['CMO', INCIDENT_LEAD_ROLE];
 
-type FreezeIncident = Pick<CrisisIncident, 'id' | 'status' | 'affectedBrandIds' | 'declaredAt'>;
+type FrozenUnder = Pick<CrisisIncident, 'id' | 'status' | 'affectedBrandIds' | 'declaredAt'> &
+  Partial<Pick<CrisisIncident, 'affectedRegionIds' | 'affectedClaims'>>;
 
 const notBefore = (a: string, b: string): boolean => Date.parse(a) >= Date.parse(b);
 
@@ -422,16 +488,19 @@ const notBefore = (a: string, b: string): boolean => Date.parse(a) >= Date.parse
  * The incident a paused send is frozen under: one naming the send's brand, an Active one
  * first, then the latest declared. A send that is not paused is frozen under nothing.
  */
-export function freezeIncidentFor<T extends FreezeIncident>(
+export function freezeIncidentFor<T extends FrozenUnder>(
   db: Lineage,
   incidents: readonly T[],
   comm: Communication,
   executions: readonly ChannelExecution[],
 ): T | undefined {
   if (comm.status !== 'Paused') return undefined;
-  const brand = brandIdForCommunication(db, comm, executions);
-  if (!brand) return undefined;
-  const naming = incidents.filter((i) => i.status !== 'Monitoring' && i.affectedBrandIds.includes(brand));
+  const subject = freezeSubjectOfCommunication(db, comm, executions);
+  if (!subject.brandId) return undefined;
+  /* R43: the incident's market and claim, not its brand alone. */
+  const naming = incidents.filter(
+    (i) => i.status !== 'Monitoring' && freezeCovers({ ...i, affectedRegionIds: i.affectedRegionIds ?? [] }, subject),
+  );
   const newest = (list: readonly T[]) =>
     list.reduce<T | undefined>((best, i) => (!best || notBefore(i.declaredAt, best.declaredAt) ? i : best), undefined);
   return newest(naming.filter((i) => i.status === 'Active')) ?? newest(naming);
@@ -567,16 +636,17 @@ export const LIFT_ROLE_REFUSAL = 'Only the CMO or the Corporate Communications L
 
 /** Why this person may not release this send from its freeze, or null. */
 export function liftRefusal(
-  actor: Pick<Person, 'role'>,
+  actor: Pick<Person, 'role'> & { id?: string },
   comm: Pick<Communication, 'id'>,
-  incident: Pick<CrisisIncident, 'id'> | undefined,
+  incident: (Pick<CrisisIncident, 'id'> & Partial<Pick<CrisisIncident, 'declaredByStakeholderId'>>) | undefined,
   clearance: Pick<Approval, 'id' | 'status'> | undefined,
 ): string | null {
   if (!incident) return `${comm.id} is not frozen under an incident.`;
   if (!LIFT_ROLES.includes(actor.role as AppRole)) return LIFT_ROLE_REFUSAL;
   switch (clearanceState(clearance)) {
     case 'Cleared':
-      return null;
+      /* R60: once cleared, the person who declared the incident still does not release its sends alone. */
+      return declaredBy(incident, actor.id) ? OWN_FREEZE_REFUSAL(incident.id) : null;
     case 'Clearance requested':
       return `Claims Counsel has not cleared ${comm.id} yet (${clearance?.id}).`;
     case 'Waiting on legal clearance':

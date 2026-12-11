@@ -38,6 +38,7 @@ import {
 } from './channels';
 import { MASK, filterByConsent, getCustomerDataSeed, type Connector, type EnforcementLogEntry } from './customerData';
 import { AGENCY_MASKED_FIELD } from '@/lib/restricted';
+import { freezeRefusal, type FreezeIncident, type FreezeSubject } from '@/lib/crisisFreeze';
 import {
   activationCheck, audienceMembers, canManageAudiences, cdpDestinations, getCustomersSeed, graphConsent, syncBlockers,
   type AudienceContext, type AudienceRule, type CdpAudience,
@@ -1522,7 +1523,9 @@ export function elapsedDays(line: Pick<MediaLine, 'flightStart' | 'flightEnd'>, 
 }
 
 export function plannedDaily(line: Pick<MediaLine, 'budget' | 'flightStart' | 'flightEnd'>): number {
-  return line.budget / flightDays(line);
+  /* A flight that ends before it starts has no days to spread a budget over. */
+  const days = flightDays(line);
+  return days > 0 && Number.isFinite(line.budget) ? line.budget / days : 0;
 }
 
 export type PaceState = 'Over pace' | 'Under pace' | 'On pace' | 'Not started';
@@ -1539,7 +1542,13 @@ export interface PaceReading {
 /** Straight-line pacing: the budget spread evenly over the flight. */
 export function paceReading(line: Pick<MediaLine, 'budget' | 'flightStart' | 'flightEnd'>, actual: number, asOf: string): PaceReading {
   const expected = plannedDaily(line) * elapsedDays(line, asOf);
-  if (expected <= 0) return { expected: 0, actual, deviationPct: null, state: 'Not started', flagged: false };
+  if (!(expected > 0)) {
+    /* Report R68: spend where none was planned (a zero budget, before the flight, or on a
+       flight that ends before it starts) is over pace, not "Not started". */
+    return Number.isFinite(actual) && actual > 0
+      ? { expected: 0, actual, deviationPct: null, state: 'Over pace', flagged: true }
+      : { expected: 0, actual, deviationPct: null, state: 'Not started', flagged: false };
+  }
   const deviationPct = Math.round(((actual - expected) / expected) * 100 * 1000) / 1000;
   const flagged = Math.abs(deviationPct) > PACE_TOLERANCE_PCT;
   return {
@@ -1661,14 +1670,17 @@ function factFor(line: MediaLine, date: string, spend: number): AdDailyFact {
 
 /**
  * The demo clock never moves, so this stands in for a day passing. Each active line
- * keeps its pace, under `deliverableSpend`. A paused line delivers nothing.
+ * keeps its pace, under `deliverableSpend`. A paused line delivers nothing, and nor does a
+ * line a crisis freeze holds (report R08), whatever its status.
  */
 export function simulateDay(input: {
   lines: readonly MediaLine[];
   facts: readonly AdDailyFact[];
   channelLines: readonly ChannelLine[];
+  /** R08: the lines a crisis freeze holds. */
+  frozenLineIds?: ReadonlySet<string>;
 }): AdDailyFact[] {
-  const { lines, facts, channelLines } = input;
+  const { lines, facts, channelLines, frozenLineIds } = input;
   const asOf = monitorDate(facts);
   const date = addDays(asOf, 1);
   const running = new Map<string, number>();
@@ -1677,7 +1689,7 @@ export function simulateDay(input: {
     running.set(channelKey(line), (running.get(channelKey(line)) ?? 0) + spentToDate(line.id, facts));
   }
   return lines.flatMap((line) => {
-    if (line.status !== 'Active' || date < line.flightStart || date > line.flightEnd) return [];
+    if (line.status !== 'Active' || frozenLineIds?.has(line.id) || date < line.flightStart || date > line.flightEnd) return [];
     const spent = spentToDate(line.id, facts);
     const pace = paceReading(line, spent, asOf);
     const factor = pace.expected > 0 ? Math.min(1.5, Math.max(0.5, spent / pace.expected)) : 1;
@@ -1696,6 +1708,28 @@ export function simulateDay(input: {
 
 export const PAUSE_PATCH: Pick<MediaLine, 'status'> = { status: 'Paused' };
 export const RESUME_PATCH: Pick<MediaLine, 'status'> = { status: 'Active' };
+
+/**
+ * Report R08. What the crisis freeze rule (src/lib/crisisFreeze.ts) reads off a media line:
+ * its brand, its campaign's markets, and its own and its campaign's names.
+ */
+export function lineFreezeSubject(
+  line: Pick<MediaLine, 'brandId' | 'campaignId' | 'name'>,
+  campaigns: readonly Pick<Campaign, 'id' | 'name' | 'regionIds'>[],
+): FreezeSubject {
+  const campaign = campaigns.find((c) => c.id === line.campaignId);
+  return { brandId: line.brandId, regionIds: campaign?.regionIds ?? [], texts: [line.name, campaign?.name] };
+}
+
+/** The status a frozen line shows: it spends nothing and cannot resume until the freeze lifts. */
+export const FROZEN_LINE_STATUS = 'Frozen';
+
+/** Report R08. Why this line cannot start or resume, or null. */
+export const lineFreezeRefusal = (
+  line: Pick<MediaLine, 'id' | 'brandId' | 'campaignId' | 'name'>,
+  campaigns: readonly Pick<Campaign, 'id' | 'name' | 'regionIds'>[],
+  incidents: readonly FreezeIncident[],
+): string | null => freezeRefusal(incidents, lineFreezeSubject(line, campaigns), line.name);
 
 /* ------------------------------------------------------------------ */
 /* FR-7.3.05 Conversion return                                         */

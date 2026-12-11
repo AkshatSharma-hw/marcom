@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import {
   GOVERNED_SOURCE_IDS, LISTING_REASON_LABEL, REMOVAL_APPROVER_ROLES, ROLE_NOTE, SOURCE_CATALOGUE, badgeStatus, canApproveSources, canDecideRemoval,
   canEditSources, decideListing, isGovernedSource, isPendingRemoval, removeFromList, removalWaitingFor, requestListing,
-  sourceName, sourceProfile, sourceStatusLabel, type ContextSource, type SourceProfile,
+  sourceDecisionNotices, sourceName, sourceProfile, sourceStatusLabel, type ContextSource, type SourceDecision, type SourceProfile,
 } from "@/data/enterprise/aiContext";
 import { fmtDateShort } from "@/lib/format";
 import { NoteDialog } from "./shared";
@@ -42,6 +42,17 @@ export function SourcesTab({ env }: { env: AiContextEnv }) {
     return null;
   };
 
+  /* XC-001: a decision is applied as any change is, then its row's people are told. */
+  const decide = (source: SourceRow, result: SourceDecision, done: string): string | null => {
+    const failed = apply(source.id, result, done);
+    if (failed || !result.patch || !result.event) return failed;
+    env.tell(sourceDecisionNotices({
+      before: source, after: { ...source, ...result.patch }, event: result.event,
+      deciderName: personName(access.stakeholderId), deciderRole: role, people: env.db.stakeholders,
+    }));
+    return null;
+  };
+
   /* AIC-002: the request carries its reason to data governance. */
   const ask = (source: SourceRow, note: string): string | null =>
     apply(source.id, requestListing(source, role, access.stakeholderId, note), `${source.name} is with data governance`);
@@ -53,7 +64,7 @@ export function SourcesTab({ env }: { env: AiContextEnv }) {
       : result.patch?.status === "Off list"
         ? `${source.name} is off the list`
         : `Removal of ${source.name} approved; it waits for the ${removalWaitingFor({ ...source, ...result.patch }).join(" and the ")}`;
-    const failed = apply(source.id, result, done);
+    const failed = decide(source, result, done);
     if (failed) toast.error(failed);
   };
 
@@ -181,7 +192,7 @@ export function SourcesTab({ env }: { env: AiContextEnv }) {
           }
           noteLabel="Why is it declined?"
           confirmLabel="Decline"
-          onSubmit={(note) => apply(pending.source.id, decideListing(pending.source, "Decline", role, access.stakeholderId, note), isPendingRemoval(pending.source) ? `Removal of ${pending.source.name} is declined` : `${pending.source.name} is declined`)}
+          onSubmit={(note) => decide(pending.source, decideListing(pending.source, "Decline", role, access.stakeholderId, note), isPendingRemoval(pending.source) ? `Removal of ${pending.source.name} is declined` : `${pending.source.name} is declined`)}
           onClose={() => setPending(null)}
         />
       )}

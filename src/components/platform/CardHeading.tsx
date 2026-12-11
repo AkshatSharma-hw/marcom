@@ -30,8 +30,14 @@ export function CardHeading({
   tone = "info",
   right,
   className,
+  level,
 }: {
   title: ReactNode;
+  /**
+   * The outline level when the card sits straight under the page title, so the
+   * page reads h1 then a level 2, never a skipped level (testing report R67, A11Y-023).
+   */
+  level?: 2;
   /** Rides on the title's own line: a status pill, a data-source label, a chip. */
   beside?: ReactNode;
   /** One grey line: what the card holds and over what window. */
@@ -61,11 +67,11 @@ export function CardHeading({
         <div className="min-w-0 flex-1 pt-0.5">
           {beside ? (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <CardTitle>{title}</CardTitle>
+              <CardTitle aria-level={level}>{title}</CardTitle>
               {beside}
             </div>
           ) : (
-            <CardTitle>{title}</CardTitle>
+            <CardTitle aria-level={level}>{title}</CardTitle>
           )}
           {description && <CardDescription className="mt-0.5">{description}</CardDescription>}
         </div>

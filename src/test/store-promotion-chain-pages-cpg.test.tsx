@@ -45,7 +45,8 @@ const brandId = 'BRD-005';
 
 const sampling: PlanRequest = {
   ...seedRequests[0],
-  id: 'REQ-011', name: 'Silk Hair sampling days', status: 'Submitted', locked: false, brandId,
+  /* Report R59: requests carry a market; a store request is the India store's. */
+  id: 'REQ-011', name: 'Silk Hair sampling days', status: 'Submitted', locked: false, brandId, regionIds: ['REG-IN'],
   requestedBudget: eur(12_000), ownerStakeholderId: coordinator.id, requesterStakeholderId: coordinator.id,
   leadReview: leadReviewFor(coordinator, brandId, people, DEMO_NOW_ISO) ?? undefined,
 };

@@ -177,6 +177,12 @@ describe('STP-001 to STP-003', () => {
   });
 
   it('STP-003: as the Market Research Analyst the empty positioning reads "No Silk Hair positioning yet"', () => {
+    /* Report R19 (merged) seats Glow Pure beside Silk Hair on the analyst, so across both
+       brands the empty state names no brand; narrowed to Silk Hair it names that brand. */
+    mountPage(StpPage, '/stp?tab=positioning', 'Market Research Analyst');
+    expect(screen.getByText('No positioning in this scope')).toBeInTheDocument();
+    cleanup();
+    localStorage.setItem('marcomm-scope', JSON.stringify({ brandId: SILK.id }));
     mountPage(StpPage, '/stp?tab=positioning', 'Market Research Analyst');
     expect(screen.getByText('No Silk Hair positioning yet')).toBeInTheDocument();
   });

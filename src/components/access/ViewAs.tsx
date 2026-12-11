@@ -5,7 +5,7 @@
  * else, so the gate holds even if a button is added somewhere later. A reason is
  * required and lands in the audit trail as the admin, before the view opens. While the
  * view is open a bar on every page names both people, and the data store refuses every
- * write (src/store/DataStore.tsx).
+ * write (src/store/DataProvider.tsx).
  */
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";

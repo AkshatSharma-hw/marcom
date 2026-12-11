@@ -26,6 +26,7 @@ import { useAccessView, useLiveDB, useHeldCollection, useHeldSeed } from "@/data
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export interface SegmentRow extends RankedSegment {
   detail?: SegmentDetail;
@@ -40,7 +41,7 @@ export function useStpEnv() {
   const insights = getResearchSeed().insights;
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
 
@@ -55,7 +56,7 @@ export function useStpEnv() {
   const maps = useHeldCollection<PositioningMap>(STP_COLLECTIONS.maps, seed.maps);
   const tests = useHeldCollection<ConceptTest>(STP_COLLECTIONS.conceptTests, seed.conceptTests);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   const actorBrandIds = me?.brandIds ?? [];
   const holdsEnterprise = useAccessView().brandIds === null;

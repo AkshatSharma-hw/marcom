@@ -11,6 +11,7 @@ import { DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
 import { quarterLabelOf } from '@/lib/demoClock';
 import { fmtDate, fmtDateShort } from '@/lib/format';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
+import { notify, type DecisionEvent } from '@/lib/notifyItem';
 import { stableFraction } from '@/data/enterprise/strategy';
 import { reportsOf, type NewOrgRole } from '@/lib/orgRoles';
 import { managerIdOf, orgPersonIdOf, overlayIdOf } from '@/data/enterprise/accessUsers';
@@ -63,6 +64,8 @@ export interface ReviewLine {
   decisionReason?: string;
   /** ACCESS-003: the day the owner decided it (ISO date). */
   decidedOn?: string;
+  /** Report R18: a confirmed line removed before the next review. */
+  offCycle?: boolean;
 }
 
 /**
@@ -102,6 +105,16 @@ export function canDecideLine(line: Pick<ReviewLine, 'userId' | 'ownerId' | 'dec
   return line.ownerId === actorId || actorRole === ACCESS_OWNER_ROLE;
 }
 
+/**
+ * Report R18. Access confirmed this quarter can still be removed before the next review:
+ * an agency that leaves, a person who moves. The line's owner or the Platform Admin removes
+ * it off-cycle, with a reason; nobody removes their own.
+ */
+export function canRemoveOffCycle(line: Pick<ReviewLine, 'userId' | 'ownerId' | 'decision'>, actorId: string, actorRole: AppRole): boolean {
+  if (line.decision !== 'Confirmed' || line.userId === actorId || actorId === '') return false;
+  return line.ownerId === actorId || actorRole === ACCESS_OWNER_ROLE;
+}
+
 export const grantIdsOf = (userId: string, grants: readonly AccessGrant[]): string[] =>
   grants.filter((g) => g.userId === userId && g.status === 'Active').map((g) => g.id);
 
@@ -130,18 +143,9 @@ export function deadlineRemovals(lines: readonly ReviewLine[], grants: readonly 
   };
 }
 
-const accessNotice = (id: string, recipientId: string, subjectId: string, message: string, at: string): Notification => ({
-  id,
-  recipientStakeholderId: recipientId,
-  notifKind: 'assignment',
-  subjectEntity: 'Stakeholder',
-  subjectId,
-  message,
-  read: false,
-  at,
-  createdAt: at,
-  updatedAt: at,
-});
+/* XC-001: every access bell item is built by the shared builder. */
+const accessNotice = (id: string, recipientId: string, subjectId: string, message: string, at: string): Notification =>
+  notify({ id, to: recipientId, subjectEntity: 'Stakeholder', subjectId, message, at });
 
 /** A reason quoted inside a sentence, without its own closing stop. */
 const asClause = (reason: string | undefined): string => reason?.trim().replace(/[.\s]+$/, '') || 'no reason given';
@@ -233,7 +237,52 @@ export type RequestStatus = 'Awaiting HR' | 'Awaiting security' | 'Awaiting Plat
  * or a page request (one page the person's role does not open, decided by the Platform
  * Admin). Rows saved before page requests existed carry no kind and are scope requests.
  */
-export type RequestKind = 'scope' | 'page';
+export type RequestKind = 'scope' | 'page' | 'agency-user';
+
+/**
+ * Report R63. A new agency user: a person who is not yet anyone in the app, requested by
+ * a business lead for one brand of an agency's contract, and decided by HR then security
+ * as any scope request is. Approved, they are onboarded with that brand only.
+ */
+export interface NewAgencyPerson {
+  name: string;
+  email: string;
+  agencyId: string;
+}
+
+/** Report R63. An agency user onboarded through an approved request. */
+export interface OnboardedAgencyUser {
+  id: string;
+  name: string;
+  email: string;
+  role: AppRole;
+  agencyId: string;
+  brandIds: string[];
+  requestId: string;
+  onboardedOn: string;
+}
+
+export const AGENCY_USERS_COLLECTION = 'access.agencyUsers';
+
+export interface AgencyUserDraft {
+  agencyId: string;
+  name: string;
+  email: string;
+  brandId: string;
+  reason: string;
+}
+
+export function validateAgencyUserDraft(draft: AgencyUserDraft): Partial<Record<keyof AgencyUserDraft, string>> {
+  const errors: Partial<Record<keyof AgencyUserDraft, string>> = {};
+  if (!draft.agencyId) errors.agencyId = 'Choose the agency.';
+  if (draft.name.trim().length < 3) errors.name = "Enter the person's full name.";
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(draft.email.trim())) errors.email = 'Enter a work email address.';
+  if (!draft.brandId) errors.brandId = 'Choose the brand they work on.';
+  if (draft.reason.trim().length < 10) errors.reason = 'Give a reason of at least 10 characters.';
+  return errors;
+}
+
+export const isAgencyUserRequest = (request: Pick<AccessRequest, 'kind'>): boolean => request.kind === 'agency-user';
 
 export interface AccessRequest {
   id: string;
@@ -256,6 +305,8 @@ export interface AccessRequest {
   rejectedBy?: string;
   /** XC-004: why it was rejected, as the person who rejected it wrote it. */
   rejectionReason?: string;
+  /** Report R63: the person an agency-user request onboards. */
+  newPerson?: NewAgencyPerson;
 }
 
 export const isPageRequest = (request: Pick<AccessRequest, 'kind'>): boolean => request.kind === 'page';
@@ -339,12 +390,30 @@ export function requestRefusal(request: AccessRequest, actorId: string, actorRol
   return actorRole === decider ? null : waiting;
 }
 
-export function approveRequest(request: AccessRequest, actorId: string): Partial<AccessRequest> {
-  if (request.status === 'Awaiting Platform Admin') return { status: 'Approved', approvedBy: actorId };
-  return request.status === 'Awaiting HR'
-    ? { status: 'Awaiting security', hrBy: actorId }
-    : { status: 'Approved', securityBy: actorId };
+/**
+ * The approval's patch and, XC-001, its event on the access request row: HR's approval
+ * waits on security (each security holder told, and the raiser); the last approval is
+ * decided (the person, the raiser and the Platform Admin told). `decidedNotices` writes them.
+ */
+export function approveRequest(request: AccessRequest, actorId: string): { patch: Partial<AccessRequest>; event: DecisionEvent } {
+  const patch: Partial<AccessRequest> =
+    request.status === 'Awaiting Platform Admin'
+      ? { status: 'Approved', approvedBy: actorId }
+      : request.status === 'Awaiting HR'
+        ? { status: 'Awaiting security', hrBy: actorId }
+        : { status: 'Approved', securityBy: actorId };
+  const waiting = patch.status === 'Awaiting security';
+  return {
+    patch,
+    event: { notice: REQUEST_NOTICE_PREFIX, kind: waiting ? 'waiting' : 'decided', subjectId: request.id, actorId, outcome: waiting ? 'Approved by HR' : 'Approved' },
+  };
 }
+
+/** The person whose decision `after` records: never told of it (XC-001). */
+const deciderOf = (after: AccessRequest): string | undefined =>
+  after.status === 'Awaiting security' ? after.hrBy
+    : after.status === 'Approved' ? (after.securityBy ?? after.approvedBy)
+      : after.status === 'Rejected' ? after.rejectedBy : undefined;
 
 /** The grant a request lands, carrying the request and the day (ACCESS-008). */
 export function grantFromRequest(request: AccessRequest, on: string = TODAY): Omit<AccessGrant, 'id'> {
@@ -462,8 +531,9 @@ export function decidedNotices(after: AccessRequest, names: NoticeNames, on: str
   const person = names.nameOf(after.forUserId);
   const scope = names.scopeOf(after);
   const out: Notification[] = [];
+  const decider = deciderOf(after);
   const add = (step: string, to: string, message: string) => {
-    if (to && !out.some((n) => n.recipientStakeholderId === to)) out.push(requestNotice(after, step, to, message, names.at));
+    if (to && to !== decider && !out.some((n) => n.recipientStakeholderId === to)) out.push(requestNotice(after, step, to, message, names.at));
   };
   if (after.status === 'Awaiting security') {
     for (const p of holdersOf(SECURITY_ROLE, names.pack)) {

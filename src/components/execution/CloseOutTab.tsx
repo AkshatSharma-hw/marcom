@@ -41,7 +41,7 @@ import {
 import { reasonProblem } from "@/lib/decisionConfirm";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
-import { campaignTransitionPatch, transitionBlockReason } from "@/pages/CampaignDetail";
+import { campaignTransitionPatch, transitionBlockReason } from "@/lib/campaignRules";
 import type { Campaign } from "@/data/types";
 import { Masked, NoneInFilter } from "./shared";
 import type { ExecutionEnv, ExecutionRow } from "./useExecutionEnv";

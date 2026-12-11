@@ -30,6 +30,7 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /* The privacy module merges its seeded history for display, so the store only
    ever holds live rows. Every writer has to pass this same empty seed. */
@@ -42,7 +43,7 @@ export function useAutomationEnv() {
   const { accounts } = getAccountsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<AutomationScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -146,7 +147,7 @@ export function useAutomationEnv() {
     salesOwner: db.stakeholders.find((s) => s.role === SALES_OWNER_ROLE),
     salesManager: db.stakeholders.find((s) => s.role === SALES_MANAGER_ROLE),
     crm: crmConnector(connectors.records),
-    actorId: db.stakeholders.find((s) => s.role === role)?.id ?? "",
+    actorId: signedInPersonIn(db.stakeholders, role, userId)?.id ?? "",
     canEditTriggers: canEditTriggers(role),
     canConfigureRouting: canConfigureRouting(role),
     canSetSla: canSetSla(role),

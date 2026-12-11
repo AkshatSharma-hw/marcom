@@ -74,18 +74,19 @@ import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { agencyBlockerView, blockerFor, type BlockerInfo } from "@/data/selectors/blockerSelectors";
 import { originOf } from "@/data/selectors/originSelectors";
 import { runsForRecord } from "@/data/selectors/agentRunSelectors";
 
 import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
 import { ownedWork, ownedWorkLine } from "@/data/selectors/ownedWork";
-import { EXECUTION_COLLECTIONS, campaignHealthOf, getExecutionSeed, isClosedStatus, recordOf, type ExecutionRecord, type ExecutionTask } from "@/data/enterprise/execution";
+import { EXECUTION_COLLECTIONS, getExecutionSeed, type ExecutionRecord, type ExecutionTask } from "@/data/enterprise/execution";
+import { campaignsAtRiskWatch } from "@/data/selectors/atRiskWatch";
 import { BRIEF_COLLECTIONS, getCreativeSeed, type CreativeBrief } from "@/data/enterprise/creative";
 import { getAccountsSeed, type AccountPlan } from "@/data/enterprise/accounts";
 import { plansWithAccountOwner } from "@/data/enterprise/access";
-import { fmtDateShort } from "@/lib/format";
 import { useBudgetBook } from "@/components/finance/useBudgetBook";
 import { useOpenApprovals } from "@/components/approvals/useOpenApprovals";
 import { subjectTitleOf } from "@/data/enterprise/approvalGov";
@@ -95,8 +96,6 @@ import { canSeeBudgetLine } from "@/lib/budgetAccess";
 import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
 import { fmtCurrency } from "@/lib/format";
 import {
-  atRiskCampaigns,
-  campaignHealth,
   campaignKpiIds,
   campaignsInScope,
   channelMix,
@@ -727,37 +726,17 @@ function CommandCenterContent() {
      (purchase orders + media bookings over the line after moves), as the campaign page
      does. The rating is the health rule's. Money only for a reader who may see budgets. */
   const showBudgetMoney = canSeeBudgetLine(role);
-  /* DASH-002: the execution health rule that raises the late alert (a milestone past its
-     date) also puts the campaign on this card, with the milestone it missed. */
+  /* DASH-002, CAMP-006: one at-risk list (src/data/selectors/atRiskWatch.ts) for this card,
+     the home tile and the Board pack's risk watch. A late campaign (the rule that raises the
+     late alert) is on it as red, with the milestone it missed first. */
   const executionRecords = useHeldCollection<ExecutionRecord>(EXECUTION_COLLECTIONS.records, getExecutionSeed().records);
-  const lateReasons = useMemo(() => {
-    const late = new Map<string, string[]>();
-    for (const campaign of campaignsInScope(db, scope)) {
-      if (isClosedStatus(campaign.status)) continue;
-      const record = recordOf(campaign.id, executionRecords.records);
-      if (campaignHealthOf(campaign, record, [], TODAY).status !== "Late") continue;
-      const missed = record.milestones
-        .filter((m) => !m.reachedOn && m.dueOn < TODAY)
-        .map((m) => `Late: ${m.name.charAt(0).toLowerCase()}${m.name.slice(1)} ${fmtDateShort(m.dueOn)} missed`);
-      late.set(campaign.id, missed.length > 0 ? missed : [`Late: still live after its end date of ${fmtDateShort(campaign.endDate)}`]);
-    }
-    return late;
-  }, [db, scope, executionRecords.records]);
   const atRisk = useMemo(() => {
-    const rated = atRiskCampaigns(db, scope);
-    const ratedIds = new Set(rated.map(({ campaign }) => campaign.id));
-    const lateOnly = campaignsInScope(db, scope)
-      .filter((campaign) => lateReasons.has(campaign.id) && !ratedIds.has(campaign.id))
-      .flatMap((campaign) => {
-        const health = campaignHealth(db, campaign.id);
-        return health ? [{ campaign, health: { ...health, rag: "amber" as const } }] : [];
-      });
-    const rows = [...rated, ...lateOnly].map(({ campaign, health }) => ({
+    const rows = campaignsAtRiskWatch(db, scope, executionRecords.records, TODAY).map(({ campaign, health, late }) => ({
       campaign,
       health: {
         ...health,
         reasons: [
-          ...(lateReasons.get(campaign.id) ?? []),
+          ...late,
           ...reasonsWithBookBurn(
             health.reasons,
             campaignBurn(budgetBookEnv.book, campaign.id),
@@ -780,7 +759,7 @@ function CommandCenterContent() {
           reasons: health.reasons.filter((r) => !/budget|kpi/i.test(r)),
         },
       }));
-  }, [db, scope, agencyScope, budgetBookEnv.book, showBudgetMoney, lateReasons]);
+  }, [db, scope, agencyScope, budgetBookEnv.book, showBudgetMoney, executionRecords.records]);
 
   /* DASH-001: what this person owns besides approvals: sign-offs on their briefs, tasks
      assigned to them and account-plan milestones past their date on plans they own. */
@@ -1719,7 +1698,7 @@ function CommandCenterContent() {
                         </div>
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {stageName(approval.workflowStageId)}
+                        {approval.stageLabel ?? stageName(approval.workflowStageId)}
                       </TableCell>
                       <TableCell className="tabular-nums text-muted-foreground">
                         {formatDate(approval.slaDueAt)}
@@ -1937,7 +1916,7 @@ function CommandCenterContent() {
                           />
                         </div>
                         <p className="mt-0.5 text-xs text-muted-foreground">
-                          {stageName(approval.workflowStageId)} · due{" "}
+                          {approval.stageLabel ?? stageName(approval.workflowStageId)} · due{" "}
                           {formatDate(approval.slaDueAt)}
                         </p>
                       </div>

@@ -4,7 +4,7 @@
  * those functions return to the store, and checks rights again before each write.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { businessModelOf, getEnterpriseDB } from "@/data/enterprise";
 import { BRAND_COLLECTIONS, getBrandMarketSeed } from "@/data/enterprise/brandMarket";
@@ -31,6 +31,8 @@ import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
 import { COMPANY_PACKS, activeDemoPackId } from "@/lib/demoPack";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
+import { useDemoFlag } from "@/data/useDemoFlag";
 
 const NO_RIGHTS = "Your role cannot do this on this brand.";
 const GONE = "This task no longer exists.";
@@ -41,7 +43,7 @@ export function useLocalizationEnv() {
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
   const wholePersonas = useWholeLiveDB().customerPersonas;
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
 
   const entries = useHeldCollection<ContentEntry>(CREATIVE_COLLECTIONS.entries, getChannelCreativeSeed().entries);
@@ -58,10 +60,13 @@ export function useLocalizationEnv() {
   const live = useHeldCollection<LocaleLiveVersion>(C.liveVersions, seed.liveVersions);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
-  /* FR-6.4.05. One-shot and session only: the next delivery fails, then it clears. */
-  const [failNext, setFailNext] = useState(false);
+  /* FR-6.4.05. One-shot: the next delivery fails, then it clears. ADMIN-002: set only from
+     Administration > Demo controls, so it is shared, not this page's own state. */
+  const failFlag = useDemoFlag("localization-fail-next");
+  const failNext = failFlag.on;
+  const setFailNext = failFlag.set;
 
-  const person = db.stakeholders.find((s) => s.role === role);
+  const person = signedInPersonIn(db.stakeholders, role, userId);
   const agencyId = agencyScopeForRole(db, role)?.agencyId ?? null;
   const actor = useMemo<LocActor>(
     () => ({ id: person?.id ?? "", role, brandIds: person?.brandIds ?? [], agencyId }),
@@ -229,7 +234,7 @@ export function useLocalizationEnv() {
       if (current) versions.updateIn(current.id, writes.version);
       else versions.createIn(writes.version);
     }
-    setFailNext(false);
+    if (failNext) setFailNext(false);
     return { delivered: writes.version !== null };
   };
 

@@ -1384,6 +1384,22 @@ function buildRisk(query: string, db: SeedDB, ctx: GuardedContext): Draft {
 /** SHELL-004. A budget question about stores ("what budget is left for my stores?"). */
 const STORE_QUESTION = /\bstores?\b/i;
 
+/** SHELL-004. The store question, for a role that may not read budget lines at all. */
+function buildStoreBudgetRefusal(ctx: GuardedContext): Draft {
+  return {
+    intent: "budget-roi",
+    answer: "I cannot see a store-level budget for your role. Budget figures are not open to your role either, so there is no figure I can report.",
+    citations: [],
+    confidence: "low",
+    explanation: explain(
+      "budget-roi",
+      "low",
+      "budget lines are held per business unit and campaign, not per store, and your role reads none of them.",
+    ),
+    suggestedActions: filterActions(ctx.role, [{ label: "Open store execution", to: "/execution?tab=stores" }]),
+  };
+}
+
 function buildBudget(db: SeedDB, ctx: GuardedContext, query = ""): Draft {
   /* SHELL-004. No budget line is kept per store, so a store question never gets the
      market's figure dressed as the store's: it says so, names the market's figure where the
@@ -2847,6 +2863,11 @@ function build(intent: CopilotIntent, query: string, db: SeedDB, ctx: GuardedCon
   const offList = unmetSourceNeeds(intent, guard.listed);
   if (offList.length > 0) return buildOffList(intent, offList, ctx);
   const denied = unmetSourceNeeds(intent, guard.canRead);
+  /* SHELL-004: a store budget question from a role that cannot read budgets still says, first,
+     that no store-level budget is visible, at low confidence, and quotes no market figure. */
+  if (denied.length > 0 && intent === "budget-roi" && denied.includes("budget") && STORE_QUESTION.test(query)) {
+    return buildStoreBudgetRefusal(ctx);
+  }
   if (denied.length > 0) return buildRoleRefusal(intent, denied, ctx);
   if (scopeOutsideHeldBrands(guard.access) && !brandFreeIntents.includes(intent)) return buildScopeOutside(intent, ctx);
   const outside = outsideReach(intent, query, ctx);

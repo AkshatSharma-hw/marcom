@@ -43,8 +43,13 @@ const corpComms = byName('Corporate Communications Lead');
 const BLOCK = 'Blocked: CRI-002 is active on Hearth Tea; Autumn zero added sugar email (COM-006) is frozen.';
 
 /** CRI-002 closed: the war room stands down, the freeze no longer blocks. */
+/* Report R44: resolving does not release; the CMO lifts the freeze after legal clearance. */
 const resolvedIncidents = (): CrisisIncident[] =>
-  db.crisisIncidents.map((i) => (i.id === 'CRI-002' ? { ...i, status: 'Resolved', resolvedAt: DEMO_NOW_ISO } : i));
+  db.crisisIncidents.map((i) =>
+    i.id === 'CRI-002'
+      ? { ...i, status: 'Resolved', resolvedAt: DEMO_NOW_ISO, freezeLift: { byStakeholderId: 'STK-001', at: DEMO_NOW_ISO, reason: 'Claims Counsel cleared every send' } }
+      : i,
+  );
 const closed: SeedDB = { ...db, crisisIncidents: resolvedIncidents() };
 
 /** An employee journey: the same shape, sent to Meridian's employees. */

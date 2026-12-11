@@ -152,6 +152,9 @@ describe('ASSET-004 in the asset library', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Filename'), { target: { value: 'lapsed-hero.png' } });
     fireEvent.change(within(dialog).getByLabelText('Rights expiry (optional)'), { target: { value: '2020-01-01' } });
+    /* DAM-005: the asset type is chosen on upload, never defaulted. */
+    fireEvent.keyDown(within(dialog).getByRole('combobox', { name: 'Asset type' }), { key: 'ArrowDown' });
+    fireEvent.click(screen.getAllByRole('option')[0]);
     expect(within(dialog).getByText(`${EXPIRED_MESSAGE}. It will be saved as Expired.`)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upload asset' }));
 

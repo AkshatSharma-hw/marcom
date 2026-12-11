@@ -76,7 +76,8 @@ describe('which pack a page load runs', () => {
     for (const pack of COMPANY_PACKS) {
       localStorage.setItem(COMPANY_STORAGE_KEY, pack);
       vi.resetModules();
-      const [{ DataProvider, useCollection }, { RoleProvider }] = await Promise.all([
+      const [{ DataProvider }, { useCollection }, { RoleProvider }] = await Promise.all([
+        import('@/store/DataProvider'),
         import('@/store/DataStore'),
         import('@/lib/rbac'),
       ]);

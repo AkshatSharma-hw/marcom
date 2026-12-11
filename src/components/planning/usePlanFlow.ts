@@ -11,16 +11,16 @@ import { routablePeople } from "@/data/enterprise/access";
 import { identityOf } from "@/data/enterprise/accessUsers";
 import { BRAND_COLLECTIONS, getBrandMarketSeed, type Claim } from "@/data/enterprise/brandMarket";
 import {
-  FINANCE_COLLECTIONS, defaultForecastRow, financeLineForPlanLine, getFinanceSeed, planLineFinanceBlock,
-  type BudgetLine, type ForecastRow,
+  FINANCE_COLLECTIONS, defaultForecastRow, financeLineForPlanLine, getFinanceSeed, planLineFinanceBlock, standingTotal,
+  type BudgetLine, type ForecastRow, type TotalChange,
 } from "@/data/enterprise/finance";
 import {
-  PLAN_APPROVER_ROLE, approvePlanLine, decideRequest, financeAskNotices, getPlanningSeed, launchBlockOf, lineApprovalBlock, planLineStage,
+  PLAN_APPROVER_ROLE, annualPlan, approvePlanLine, decideRequest, financeAskNotices, getPlanningSeed, launchBlockOf, lineApprovalBlock, planLineStage,
   planLineStatusText, planLineStepRole, planningRights, requestDecidedNotices, requestSubmittedNotices, resubmitPlanLine, returnPlanLine, unitOfFocusArea,
   type NoticeContext, type PlanLine, type PlanLineStage, type PlanRequest, type RequestDecision, type WeightSet,
 } from "@/data/enterprise/planning";
 import { getProgramsSeed } from "@/data/enterprise/programs";
-import type { FocusArea } from "@/data/enterprise/types";
+import type { CascadeOverride, FocusArea } from "@/data/enterprise/types";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
 import { useHeldCollection, useWholeLiveDB } from "@/data/useLiveDB";
@@ -42,6 +42,8 @@ export interface LineState {
   financeLine?: BudgetLine;
 }
 
+const NO_OVERRIDES: CascadeOverride[] = [];
+
 export function usePlanFlow() {
   const { role, userId } = useRole();
   const edb = getEnterpriseDB();
@@ -54,6 +56,8 @@ export function usePlanFlow() {
   const focusAreas = useHeldCollection<FocusArea>("strategy.focusAreas", edb.focusAreas).records;
   const financeLines = useHeldCollection<BudgetLine>(FINANCE_COLLECTIONS.lines, financeSeed.lines);
   const forecast = useHeldCollection<ForecastRow>(FINANCE_COLLECTIONS.forecast, financeSeed.forecast);
+  const totalChanges = useHeldCollection<TotalChange>(FINANCE_COLLECTIONS.totalChanges, financeSeed.totalChanges).records;
+  const overrides = useHeldCollection<CascadeOverride>("strategy.cascadeOverrides", NO_OVERRIDES).records;
   const claims = useCollection<Claim>(BRAND_COLLECTIONS.claims, getBrandMarketSeed().claims).records;
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
@@ -119,7 +123,12 @@ export function usePlanFlow() {
   const decide = (request: PlanRequest, decision: RequestDecision, note: string): FlowResult => {
     if (role !== PLAN_APPROVER_ROLE) return { ok: false, error: `The ${PLAN_APPROVER_ROLE} decides requests into the annual plan.` };
     const unit = unitOfFocusArea(request.focusAreaId, focusAreas, whole.strategies);
-    const result = decideRequest(request, decision, weights.records[0]?.weights ?? seed.weights[0].weights, actorId, unit, note);
+    /* Report R25: an approval fits inside what the approved marketing total has not yet planned. */
+    const total = standingTotal(edb.cascadeNodes, new Map(overrides.map((o) => [o.id, o.target])), totalChanges).total;
+    const planned = annualPlan(lines.records, requests.records).reduce((sum, l) => sum + l.planned, 0);
+    const result = decideRequest(request, decision, weights.records[0]?.weights ?? seed.weights[0].weights, actorId, unit, note, {
+      headroom: total - planned, brandName: "The annual plan",
+    });
     if (result.ok === false) return result;
     requests.updateIn(request.id, result.patch);
     enterPlan(request, result.planLine);

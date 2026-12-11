@@ -9,11 +9,11 @@ import { CONTENT_FEEDS } from './feedsContent';
 import { MEASURE_FEEDS } from './feedsMeasure';
 import { PLATFORM_FEEDS } from './feedsPlatform';
 import { STRATEGY_FEEDS } from './feedsStrategy';
-import { EXTERNAL_TOOLS, MODULES } from './tools';
+import { EXTERNAL_TOOLS, MODULES, toolFor } from './tools';
 import { MODULE_IDS, type ExternalTool, type InboundFeed, type ModuleId, type ToolId } from './types';
 import { activeDemoPackId } from '@/lib/demoPack';
 
-export { EXTERNAL_TOOLS, MODULES } from './tools';
+export { EXTERNAL_TOOLS, MODULES, toolFor } from './tools';
 export { MODULE_IDS, TOOL_IDS } from './types';
 export type { ExternalTool, InboundFeed, ModuleId, ModuleInfo, ToolId } from './types';
 
@@ -47,8 +47,8 @@ export function feedsOfModule(module: ModuleId, pack: string = activeDemoPackId(
   return packFeeds(pack).filter((f) => f.module === module);
 }
 
-export function toolOf(feed: InboundFeed): ExternalTool {
-  return EXTERNAL_TOOLS[feed.tool];
+export function toolOf(feed: InboundFeed, pack: string = activeDemoPackId()): ExternalTool {
+  return toolFor(feed.tool, pack);
 }
 
 /** Feeds of one module grouped by tool, in first-seen order: one strip row per tool. */
@@ -59,7 +59,7 @@ export function feedsByTool(module: ModuleId, pack: string = activeDemoPackId())
     list.push(feed);
     groups.set(feed.tool, list);
   }
-  return [...groups.entries()].map(([tool, feeds]) => ({ tool: EXTERNAL_TOOLS[tool], feeds }));
+  return [...groups.entries()].map(([tool, feeds]) => ({ tool: toolFor(tool, pack), feeds }));
 }
 
 /** Distinct items, in order, across feeds. */
@@ -116,7 +116,7 @@ export function incomingRows(pack: string = activeDemoPackId()): IncomingRow[] {
       moduleName: MODULES[f.module].name,
       route: MODULES[f.module].route,
       navKey: MODULES[f.module].navKey,
-      tool: EXTERNAL_TOOLS[f.tool],
+      tool: toolFor(f.tool, pack),
       data: f.data,
       shownIn: f.shownIn,
       spec: 'spec' in f ? f.spec : undefined,

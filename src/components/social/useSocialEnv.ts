@@ -23,6 +23,7 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
 import { socialAccountAssignees } from "@/data/enterprise/accessProfiles";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useSocialEnv() {
   const seed = getSocialSeed();
@@ -31,7 +32,7 @@ export function useSocialEnv() {
   const market = getBrandMarketSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<ListeningScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -50,7 +51,7 @@ export function useSocialEnv() {
   /* SOC-004: the claim check reads the whole library, so another brand's or a paused claim is caught. */
   const claims = useCollection<Claim>(BRAND_COLLECTIONS.claims, market.claims);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   /* SOC-001: who the directory assigns to each account, read by the Accounts tab and the composer. */
   const assignees = useMemo(() => socialAccountAssignees(), []);
   const actor = useMemo<SocialActor>(
@@ -78,13 +79,15 @@ export function useSocialEnv() {
   const personaName = useCallback((id: string) => db.customerPersonas.find((p) => p.id === id)?.name ?? id, [db.customerPersonas]);
   const regionName = useCallback((id: string) => db.regions.find((r) => r.id === id)?.name ?? id, [db.regions]);
   const modelOf = useCallback((id: string) => businessModelOf(id, edb), [edb]);
+  /* R08: what the crisis freeze rule reads posts against, from the live store. */
+  const freeze = useMemo(() => ({ incidents: db.crisisIncidents, campaigns: db.campaigns }), [db.crisisIncidents, db.campaigns]);
 
   return {
     seed, edb, db, role, scope, me, actor, agency, assignees,
     accounts, posts, inbox, workingHours, assets, rules, claims, escalations, deliveries, notifications,
     scopedAccounts, scopedPosts, scopedInbox, hours,
     scopeLabel: scopeLabel(scope, db),
-    brandName, personName, personaName, regionName, modelOf,
+    brandName, personName, personaName, regionName, modelOf, freeze,
   };
 }
 

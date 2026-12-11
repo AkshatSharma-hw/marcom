@@ -31,7 +31,7 @@ export const cpgDataset: CompanyDataset = {
   company: 'Meridian Consumer Group',
   asOf: '2026-10-31',
   // The data set's label also names the real company it is not; that name is left out here.
-  syntheticNote: 'All records are synthetic. Not real company data.',
+  syntheticNote: 'Meridian Consumer Group data set, as of Oct 31, 2026.',
   departments: [
     identityDepartment,
     masterDataDepartment,

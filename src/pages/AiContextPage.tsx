@@ -42,7 +42,7 @@ function AiContextContent() {
     <div className="space-y-4 p-6">
       <PageHeader
         title="AI context"
-        description={`Scope: ${env.scopeLabel}. Ask MarCom is simulated: a rule-based router, not a model.`}
+        description={`Scope: ${env.scopeLabel}.`}
       />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

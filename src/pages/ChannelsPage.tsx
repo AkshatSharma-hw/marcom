@@ -13,14 +13,16 @@ import { LinesTab } from "@/components/channels/LinesTab";
 import { PlannerTab } from "@/components/channels/PlannerTab";
 import { RegisterTab } from "@/components/channels/RegisterTab";
 import { SplitTab } from "@/components/channels/SplitTab";
+import { TradeTab } from "@/components/channels/TradeTab";
 import { useChannelsEnv } from "@/components/channels/useChannelsEnv";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 import { ExternalSourcesStrip } from "@/components/marcomm/ExternalData";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ROLE_NOTE } from "@/data/enterprise/channels";
+import { TRADE_HOME_ROLES } from "@/data/enterprise/tradePlan";
 
-const TABS = ["register", "planner", "lines", "split", "comparison"] as const;
+const TABS = ["register", "planner", "lines", "split", "comparison", "trade"] as const;
 type TabId = (typeof TABS)[number];
 
 const isTab = (value: string | null): value is TabId => TABS.includes(value as TabId);
@@ -30,7 +32,10 @@ function ChannelsContent() {
   const env = useChannelsEnv(params.get("brand"));
 
   const rawTab = params.get("tab");
-  const tab: TabId = isTab(rawTab) ? rawTab : "register";
+  /* CHAN-008: the Trade tab is the trade roles' own, and their page opens on it. */
+  const allowed = (value: TabId) => value !== "trade" || env.showsTrade;
+  const fallback: TabId = env.showsTrade && TRADE_HOME_ROLES.includes(env.role) ? "trade" : "register";
+  const tab: TabId = isTab(rawTab) && allowed(rawTab) ? rawTab : fallback;
 
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -68,12 +73,16 @@ function ChannelsContent() {
           <TabsTrigger value="lines">Channel lines</TabsTrigger>
           <TabsTrigger value="split">Budget split{waiting > 0 ? ` (${waitingLabel})` : ""}</TabsTrigger>
           <TabsTrigger value="comparison">Mix comparison</TabsTrigger>
+          {env.showsTrade && <TabsTrigger value="trade">Trade split</TabsTrigger>}
         </TabsList>
         <TabsContent value="register"><RegisterTab env={env} /></TabsContent>
         <TabsContent value="planner">{planTab(<PlannerTab key={env.brandId} env={env} onOpenTab={openTab} />)}</TabsContent>
         <TabsContent value="lines">{planTab(<LinesTab env={env} onOpenTab={openTab} />)}</TabsContent>
         <TabsContent value="split">{planTab(<SplitTab env={env} onOpenTab={openTab} />)}</TabsContent>
         <TabsContent value="comparison">{planTab(<ComparisonTab key={env.brandId} env={env} onOpenTab={openTab} />)}</TabsContent>
+        {env.showsTrade && (
+          <TabsContent value="trade"><TradeTab env={env} planId={params.get("plan")} onPick={(planId) => update("plan", planId)} /></TabsContent>
+        )}
       </Tabs>
 
       <p className="text-xs text-muted-foreground">{ROLE_NOTE}</p>

@@ -81,7 +81,7 @@ export function FlagsTab({ env, onOpenSources }: { env: AiContextEnv; onOpenSour
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        The {AI_PRODUCT_OWNER_TITLE} is the model owner and marks flags read. There is no model here: a flag means the rule had little to stand on.
+        The {AI_PRODUCT_OWNER_TITLE} is the model owner and marks flags read. A flag means the answer had little to stand on.
         An output held for review is logged without its text, so this log never holds a second copy of it.
       </p>
       <DataList

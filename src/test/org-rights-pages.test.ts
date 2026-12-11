@@ -65,7 +65,9 @@ describe('rule 1 on the page', () => {
     const seed = getEnterpriseDB().intakeRequests as PlanRequest[];
     const request: PlanRequest = {
       /* APPR-004: a store-level approval stays within the store budget, so the request is a local-sized one. */
+      /* Report R59: seeded requests now carry their idea's market; this one names none, so the store's lead reads it. */
       ...seed[0], id: 'REQ-900', name: 'Local spring promotion', status: 'Submitted', locked: false, brandId: retailBrandIds()[0], requestedBudget: 5_000,
+      regionIds: [],
       requesterStakeholderId: orgPersonIdOf('Local Promotions Coordinator'),
       leadReview: waitingOn('Store Marketing Manager', 'Local Promotions Coordinator'),
     };

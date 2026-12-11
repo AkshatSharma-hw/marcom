@@ -16,7 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { NAV_LABELS } from "@/lib/navLabels";
 import { ORG_EXPORT_ROLES, isOrgRole, orgRoleOf } from "@/lib/orgRoles";
 import {
-  APP_ROLES, EXPORT_DENIED_REASONS, MATRIX_ACTIONS, NAV_KEYS, canDo, canSeeNav, type AppRole, type MatrixAction, type NavKey,
+  APP_ROLES, EXPORT_DENIED_REASONS, MATRIX_ACTIONS, NAV_KEYS, canDo, canSeeNav, roleMatrixCounts, type AppRole, type MatrixAction,
+  type NavKey,
 } from "@/lib/rbac";
 import type { AccessEnv } from "./useAccessEnv";
 
@@ -56,10 +57,10 @@ export function MatrixTab({ env }: { env: AccessEnv }) {
   const proposed = (key: NavKey) => orgRoleOf(shown)?.proposed?.includes(key) ?? false;
   /* GRD-011: a right the structure words narrowly, such as the Creative Lead's claim signature. */
   const wording = (key: NavKey) => orgRoleOf(shown)?.rightWording?.[key];
-  const denied = NAV_KEYS.filter((key) => !canSeeNav(shown, key)).length;
-  /* The tiles count the whole role, not the modules the filter box leaves on screen. */
-  const opened = NAV_KEYS.filter((key) => canSeeNav(shown, key));
-  const holding = (...codes: MatrixAction[]) => opened.filter((key) => codes.some((code) => allowed(key, code))).length;
+  /* The tiles count the whole role, not the modules the filter box leaves on screen.
+     ACCESS-009: one shared count, the same answer the pages' buttons get. */
+  const counts = roleMatrixCounts(shown, env.overrides);
+  const denied = counts.denied;
   const exportsChanged = env.overrides.filter((o) => o.role === shown).length;
   const csvRows = () =>
     modules.map((key) => ({
@@ -89,25 +90,32 @@ export function MatrixTab({ env }: { env: AccessEnv }) {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <KpiTile
           label="Modules open"
-          value={opened.length}
+          value={counts.opened}
           icon={<Eye />}
           sub={`Of ${NAV_KEYS.length} modules · ${denied} denied to ${shown}`}
         />
         <KpiTile
           label="Can create or edit"
-          value={holding("create", "edit")}
+          value={counts.createOrEdit}
           icon={<PencilLine />}
-          sub={`Of the ${opened.length} modules this role opens`}
+          sub={
+            <>
+              Of the {counts.opened} modules this role opens
+              {counts.approvesOnly && (
+                <span className="block" data-testid="matrix-approves-only">Head of function: approves; work starts with the team.</span>
+              )}
+            </>
+          }
         />
         <KpiTile
           label="Can approve"
-          value={holding("approve")}
+          value={counts.approve}
           icon={<Stamp />}
-          sub={`Of the ${opened.length} modules this role opens`}
+          sub={`Of the ${counts.opened} modules this role opens`}
         />
         <KpiTile
           label="Can export"
-          value={holding("export")}
+          value={counts.export}
           icon={<Download />}
           sub={exportsChanged > 0 ? `${exportsChanged} changed from the role default` : "As the role default, none changed"}
         />

@@ -25,7 +25,7 @@ export const identityDepartment: CompanyDepartment = {
         { key: 'value', label: 'Value' },
       ],
       rows: [
-        { item: 'Name', value: 'Meridian Consumer Group (a placeholder, so the data is clearly synthetic)' },
+        { item: 'Name', value: 'Meridian Consumer Group' },
         { item: 'Structure', value: 'Three business groups: Home Care, Beauty & Personal Care, and Foods & Refreshment' },
         { item: 'Brand portfolio', value: 'Around 40 brands across mass, mid and premium price tiers, with global, regional and local brands' },
         { item: 'Geography', value: 'About six regions (Europe, North America, Latin America, South Asia, Africa and Middle East, Asia Pacific) and roughly 30 countries' },

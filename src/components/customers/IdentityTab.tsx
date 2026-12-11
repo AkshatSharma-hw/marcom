@@ -8,7 +8,6 @@ import { toast } from "sonner";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { CountChip } from "@/components/platform/CountChip";
 import { DataList, type Column } from "@/components/programs/DataList";
-import { SimulatedChip } from "@/components/programs/shared";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -22,6 +21,7 @@ import {
   ruleSignature, rulesInOrder, unmergeBlockers,
   type IdentityRule, type MatchKey, type MatchPreview, type MergeRecord,
 } from "@/data/enterprise/customers";
+import { useDemoFlag } from "@/data/useDemoFlag";
 import { routablePeople } from "@/data/enterprise/access";
 import { personName } from "@/data/enterprise/privacy";
 import { DEMO_NOW_MS } from "@/data/selectors/campaignSelectors";
@@ -29,7 +29,7 @@ import { fmtDate, plural } from "@/lib/format";
 import { MergeBadge, Panel, RestrictedValue } from "./shared";
 import { customerActions, type CustomersEnv } from "./useCustomersEnv";
 
-const SIMULATED_DAYS = REVERSAL_WINDOW_DAYS + 1;
+export const SIMULATED_DAYS = REVERSAL_WINDOW_DAYS + 1;
 
 function KeyValue({ env, ruleKey, value }: { env: CustomersEnv; ruleKey: MatchKey; value: string }) {
   const sensitive = ruleKey === "email" || ruleKey === "phone";
@@ -41,6 +41,15 @@ function RuleList(props: { rules: IdentityRule[]; canEdit: boolean; onChange: (n
   const { rules, canEdit, onChange } = props;
   const ordered = rulesInOrder(rules);
   const toggle = (rule: IdentityRule, enabled: boolean) => onChange(rules.map((r) => (r.id === rule.id ? { ...r, enabled } : r)));
+  /* XC-005: a new order is said, with the next step. */
+  const reorder = (rule: IdentityRule, by: -1 | 1) => {
+    const next = moveRule(rules, rule.id, by);
+    onChange(next);
+    const first = rulesInOrder(next)[0];
+    toast.success(`Match rule order changed: ${first ? `${MATCH_KEY_LABEL[first.key]} now runs first` : "saved"}`, {
+      description: "Run the match preview before activating.",
+    });
+  };
   return (
     <ol className="divide-y rounded-md border" data-testid="rule-list">
       {ordered.map((rule, index) => (
@@ -52,10 +61,10 @@ function RuleList(props: { rules: IdentityRule[]; canEdit: boolean; onChange: (n
           </div>
           <Switch checked={rule.enabled} disabled={!canEdit} aria-label={`Use the ${MATCH_KEY_LABEL[rule.key]} rule`} onCheckedChange={(on) => toggle(rule, on)} />
           <div className="flex gap-1">
-            <Button variant="outline" size="icon" className="h-7 w-7" disabled={!canEdit || index === 0} aria-label={`Move ${MATCH_KEY_LABEL[rule.key]} up`} onClick={() => onChange(moveRule(rules, rule.id, -1))}>
+            <Button variant="outline" size="icon" className="h-7 w-7" disabled={!canEdit || index === 0} aria-label={`Move ${MATCH_KEY_LABEL[rule.key]} up`} onClick={() => reorder(rule, -1)}>
               <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
-            <Button variant="outline" size="icon" className="h-7 w-7" disabled={!canEdit || index === ordered.length - 1} aria-label={`Move ${MATCH_KEY_LABEL[rule.key]} down`} onClick={() => onChange(moveRule(rules, rule.id, 1))}>
+            <Button variant="outline" size="icon" className="h-7 w-7" disabled={!canEdit || index === ordered.length - 1} aria-label={`Move ${MATCH_KEY_LABEL[rule.key]} down`} onClick={() => reorder(rule, 1)}>
               <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
@@ -138,7 +147,8 @@ export function IdentityTab({ env }: { env: CustomersEnv }) {
   const [draft, setDraft] = useState<IdentityRule[]>(env.rules.records);
   const [preview, setPreview] = useState<MatchPreview | null>(null);
   const [previewed, setPreviewed] = useState<string | null>(null);
-  const [later, setLater] = useState(false);
+  /* ADMIN-002: "Show this log 31 days later" is set from Administration > Demo controls. */
+  const later = useDemoFlag("customers-log-later").on;
   const [picked, setPicked] = useState<MergeRecord | null>(null);
   const nowMs = DEMO_NOW_MS + (later ? SIMULATED_DAYS * 86_400_000 : 0);
   const actions = customerActions(env);
@@ -204,7 +214,7 @@ export function IdentityTab({ env }: { env: CustomersEnv }) {
         note={
           env.isAdmin
             ? `Rules run from the top, and a profile claimed by one rule is gone before the next. ${activatedAt ? `Last activated ${fmtDate(activatedAt)}.` : "Not activated yet."}`
-            : `Read only. The ${IDENTITY_ADMIN_ROLE} stands in for the spec's data architect and sets these.`
+            : `Read only. The ${IDENTITY_ADMIN_ROLE} sets these.`
         }
         action={<CountChip>{draft.filter((r) => r.enabled).length} of {draft.length} on</CountChip>}
       >
@@ -227,9 +237,7 @@ export function IdentityTab({ env }: { env: CustomersEnv }) {
         action={
           <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <CountChip>{env.merges.records.filter((m) => state(m) === "Reversible").length} reversible of {env.merges.records.length}</CountChip>
-            <SimulatedChip />
-            Show this log {SIMULATED_DAYS} days later
-            <Switch checked={later} aria-label={`Show this log ${SIMULATED_DAYS} days later`} onCheckedChange={setLater} />
+            {later && <span>Read {SIMULATED_DAYS} days after today</span>}
           </label>
         }
       >

@@ -4,6 +4,8 @@
  */
 
 import { createElement as h, useEffect, type ReactNode } from 'react';
+
+import { SocialControls } from '@/components/admin/DemoControls';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -87,10 +89,12 @@ import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
 import { agencyScopeForRole } from '@/lib/agencyScope';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ListeningPage from '@/pages/ListeningPage';
 import SocialPage from '@/pages/SocialPage';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const exportCsv = vi.hoisted(() => vi.fn());
@@ -593,7 +597,7 @@ describe('the mounted page', () => {
 
   const providers = (role: AppRole, children: ReactNode) => {
     localStorage.setItem('marcomm-role', role);
-    return h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, children, h(Probe)))));
+    return h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, children, h(Probe), h(SocialControls)))));
   };
 
   const mount = (path: string, role: AppRole = 'CMO', scope: Scope = {}) =>
@@ -1005,13 +1009,20 @@ describe('the mounted page', () => {
       expect(within(screen.getByTestId('inbox-reply')).getByText(/Simulated/)).toBeInTheDocument();
     });
 
-    it('moves a timer on only through the labelled control, and it turns red past target', () => {
+    it('moves a timer on only through the Administration control, and it turns red past target', () => {
       const item = open();
       mount('/social?tab=inbox', 'Brand Manager', { brandId: shared.id });
-      click(`Open ${item.handle}`);
       const steps = Math.ceil(inboxTimer(item).remainingMinutes / 30) + 1;
-      for (let i = 0; i < steps; i += 1) click('Simulate 30 minutes passing');
-      expect(within(screen.getByRole('dialog')).getByTestId('inbox-timer')).toHaveAttribute('data-red', 'true');
+      /* ADMIN-002: the timer moves from Administration > Demo controls. */
+      const group = within(screen.getByRole('group', { name: 'Social publishing' }));
+      fireEvent.keyDown(group.getByRole('combobox', { name: 'Inbox item' }), { key: 'ArrowDown' });
+      fireEvent.click(screen.getByRole('option', { name: `${item.handle} (${item.id})` }));
+      for (let i = 0; i < steps; i += 1) {
+        fireEvent.click(group.getByRole('button', { name: /Simulate 30 minutes passing on the inbox/ }));
+        fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Move' }));
+      }
+      click(`Open ${item.handle}`);
+      expect(within(screen.getByRole('dialog', { name: item.handle })).getByTestId('inbox-timer')).toHaveAttribute('data-red', 'true');
       expect(screen.getByText(/Timer moved on/)).toBeInTheDocument();
     });
 

@@ -74,7 +74,8 @@ import { SectionHeading } from "@/components/platform/SectionHeading";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 
 import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";

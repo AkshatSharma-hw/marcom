@@ -7,6 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StrictMode, cloneElement, createElement as h, type ReactElement, type ReactNode } from 'react';
+
+import { ListeningControls } from '@/components/admin/DemoControls';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,10 +77,11 @@ import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelec
 import type { Notification } from '@/data/types';
 import { fmtDateShort } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ListeningPage from '@/pages/ListeningPage';
 import { ListeningBreachWatcher } from '@/components/marcomm/ListeningBreachWatcher';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 /* jsdom has no layout, so ResponsiveContainer would measure zero and draw no
@@ -626,7 +629,7 @@ describe('M3.4 page', () => {
       h(
         MemoryRouter,
         { initialEntries: [path] },
-        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(ListeningBreachWatcher), h(ListeningPage), h(Probe)))),
+        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(ListeningBreachWatcher), h(ListeningPage), h(Probe), h(ListeningControls)))),
       ),
     );
 
@@ -635,7 +638,8 @@ describe('M3.4 page', () => {
     return render(tree(path) as never);
   };
 
-  const notices = () => view.notifications.filter((n) => n.id.startsWith('NTF-LST-'));
+  /* LIST-003: a crisis escalation's watcher gets its own copy ("-W-"); these count the owner's. */
+  const notices = () => view.notifications.filter((n) => n.id.startsWith('NTF-LST-') && !n.id.includes('-W-'));
   const timers = () => screen.getAllByTestId('escalation-timer');
 
   beforeEach(() => {
@@ -680,8 +684,16 @@ describe('M3.4 page', () => {
 
   it('FR-3.4.05: turns red and notifies once when simulated time passes the target', () => {
     mount('/listening?tab=escalations');
+    /* ADMIN-002: the timer moves from Administration > Demo controls. */
     const card = screen.getAllByTestId('escalation-card')[1];
-    const step = () => fireEvent.click(within(card).getByRole('button', { name: /Simulate 30 minutes/ }));
+    const target = seed.escalations.find((e) => e.id === card.getAttribute('data-row-id'));
+    const group = within(screen.getByRole('group', { name: 'Social listening' }));
+    fireEvent.keyDown(group.getByRole('combobox', { name: 'Escalation' }), { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: target?.title }));
+    const step = () => {
+      fireEvent.click(group.getByRole('button', { name: /Simulate 30 minutes/ }));
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Move' }));
+    };
 
     step();
     step();

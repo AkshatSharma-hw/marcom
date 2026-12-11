@@ -53,7 +53,7 @@ export function ActivateDialog({ env, journey, onClose, onPickStep }: ActivateDi
                   : "This must be fixed before this journey can go live"}
               </p>
               <StepProblemList problems={report.stepProblems} onPick={(id) => { onPickStep(id); onClose(); }} />
-              {[...report.shapeProblems, ...report.entryProblems].map((text) => <p key={text}>{text}</p>)}
+              {[...report.freezeProblems, ...report.shapeProblems, ...report.entryProblems].map((text) => <p key={text}>{text}</p>)}
             </div>
           )}
 

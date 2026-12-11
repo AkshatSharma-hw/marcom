@@ -20,7 +20,7 @@ import { ownedWork, ownedWorkLine } from '@/data/selectors/ownedWork';
 import type { AppRole } from '@/data/types';
 import { communicationsInEventWindow, eventSendLabel } from '@/lib/eventWindow';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AccountsPage from '@/pages/AccountsPage';
 import ApprovalGovernancePage from '@/pages/ApprovalGovernancePage';
 import ApprovalsInbox from '@/pages/ApprovalsInbox';
@@ -28,7 +28,7 @@ import BoardPackPage from '@/pages/BoardPackPage';
 import CommandCenter from '@/pages/CommandCenter';
 import EventsPage from '@/pages/EventsPage';
 import PerformancePage from '@/pages/PerformancePage';
-import { DataProvider } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { installPageStubs, mountPage, storeRows } from './sweep/orgMount';
 
 vi.hoisted(() => vi.stubEnv('VITE_DEMO_PACK', 'cpg'));

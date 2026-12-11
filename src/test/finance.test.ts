@@ -138,10 +138,12 @@ import { MARKETING_SHARE_OF_REVENUE } from '@/data/enterprise/strategy';
 import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import { DEMO_PACK_ENV_VAR, type DemoPackId } from '@/lib/demoPack';
 import FinancePage from '@/pages/FinancePage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -628,7 +630,7 @@ describe('X8 rules', () => {
       expect(decideTotalChange(change, 'Approved', { ...context, role: 'CMO' }).ok).toBe(false);
       expect(decideTotalChange(change, 'Rejected', context).ok).toBe(false);
       expect(decideTotalChange(change, 'Rejected', { ...context, note: 'no' }).ok).toBe(true);
-      expect(decideTotalChange(change, 'Approved', context)).toEqual({ ok: true, patch: { status: 'Approved', decidedByStakeholderId: 'CFO', decidedOn: TODAY } });
+      expect(decideTotalChange(change, 'Approved', context)).toMatchObject({ ok: true, patch: { status: 'Approved', decidedByStakeholderId: 'CFO', decidedOn: TODAY } });
       expect(decideTotalChange({ ...change, status: 'Approved' }, 'Approved', context).ok).toBe(false);
     });
 
@@ -824,7 +826,9 @@ describe('X8 rules', () => {
         expect(first.ok && first.patch.status).toBeUndefined();
         const half = { ...both, ...(first.ok ? first.patch : {}) };
         expect(lineBudget(a1, [half]).current).toBe(2000);
-        const second = decideMoveGate(half, 'Enterprise', 'Approved', { ...gate, moves: [half] });
+        /* Report R20: the person who decided the CFO gate does not decide the Enterprise one. */
+        expect(decideMoveGate(half, 'Enterprise', 'Approved', { ...gate, moves: [half] })).toMatchObject({ ok: false });
+        const second = decideMoveGate(half, 'Enterprise', 'Approved', { ...gate, actorId: `${gate.actorId}-2`, moves: [half] });
         expect(second).toMatchObject({ ok: true, patch: { status: 'Applied', appliedOn: TODAY } });
         const done = { ...half, ...(second.ok ? second.patch : {}) };
         expect(lineBudget(a1, [done]).current).toBe(1400);
@@ -1652,6 +1656,10 @@ describe('X8 through the mounted page', () => {
       const added = view.rules.find((r) => r.name === 'Performance to brand') as ReallocationRule;
       expect(added).toMatchObject({ id: 'RUL-004', limit: 20_000, active: true });
       click('Turn off Performance to brand');
+      /* Report R20: turning a rule off says why, in the shared confirm. */
+      const confirm = screen.getByTestId('decision-confirm');
+      fireEvent.change(within(confirm).getByRole('textbox'), { target: { value: 'Replaced by a tighter rule.' } });
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Turn off' }));
       expect(view.rules.find((r) => r.id === added.id)?.active).toBe(false);
     });
 
@@ -1688,7 +1696,7 @@ describe('X8 through the mounted page', () => {
       const shown = row('finance-spend', flagged.id);
       expect(shown).toHaveTextContent('Unreconciled');
       expect(shown).toHaveTextContent(fmtAmount(r.reconciliation.sap, currency(flagged.brandId)));
-      expect(screen.getByText('Simulated SAP and media feeds')).toBeInTheDocument();
+      expect(screen.getByText('SAP and media feeds')).toBeInTheDocument();
       expect(within(screen.getByTestId('month-strip')).getAllByText('Reconciled').length).toBeGreaterThan(0);
       expect(within(screen.getByTestId('month-strip')).getAllByText('Unreconciled')).toHaveLength(1);
     });

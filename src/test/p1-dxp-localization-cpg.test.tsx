@@ -289,8 +289,9 @@ describe('LOC-002: the India regional lead is the local reviewer for India', () 
     cleanup();
     mountAs(LocalizationPage, `/localization?tab=review&task=${india.id}`, RML);
     const panel = await screen.findByTestId('review-panel');
-    expect(within(panel).getByRole('button', { name: /Pass my checks|Approve/ })).toBeEnabled();
-    expect(screen.getByTestId('role-note')).toHaveTextContent("You review India's adaptations (en-IN) before they go live.");
+    expect(within(panel).getByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(within(panel).getByRole('button', { name: 'Request changes' })).toBeEnabled();
+    expect(screen.getByTestId('role-note')).toHaveTextContent('You review India adaptations (en-IN, hi-IN) before they go live.');
   });
 });
 

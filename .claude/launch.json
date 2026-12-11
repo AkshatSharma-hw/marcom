@@ -22,6 +22,18 @@
         "dev"
       ],
       "port": 8093
+    },
+    {
+      "name": "marcomm-prod-preview",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "preview",
+        "--port",
+        "8094",
+        "--strictPort"
+      ],
+      "port": 8094
     }
   ]
 }

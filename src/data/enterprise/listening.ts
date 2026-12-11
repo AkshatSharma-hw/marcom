@@ -15,7 +15,7 @@
 
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
-import type { CrisisIncident, Notification, SeedDB } from '@/data/types';
+import type { CrisisIncident, Notification, SeedDB, Stakeholder } from '@/data/types';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { fmtDate } from '@/lib/format';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
@@ -23,6 +23,8 @@ import { withOrgRights } from '@/lib/orgRoles';
 import type { AppRole } from '@/lib/rbac';
 import { getEnterpriseDB, type BusinessModel, type EnterpriseDB } from './index';
 import { narrowestHolder } from './orgApproval';
+import { watcherFor } from './crisis';
+import { notifyEach } from '@/lib/notify';
 import { stableFraction } from './strategy';
 import { scopeLabelOf } from './scopeLabel';
 
@@ -2045,13 +2047,66 @@ export function breachNoticesDue(
   escalations: readonly Escalation[],
   notifications: readonly Pick<Notification, 'id'>[],
   nowMs: number = DEMO_NOW_MS,
+  watchersOf?: (escalation: Escalation) => readonly string[],
 ): Notification[] {
   const sent = new Set(notifications.map((n) => n.id));
-  return escalations
-    .filter(
-      (e) => responseTimer(e, nowMs).state === 'breached' && !sent.has(breachNoticeId(e.id)),
-    )
-    .map((e) => breachNotice(e, nowMs));
+  const breached = escalations.filter((e) => responseTimer(e, nowMs).state === 'breached');
+  /* LIST-003: the crisis watcher hears of a missed target too, on its own copy. */
+  const watched = watchersOf
+    ? breached.flatMap((e) => {
+        const notice = breachNotice(e, nowMs);
+        return notifyEach(watchersOf(e), e.ownerStakeholderId, (to) => watchBreachNoticeId(e.id, to), {
+          kind: notice.notifKind,
+          subjectEntity: notice.subjectEntity,
+          subjectId: notice.subjectId,
+          message: `${notice.message} You are watching it for ${e.crisisIncidentId}.`,
+          at: notice.at,
+        }).filter((n) => !sent.has(n.id));
+      })
+    : [];
+  return [...breached.filter((e) => !sent.has(breachNoticeId(e.id))).map((e) => breachNotice(e, nowMs)), ...watched];
+}
+
+/* ------------------------------------------------------------------ */
+/* LIST-003 The crisis watcher                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * LIST-003 (decided). Corporate communications keeps owning an escalation (LIST-005,
+ * WF-009); an escalation raised under an active crisis incident also names its crisis
+ * watcher, the brand's Social Media Specialist, who hears of it and of a missed target.
+ */
+export function escalationWatcherIds(
+  escalation: Pick<Escalation, 'brandId' | 'crisisIncidentId' | 'ownerStakeholderId'>,
+  people: readonly Pick<Stakeholder, 'id' | 'name' | 'role' | 'brandIds' | 'regionId'>[],
+): string[] {
+  if (!escalation.crisisIncidentId) return [];
+  const watcher = watcherFor(people, escalation.brandId);
+  return watcher && watcher.id !== escalation.ownerStakeholderId ? [watcher.id] : [];
+}
+
+/** Every notice a crisis watcher gets about an escalation starts with this (the bell opens Escalations). */
+export const WATCH_NOTICE_PREFIX = 'NTF-WCH-';
+export const watchEscalationNoticeId = (escalationId: string, watcherId: string): string =>
+  `${WATCH_NOTICE_PREFIX}ESC-${escalationId}-${watcherId}`;
+export const watchBreachNoticeId = (escalationId: string, watcherId: string): string =>
+  `${breachNoticeId(escalationId)}-W-${watcherId}`;
+
+/** "New escalation under CRI-002: <title>. Owner: <name>, respond by <time>." to each watcher. */
+export function escalationWatchNotices(
+  escalation: Pick<Escalation, 'id' | 'brandId' | 'title' | 'crisisIncidentId' | 'ownerStakeholderId' | 'openedAt' | 'targetMinutes' | 'clockOffsetMinutes' | 'respondedAt'>,
+  people: readonly Pick<Stakeholder, 'id' | 'name' | 'role' | 'brandIds' | 'regionId'>[],
+  actorId = '',
+): Notification[] {
+  const ownerName = people.find((p) => p.id === escalation.ownerStakeholderId)?.name ?? escalation.ownerStakeholderId;
+  const due = fmtDate(responseTimer(escalation).deadlineAt);
+  return notifyEach(escalationWatcherIds(escalation, people), actorId, (to) => watchEscalationNoticeId(escalation.id, to), {
+    kind: 'crisis',
+    subjectEntity: 'CrisisIncident',
+    subjectId: escalation.crisisIncidentId ?? escalation.brandId,
+    message: `New escalation under ${escalation.crisisIncidentId}: ${escalation.title}. Owner: ${ownerName}, respond by ${due}.`,
+    at: escalation.openedAt,
+  });
 }
 
 /* ------------------------------------------------------------------ */

@@ -11,12 +11,14 @@ import { agencyScopeForRole } from "@/lib/agencyScope";
 import { ExportButton } from "@/components/marcomm/ExportButton";
 import { useSavedViews } from "@/hooks/useSavedViews";
 import { PageHeader } from "@/components/marcomm/PageHeader";
-import { StatusBadge, statusTone } from "@/components/marcomm/StatusBadge";
+import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { statusTone } from "@/components/marcomm/statusTone";
 import { contentFormat, contentTypeLabel, contentTypeShort } from "@/components/content/contentFormats";
 import { DesignThumb } from "@/components/platform/DesignPreview";
 import { StatusFilterCards, type FilterTone } from "@/components/platform/StatusFilterCards";
 import { EmptyState } from "@/components/marcomm/EmptyState";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,7 +46,7 @@ import { DEFAULT_LOCALE, localeName } from "@/lib/i18n";
 import { fmtDate } from "@/lib/format";
 import { brandLabel } from "@/data/enterprise/accessUsers";
 import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
-import { CLAIM_HOLDS_COLLECTION, HOLD_HINT, activeContentHold, holdLabel, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
+import { CLAIM_HOLDS_COLLECTION, HOLD_HINT, activeContentHold, holdText, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
 import { useCollection } from "@/store/DataStore";
 
 const CONTENT_STATUSES: ContentStatus[] = [
@@ -489,7 +491,7 @@ export default function ContentList() {
                           <StatusBadge status={c.status} />
                           {hold && (
                             <span title={HOLD_HINT} data-testid="claim-hold">
-                              <StatusBadge status="Blocked">{holdLabel(hold.claimId)}</StatusBadge>
+                              <StatusBadge status="Blocked">{holdText(hold)}</StatusBadge>
                             </span>
                           )}
                           {blocker && (

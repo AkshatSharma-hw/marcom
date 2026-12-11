@@ -88,10 +88,12 @@ import { getPackDB, getSeedDB } from '@/data/seed';
 import { DEMO_NOW_ISO } from '@/data/selectors/campaignSelectors';
 import { fmtStamp } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import CommercePage from '@/pages/CommercePage';
 import IntegrationsPage from '@/pages/IntegrationsPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -590,10 +592,12 @@ describe('FR-7.5.03 reconciliation', () => {
     expect(reconciliationRows([fact({ channel: 'Storefront' })], [])).toEqual([]);
   });
 
-  it('clears the flag once a review is recorded, and keeps the difference on the row', () => {
+  it('clears the flag once a review is recorded and confirmed by a second person, and keeps the difference on the row', () => {
     const facts = [fact({ reportedAmount: 1200 })];
     const [flagged] = reconciliationRows(facts, []);
-    const [reviewed] = reconciliationRows(facts, [review(flagged.id)]);
+    /* Report R27: the reviewer alone does not close a gap above tolerance. */
+    expect(reconciliationRows(facts, [review(flagged.id)])[0].state).toBe('Flagged for review');
+    const [reviewed] = reconciliationRows(facts, [{ ...review(flagged.id), confirmedByStakeholderId: 'S2' }]);
     expect(reviewed).toMatchObject({ state: 'Reviewed', aboveTolerance: true, differencePct: 20 });
     expect(flaggedRows([reviewed])).toEqual([]);
   });
@@ -636,7 +640,8 @@ describe('FR-7.5.03 reconciliation', () => {
     const [open] = reconciliationRows(facts, []);
     const tile = (rows: ReturnType<typeof reconciliationRows>) => reconTiles(rows, facts).find((t) => t.name === 'Flagged for review');
     expect(tile([open])?.valueText).toBe('1');
-    expect(tile(reconciliationRows(facts, [review(open.id)]))?.valueText).toBe('0');
+    expect(tile(reconciliationRows(facts, [review(open.id)]))?.valueText).toBe('1');
+    expect(tile(reconciliationRows(facts, [{ ...review(open.id), confirmedByStakeholderId: 'S2' }]))?.valueText).toBe('0');
   });
 });
 
@@ -808,7 +813,7 @@ describe('M7.5 on the mounted page', () => {
       mount('/commerce', 'CMO', { brandId: failedFeed.brandId });
       expect(screen.getByText(new RegExp(`Scope: ${db.brands.find((b) => b.id === failedFeed.brandId)?.name}`))).toBeInTheDocument();
       expect(screen.getByText(/No live storefront, retailer or ad platform/)).toBeInTheDocument();
-      expect(screen.getByText(/E-commerce manager and retail account manager are the Campaign Manager role/)).toBeInTheDocument();
+      expect(screen.getByText(/The Campaign Manager runs the feeds and the catalogue/)).toBeInTheDocument();
     });
 
     it('opens every tab on seeded data for every role that can reach it', () => {
@@ -951,9 +956,11 @@ describe('M7.5 on the mounted page', () => {
       expect(screen.getByLabelText(/^Price/)).toHaveValue('0');
       expect(view.catalogue.find((i) => i.id === missing.id)?.price).toBeNull();
 
-      type(/^Price/, '49.5');
+      /* Report R05: a good price is one inside the SKU's band, which applies at once. */
+      const good = Number((missing.referencePrice as number).toFixed(2));
+      type(/^Price/, String(good));
       click('Save price');
-      expect(view.catalogue.find((i) => i.id === missing.id)?.price).toBe(49.5);
+      expect(view.catalogue.find((i) => i.id === missing.id)?.price).toBe(good);
       expect(row('commerce-excluded', missing.id)).toBeUndefined();
       expect(within(row('commerce-catalogue', missing.id)).queryByText('Not sent')).not.toBeInTheDocument();
     });
@@ -1006,6 +1013,11 @@ describe('M7.5 on the mounted page', () => {
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Record review' }));
       expect(view.reviews).toHaveLength(1);
       expect(view.reviews[0]).toMatchObject({ rowId: flagged.id, outcome: 'Query raised with the source', note: 'Credit note posted late' });
+      /* Report R27: the gap closes once a second person, here the CMO, confirms the review. */
+      expect(within(row('commerce-recon', flagged.id)).getByText(/Waiting for a second person/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: `Confirm review of ${flagged.source}` })).toBeNull();
+      signInAs(path, 'CMO');
+      click(`Confirm review of ${flagged.source}`);
       expect(within(row('commerce-recon', flagged.id)).getByText('Reviewed')).toBeInTheDocument();
       expect(screen.getByRole('tab', { name: 'Reconciliation' })).toBeInTheDocument();
     });

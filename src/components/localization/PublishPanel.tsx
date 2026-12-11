@@ -25,23 +25,6 @@ import { fmtStamp, plural } from "@/lib/format";
 import { FlagLine, Refusal } from "./shared";
 import type { LocalizationEnv } from "./useLocalizationEnv";
 
-export function FailNextSwitch({ env }: { env: LocalizationEnv }) {
-  return (
-    <div className="flex items-center gap-2">
-      {/* Off is the healthy state here, so it does not take the shared red-off look. */}
-      <Switch
-        id="loc-fail-next"
-        className="data-[state=checked]:bg-destructive data-[state=unchecked]:bg-input"
-        checked={env.failNext}
-        onCheckedChange={env.setFailNext}
-        aria-label="Make the next delivery fail"
-      />
-      <Label htmlFor="loc-fail-next" className="text-xs font-normal">Make the next delivery fail</Label>
-      <SimulatedChip />
-    </div>
-  );
-}
-
 export function PublishPanel({ env, task }: { env: LocalizationEnv; task: TranslationTask }) {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<readonly string[]>([]);
@@ -133,7 +116,6 @@ export function PublishPanel({ env, task }: { env: LocalizationEnv; task: Transl
             {live && <Button size="sm" variant="outline" onClick={() => setWithdrawing(true)}>Withdraw</Button>}
           </div>
         )}
-        {mayAct && canDeliver && <FailNextSwitch env={env} />}
       </CardContent>
 
       <AlertDialog open={reopening} onOpenChange={setReopening}>

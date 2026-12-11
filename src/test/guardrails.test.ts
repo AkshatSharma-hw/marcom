@@ -37,9 +37,11 @@ import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { fmtDate } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import GuardrailsPage from '@/pages/GuardrailsPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const exportCsv = vi.hoisted(() => vi.fn());
@@ -841,35 +843,43 @@ describe('M4.2 through the mounted page', () => {
       expect(view.claims.find((c) => c.id === claimId)?.status).toBe('Withdrawn');
     });
 
-    it('lets legal renew an expired claim only with a future date', () => {
+    /* R47: Legal no longer approves a renewal alone. Renew raises a request carrying Legal's
+       signature, and the Creative Lead and the VP of Brand sign before the claim is live again. */
+    it('lets legal ask to renew an expired claim only with a future date and a reason', () => {
       mount('/guardrails?tab=claims', 'Legal/Compliance Reviewer');
       click(`Renew ${expired.id}`);
       type('New expiry date', TODAY);
-      click('Approve claim');
-      expect(within(dialog()).getByText('Choose an expiry date after today.')).toBeInTheDocument();
-      expect(view.claims.find((c) => c.id === expired.id)?.status).toBe('Expired');
+      type('Reason and new evidence (required)', 'New panel study on file from last month.');
+      click('Send for signature');
+      expect(within(dialog()).getAllByText('Choose an expiry date after today.').length).toBeGreaterThan(0);
       type('New expiry date', '2027-02-01');
-      click('Approve claim');
-      expect(view.claims.find((c) => c.id === expired.id)).toMatchObject({ status: 'Approved', expiresOn: '2027-02-01' });
+      click('Send for signature');
+      expect(view.claims.find((c) => c.id === expired.id)?.status).toBe('Expired');
+      const asked = view.requests.find((r) => r.changesClaimId === expired.id) as ClaimRequest;
+      expect(asked).toMatchObject({ kind: 'Renewal', status: 'In review', expiresOn: '2027-02-01' });
+      expect(asked.signOffs?.map((s) => s.role)).toEqual(['Legal/Compliance Reviewer']);
     });
 
-    it('sets applicability per persona and market', () => {
+    /* R15: a change of markets or personas waits on the signers; the claim keeps its own until then. */
+    it('sends a change of applicability per persona and market for signature', () => {
       mount('/guardrails?tab=claims', 'Legal/Compliance Reviewer');
       click('Set applicability of CLM-001');
       const persona = db.customerPersonas[0];
       fireEvent.click(within(dialog()).getByRole('checkbox', { name: 'Asia Pacific' }));
       fireEvent.click(within(dialog()).getByRole('checkbox', { name: new RegExp(`^${persona.name}`) }));
-      click('Save applicability');
+      click('Send for signature');
       const saved = view.claims.find((c) => c.id === 'CLM-001') as ClaimRecord;
-      expect(saved.markets).not.toContain('REG-APAC');
-      expect(saved.personaIds).toEqual([persona.id]);
+      expect(saved.markets).toContain('REG-APAC');
+      const asked = view.requests.find((r) => r.changesClaimId === 'CLM-001') as ClaimRequest;
+      expect(asked).toMatchObject({ kind: 'Applicability', status: 'In review', personaIds: [persona.id] });
+      expect(asked.markets).not.toContain('REG-APAC');
     });
 
     it('holds a claim to at least one market', () => {
       mount('/guardrails?tab=claims', 'Legal/Compliance Reviewer');
       click('Set applicability of CLM-001');
       for (const region of db.regions) fireEvent.click(within(dialog()).getByRole('checkbox', { name: region.name }));
-      click('Save applicability');
+      click('Send for signature');
       expect(within(dialog()).getByRole('alert')).toHaveTextContent('at least one market');
       expect(view.claims.find((c) => c.id === 'CLM-001')?.markets).toHaveLength(db.regions.length);
     });

@@ -228,7 +228,7 @@ export function CompetitorsTab({ env }: { env: MarketEnv }) {
               }
             />
             <p className="text-xs text-muted-foreground">
-              {unreviewed} of {feed.length} not reviewed yet. {FEED_PROVIDERS.map((p) => feedProviderLabel(p)).join(" and ")} are not connected, so these changes are simulated local records.
+              {unreviewed} of {feed.length} not reviewed yet. Changes from {FEED_PROVIDERS.map((p) => feedProviderLabel(p)).join(" and ")} land here.
             </p>
             <p className="text-xs text-muted-foreground">
               Last sync: {FEED_PROVIDERS.map((p) => `${feedProviderLabel(p)} ${fmtDate(sourceById(env.allSources, feedSourceId(p))?.date ?? "")}`).join(", ")}.

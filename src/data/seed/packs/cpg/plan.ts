@@ -178,16 +178,16 @@ function idea(
 
 /** The R&D pipeline, the Strategy pipeline and the channel pilots, as ideas. */
 export const ideas: Idea[] = [
-  idea('IDE-001', 'Lead Hearth Tea\'s autumn with the zero-added-sugar claim', 'Ingredient-conscious shoppers choose zero-added-sugar variants (PS-002). Lead the US autumn with the substantiated claim CL-2026-013, as the label states it.', 'customer-feedback', 78, 'Promoted', HT, 'BU-FR', US, -90, -50, 'CMP-005'),
-  idea('IDE-002', 'Launch the Glow Pure lightweight serum in India', 'RD-2026-001, a 30 ml airless pump serum for premium skincare enthusiasts. Missed its 2026-Q3 date after failed stability; now 2027-Q1.', 'workshop', 74, 'Promoted', GP, 'BU-BPC', IN, -260, -120, 'CMP-002'),
+  idea('IDE-001', 'Lead Hearth Tea\'s autumn with the zero-added-sugar claim', 'Ingredient-conscious shoppers (PS-002) choose zero-added-sugar variants. Lead the US autumn with the substantiated "Zero added sugar" claim (CL-2026-013), as the label states it.', 'customer-feedback', 78, 'Promoted', HT, 'BU-FR', US, -90, -50, 'CMP-005'),
+  idea('IDE-002', 'Launch the Glow Pure lightweight serum in India', 'The lightweight serum project (RD-2026-001): a 30 ml airless pump serum for premium skincare enthusiasts. Missed its 2026-Q3 date after failed stability; now 2027-Q1.', 'workshop', 74, 'Promoted', GP, 'BU-BPC', IN, -260, -120, 'CMP-002'),
   idea('IDE-003', 'Silk Hair salon partners in Brazil', 'Salon-quality hair shoppers buy repair products after salon visits (PS-008). Partner with salons in São Paulo, in Portuguese.', 'field', 69, 'Promoted', SH, 'BU-BPC', BR, -120, -30, 'CMP-008'),
-  idea('IDE-004', 'Sparkle Dish refill pouch with a subscription', 'RD-2026-002, the 500 ml refill pouch, with a refill subscription for the pre-pilot list (PS-005). Now due 2027-Q1.', 'workshop', 72, 'Promoted', SD, 'BU-HC', GB, -200, -25, 'CMP-009'),
-  idea('IDE-005', 'Glow Pure SPF moisturiser for Brazil', 'RD-2026-004 at G1, concept screening. No price until G3 Development.', 'workshop', 61, 'Scored', GP, 'BU-BPC', BR, -70, -40),
-  idea('IDE-006', 'Silk Hair scalp-care shampoo', 'RD-2026-005 at G2, concept testing with the India team. The scalp-safe claim CL-2026-014 has no evidence yet, so the test copy may not use it.', 'workshop', 66, 'Promoted', SH, 'BU-BPC', IN, -45, -6, 'CMP-016'),
-  idea('IDE-007', 'Brightwash eco concentrate', 'RD-2026-006 at G1: a concentrate format to cut packaging. "Less packaging" needs the packaging weight and dosing study (CL-2026-015) first.', 'workshop', 58, 'Scored', BW, 'BU-HC', GB, -40, -20),
-  idea('IDE-008', 'Ready-to-drink tea entry in Brazil', 'OP-2026-002: market entry with ready-to-drink tea, business case in review, 70% probability, expected 2027-Q1.', 'workshop', 55, 'Scored', HT, 'BU-FR', BR, -60, -14),
-  idea('IDE-009', 'Swap UK grocery multi-buys for shallower price-offs', 'SI-2026-002 is Red at 22.6% trade intensity against 20%. A 10% price-off at the discount chain lifted October sell-out by 12.6% for less spend than plan.', 'workshop', 81, 'Approved', SD, 'BU-HC', GB, -80, -4),
-  idea('IDE-010', 'Retailer media test with Bazaar Square', 'Use the retailer media network channel (CH-001) to reach Sparkle Dish and Brightwash shoppers at the shelf in India.', 'ai-suggested', 63, 'Draft', SD, 'BU-HC', IN, -9, -2),
+  idea('IDE-004', 'Sparkle Dish refill pouch with a subscription', 'The 500 ml refill pouch project (RD-2026-002), with a refill subscription for the pre-pilot list of refill subscribers (PS-005). Now due 2027-Q1.', 'workshop', 72, 'Promoted', SD, 'BU-HC', GB, -200, -25, 'CMP-009'),
+  idea('IDE-005', 'Glow Pure SPF moisturiser for Brazil', 'The SPF moisturiser project (RD-2026-004) is at G1, concept screening. No price until G3 Development.', 'workshop', 61, 'Scored', GP, 'BU-BPC', BR, -70, -40),
+  idea('IDE-006', 'Silk Hair scalp-care shampoo', 'The scalp-care shampoo project (RD-2026-005) is at G2, concept testing with the India team. The "scalp-safe" claim (CL-2026-014) has no evidence yet, so the test copy may not use it.', 'workshop', 66, 'Promoted', SH, 'BU-BPC', IN, -45, -6, 'CMP-016'),
+  idea('IDE-007', 'Brightwash eco concentrate', 'The eco concentrate project (RD-2026-006) is at G1: a concentrate format to cut packaging. The "Less packaging" claim needs the packaging weight and dosing study (CL-2026-015) first.', 'workshop', 58, 'Scored', BW, 'BU-HC', GB, -40, -20),
+  idea('IDE-008', 'Ready-to-drink tea entry in Brazil', 'The ready-to-drink tea opportunity (OP-2026-002): market entry, business case in review, 70% probability, expected 2027-Q1.', 'workshop', 55, 'Scored', HT, 'BU-FR', BR, -60, -14),
+  idea('IDE-009', 'Swap UK grocery multi-buys for shallower price-offs', 'The trade intensity initiative (SI-2026-002) is Red at 22.6% against 20%. A 10% price-off at the discount chain lifted October sell-out by 12.6% for less spend than plan.', 'workshop', 81, 'Approved', SD, 'BU-HC', GB, -80, -4),
+  idea('IDE-010', 'Retailer media test with Bazaar Square', 'Use Retail media, the retailer media network channel (CH-001), to reach Sparkle Dish and Brightwash shoppers at the shelf in India.', 'ai-suggested', 63, 'Draft', SD, 'BU-HC', IN, -9, -2),
   idea('IDE-011', 'Hearth Tea podcast sponsorship pilot', 'The podcast channel (CH-008) is in pilot. Parked while the label complaint is open: a host read of the claim is the last thing to add now.', 'field', 49, 'Parked', HT, 'BU-FR', US, -75, -3),
   idea('IDE-012', 'Sparkle Dish refill pouch pilot in 2026-Q2', 'The original refill pilot. Superseded when the pouch launch moved past 2026-Q2; the pilot campaign was cancelled.', 'workshop', 64, 'Archived', SD, 'BU-HC', GB, -300, -150, 'CMP-012'),
 ];
@@ -486,12 +486,21 @@ function event(id: string, name: string, eventType: Event['eventType'], venue: s
   return { id, name, eventType, venue, startDate, endDate, ...(campaignId ? { campaignId } : {}), regionId, ownerStakeholderId: owner, createdAt: at(created, '09:00'), updatedAt: at(updated, '16:00') };
 }
 
+/* EVT-004: the Trade Events Manager owns the trade events; the field team leads the
+   sampling days on site; the trade events name the accounts they meet. */
+const TRADE_EVENTS_MANAGER = 'STK-O35';
+const FIELD_TEAM = 'STK-G05';
+
 export const events: Event[] = [
   event('EVT-001', 'Silk Hair salon partner launch', 'launch', 'Partner salon academy, São Paulo', d(18), d(19), BR, 'STK-007', -80, -6, 'CMP-008'),
-  { ...event('EVT-002', 'Festive in-store activation', 'activation', 'Bazaar Square flagship, Mumbai', d(-21), d(-19), IN, 'STK-007', -60, -19, 'CMP-001'), storeId: CHAIN_A },
-  event('EVT-003', 'Retail trade show', 'tradeshow', 'Exhibition centre, Birmingham', d(95), d(97), GB, 'STK-007', -30, -5),
+  { ...event('EVT-002', 'Festive in-store activation', 'activation', 'Bazaar Square flagship, Mumbai', d(-21), d(-19), IN, TRADE_EVENTS_MANAGER, -60, -19, 'CMP-001'), storeId: CHAIN_A, accountNames: ['Bazaar Square'] },
+  { ...event('EVT-003', 'Retail trade show', 'tradeshow', 'Exhibition centre, Birmingham', d(95), d(97), GB, TRADE_EVENTS_MANAGER, -30, -5), accountNames: ['Daily Fresh Grocers', 'ValuePoint Discount'] },
   event('EVT-004', 'US town hall on the Q3 engagement results', 'internal', 'US Foods Plant canteen and online', d(12), d(12), US, 'STK-009', -10, -2),
-  { ...event('EVT-005', 'Silk Hair sampling days', 'sampling', 'Bazaar Square stores, Mumbai and Pune', d(14), d(15), IN, 'STK-007', -40, -5, 'CMP-006'), storeId: CHAIN_A },
+  {
+    ...event('EVT-005', 'Silk Hair sampling days', 'sampling', 'Bazaar Square stores, Mumbai and Pune', d(14), d(15), IN, TRADE_EVENTS_MANAGER, -40, -5, 'CMP-006'),
+    storeId: CHAIN_A,
+    staff: [{ stakeholderId: FIELD_TEAM, role: 'On-site lead' }],
+  },
   event('EVT-006', 'Claims and labelling briefing for marketers', 'internal', 'Online', d(5), d(5), US, 'STK-003', -3, -1),
 ];
 

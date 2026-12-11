@@ -15,7 +15,7 @@ import { currencyOf } from "@/data/enterprise/scorecard";
 import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function ReservePostingWatcher() {
   const seed = getFinanceSeed();
@@ -25,7 +25,7 @@ export function ReservePostingWatcher() {
   const people = useMemo(() => routablePeople(), []);
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const edb = getEnterpriseDB();
     const due = reservePostingNotices(spends.filter((s) => s.status === "Blocked"), {
       people,
@@ -39,7 +39,7 @@ export function ReservePostingWatcher() {
       raised.current.add(notice.id);
       notifications.createIn(notice);
     }
-  }, [spends, lines, people, notifications]);
+  }), [spends, lines, people, notifications]);
 
   return null;
 }

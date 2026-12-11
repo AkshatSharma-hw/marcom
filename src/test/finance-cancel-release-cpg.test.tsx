@@ -137,6 +137,17 @@ describe('FIN-010: a cancelled campaign releases its approved budget', () => {
     /* CAMP-010: a cancel states why. */
     fireEvent.change(within(dialog).getByLabelText('Reason (required)'), { target: { value: 'The retailer withdrew the slot.' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    /* Report R28: cancelling running, funded work waits for approval; the CMO's own goes to the Chief Executive. */
+    if (storedRows<Campaign>('campaigns').find((c) => c.id === open.campaign.id)?.pendingCancellation) {
+      expect(storedRows<Notification>('notifications').filter((n) => n.id.startsWith('NTF-REL-'))).toHaveLength(0);
+      cleanup();
+      localStorage.setItem('marcomm-user', 'STK-005');
+      mountPage(Detail, `/campaigns/${open.campaign.id}`, 'Executive');
+      fireEvent.click(screen.getByRole('button', { name: 'Approve cancellation' }));
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Approve' }));
+      expect(storedRows<Campaign>('campaigns').find((c) => c.id === open.campaign.id)?.status).toBe('Cancelled');
+      localStorage.removeItem('marcomm-user');
+    }
     const notices = storedRows<Notification>('notifications').filter((n) => n.id.startsWith('NTF-REL-'));
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({

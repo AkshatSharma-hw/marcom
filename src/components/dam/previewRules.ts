@@ -19,6 +19,7 @@ export const STAGE_TONE: Record<AssetStage, string> = {
   "In full review": "In review",
   "Sent back": "Rework",
   Approved: "Approved",
+  Held: "Rework",
   Expired: "Expired",
   Retired: "Retired",
 };

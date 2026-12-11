@@ -1,3 +1,4 @@
+import { NamedText } from "@/components/platform/NamedText";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { HELD_CURRENCY, heldToShown, shownCurrency, shownToHeld } from "@/lib/money";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -51,7 +52,8 @@ import { PageHeader } from "@/components/marcomm/PageHeader";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { LifecycleStepper } from "@/components/marcomm/LifecycleStepper";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { StrategyPanel } from "@/components/marcomm/StrategyPanel";
 import { KpiTile } from "@/components/marcomm/KpiTile";
@@ -102,6 +104,7 @@ import {
 import { usePlanFlow } from "@/components/planning/usePlanFlow";
 import { usePlanLineCampaign } from "@/components/campaigns/usePlanLineCampaign";
 import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
+import { GATE_COLLECTION, NO_GATE_DECISIONS, promotionGateBlock, type GateDecision } from "@/data/enterprise/stageGates";
 
 function ideaInScope(
   idea: Idea,
@@ -310,6 +313,8 @@ export default function IdeationHub() {
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureForm, setCaptureForm] = useState<CaptureForm>(EMPTY_CAPTURE);
   const [promoteIdea, setPromoteIdea] = useState<Idea | null>(null);
+  /* Report R41: an idea is promoted only on a standing Go at its stage gate. */
+  const gateDecisions = useCollection<GateDecision>(GATE_COLLECTION, NO_GATE_DECISIONS);
   const [promoteForm, setPromoteForm] = useState<PromoteForm>({
     name: "",
     objective: "",
@@ -535,7 +540,7 @@ export default function IdeationHub() {
           agencyScope,
           { id: idea.brandId, name: brandName(idea.brandId) },
           limited ? permitted.brands.map((b) => b.id) : null,
-        );
+        ) ?? promotionGateBlock(idea, gateDecisions.records);
     if (refusal) {
       toast.error("Campaign not created", { description: refusal });
       return;
@@ -892,7 +897,7 @@ export default function IdeationHub() {
                               className="mt-0.5 line-clamp-1 text-xs text-muted-foreground"
                               title={idea.description}
                             >
-                              {idea.description}
+                              <NamedText text={idea.description} />
                             </div>
                           </TableCell>
                           <TableCell className="text-right tabular-nums">

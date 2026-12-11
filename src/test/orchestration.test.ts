@@ -105,9 +105,11 @@ import {
 import { getPersonasSeed } from '@/data/enterprise/personas';
 import { getPackDB } from '@/data/seed';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import OrchestrationPage from '@/pages/OrchestrationPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const exportCsv = vi.hoisted(() => vi.fn());
@@ -1649,7 +1651,7 @@ describe('M5.2 through the mounted page', () => {
 
     it('names the mapped role for legal', () => {
       mount(tabPath('canvas', overLimit.id), 'Legal/Compliance Reviewer');
-      expect(screen.getByTestId('read-only-note')).toHaveTextContent('Legal/Compliance Reviewer stands in');
+      expect(screen.getByTestId('read-only-note')).toHaveTextContent('Claims Counsel reads everything here');
     });
   });
 

@@ -15,7 +15,7 @@ import {
   CLAIM_ROUTE_TEXT, emptyClaimDraft, overrideDraft, requestFromDraft, validateClaimRequest, type ClaimRequestDraft,
 } from "@/data/enterprise/guardrailRequests";
 import {
-  claimCategoriesFor, overrideBlock, renewBlock, validateRenewal, type ClaimCategory, type ClaimRecord,
+  claimCategoriesFor, overrideBlock, type ClaimCategory, type ClaimRecord,
 } from "@/data/enterprise/guardrails";
 import type { DraftErrors } from "@/data/enterprise/programs";
 import { nextId } from "@/store/DataStore";
@@ -42,7 +42,10 @@ export function ClaimRequestDialog(props: { env: GuardrailsEnv; overrides?: Clai
   const categories = draft.brandId ? claimCategoriesFor(businessModelOf(draft.brandId, env.edb)) : [];
 
   const send = () => {
-    const found = validateClaimRequest(draft, { claims: env.claims.records, actorBrandIds: env.myBrandIds, edb: env.edb });
+    /* R49 and R50: wording already used (a withdrawn claim's above all), and green wording, are checked here. */
+    const found = validateClaimRequest(draft, {
+      claims: env.claims.records, actorBrandIds: env.myBrandIds, edb: env.edb, requests: env.requests.records,
+    });
     setErrors(found);
     if (hasErrors(found)) return;
     const id = nextId(env.requests.records, "CRQ-");
@@ -116,13 +119,16 @@ export function ApplicabilityDialog(props: { env: GuardrailsEnv; claim: ClaimRec
   const [personaIds, setPersonaIds] = useState(claim.personaIds);
   const [error, setError] = useState<string>();
 
+  /* R15: nobody widens or narrows a claim alone. The change waits on the signers. */
   const save = () => {
-    if (markets.length === 0) {
-      setError("Choose at least one market where the claim is valid.");
+    const raised = env.raiseChange(claim, "Applicability", { markets, personaIds });
+    if (raised.ok === false) {
+      setError(raised.error);
       return;
     }
-    env.claims.updateIn(claim.id, { markets, personaIds });
-    toast.success(`${claim.id} applicability saved`);
+    toast.success(`${raised.id} sent to ${CLAIM_ROUTE_TEXT}`, {
+      description: `${claim.id} keeps its current markets and personas until they have all signed.`,
+    });
     onClose();
   };
 
@@ -131,7 +137,9 @@ export function ApplicabilityDialog(props: { env: GuardrailsEnv; claim: ClaimRec
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Applicability of {claim.id}</DialogTitle>
-          <DialogDescription>{claim.wording}</DialogDescription>
+          <DialogDescription>
+            {claim.wording} A change waits on {CLAIM_ROUTE_TEXT}, in that order, before it applies.
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <ErrorSummary errors={{ markets: error }} />
@@ -146,7 +154,7 @@ export function ApplicabilityDialog(props: { env: GuardrailsEnv; claim: ClaimRec
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={save}>Save applicability</Button>
+          <Button onClick={save}>Send for signature</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -156,14 +164,20 @@ export function ApplicabilityDialog(props: { env: GuardrailsEnv; claim: ClaimRec
 export function RenewDialog(props: { env: GuardrailsEnv; claim: ClaimRecord; onClose: () => void }) {
   const { env, claim, onClose } = props;
   const [expiresOn, setExpiresOn] = useState("");
+  const [reason, setReason] = useState("");
   const [error, setError] = useState<string>();
 
+  /* R47: a renewal is a new approval, so the Creative Lead and the VP of Brand sign it too. */
   const save = () => {
-    const found = renewBlock(claim) ?? validateRenewal(expiresOn);
-    setError(found);
-    if (found) return;
-    env.claims.updateIn(claim.id, { status: "Approved", expiresOn });
-    toast.success(`${claim.id} approved again`);
+    const raised = env.raiseChange(claim, "Renewal", { expiresOn, reason });
+    if (raised.ok === false) {
+      setError(raised.error);
+      return;
+    }
+    setError(undefined);
+    toast.success(`${raised.id} sent for signature`, {
+      description: `${claim.id} stays ${claim.status.toLowerCase()} until the Creative Lead and the VP of Brand have signed.`,
+    });
     onClose();
   };
 
@@ -174,12 +188,19 @@ export function RenewDialog(props: { env: GuardrailsEnv; claim: ClaimRecord; onC
           <DialogTitle>Renew {claim.id}</DialogTitle>
           <DialogDescription>{claim.wording}</DialogDescription>
         </DialogHeader>
-        <Field id="renew-expiry" label="New expiry date" error={error}>
-          <Input id="renew-expiry" type="date" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} />
-        </Field>
+        <div className="space-y-3">
+          <ErrorSummary errors={{ renew: error }} />
+          <Field id="renew-expiry" label="New expiry date">
+            <Input id="renew-expiry" type="date" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} />
+          </Field>
+          <Field id="renew-reason" label="Reason and new evidence (required)" error={error}>
+            <Textarea id="renew-reason" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+          <p className="text-xs text-muted-foreground">Your request carries your legal signature. The Creative Lead and then the VP of Brand sign before {claim.id} is approved again.</p>
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={save}>Approve claim</Button>
+          <Button onClick={save}>Send for signature</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 import { BookOpen, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,11 @@ import {
   canEditDictionary,
   createKpi,
   currentKpis,
+  decideKpi,
   dictionaryInScope,
+  kpiApprovalBlock,
+  pendingKpis,
+  submitKpi,
   emptyKpiDraft,
   kpiDraftFrom,
   refreshFeeds,
@@ -34,6 +39,7 @@ import {
   type KpiDraftErrors,
 } from "@/data/enterprise/scorecard";
 import { fmtDate } from "@/lib/format";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 
 import { ErrorSummary, Field, PickList } from "./ScorecardForm";
 import { ScorecardList, type ListColumn } from "./ScorecardList";
@@ -49,7 +55,7 @@ const FORMATS: { value: KpiFormat; label: string }[] = [
 ];
 
 function KpiDialog({ model, editing, onClose }: { model: ScorecardModel; editing: GovernedKpi | null; onClose: () => void }) {
-  const { db, ctx, dictionary, actor } = model;
+  const { db, ctx, dictionary, actor, actorId } = model;
   const [draft, setDraft] = useState<KpiDraft>(editing ? kpiDraftFrom(editing) : emptyKpiDraft());
   const [errors, setErrors] = useState<KpiDraftErrors>({});
   const set = (patch: Partial<KpiDraft>) => setDraft((prev) => ({ ...prev, ...patch }));
@@ -66,9 +72,10 @@ function KpiDialog({ model, editing, onClose }: { model: ScorecardModel; editing
       dictionary.createIn(next);
       toast.success(`${next.name} is now v${next.version}. v${editing.version} is kept in its history.`);
     } else {
-      const created = createKpi(draft, ctx.dictionary, db, actor);
+      /* Report R40: a new KPI is a draft until the Chief Executive approves it. */
+      const created = createKpi(draft, ctx.dictionary, db, actor, undefined, actorId);
       dictionary.createIn(created);
-      toast.success(`${created.name} added to the dictionary`);
+      toast.success(`${created.name} added as a draft`, { description: "Submit it for the Chief Executive's approval. No tile can use it until then." });
     }
     onClose();
   };
@@ -197,7 +204,28 @@ export function DictionaryTab({ model }: { model: ScorecardModel }) {
   const [history, setHistory] = useState<GovernedKpi | null>(null);
   const canEdit = canEditDictionary(role);
 
-  const rows = useMemo(() => dictionaryInScope(currentKpis(ctx.dictionary), scope.brandId, edb), [ctx.dictionary, scope.brandId, edb]);
+  /* Report R40: drafts and KPIs waiting on approval are listed with their state; only Current reaches a tile. */
+  const rows = useMemo(
+    () => dictionaryInScope([...currentKpis(ctx.dictionary), ...pendingKpis(ctx.dictionary)], scope.brandId, edb),
+    [ctx.dictionary, scope.brandId, edb],
+  );
+  const actorRef = { id: model.actorId, role };
+  const [deciding, setDeciding] = useState<{ row: GovernedKpi; verdict: ReviewVerdict } | null>(null);
+  const submit = (row: GovernedKpi) => {
+    const result = submitKpi(row, model.actorId);
+    if (result.ok === false) return void toast.error(result.error);
+    model.dictionary.updateIn(row.id, result.patch);
+    toast.success(`${row.name} sent to the Chief Executive for approval`);
+  };
+  const decide = (note: string) => {
+    if (!deciding) return;
+    const { row, verdict } = deciding;
+    setDeciding(null);
+    const result = decideKpi(row, verdict, actorRef, note);
+    if (result.ok === false) return void toast.error(result.error);
+    model.dictionary.updateIn(row.id, result.patch);
+    toast.success(verdict === "Approved" ? `${row.name} is now Current` : verdict === "Rejected" ? `${row.name} rejected` : `${row.name} sent back for changes`);
+  };
   const ownerName = (row: GovernedKpi): string => db.stakeholders.find((s) => s.id === row.ownerStakeholderId)?.name ?? row.ownerRole;
 
   const columns: ListColumn<GovernedKpi>[] = [
@@ -208,6 +236,15 @@ export function DictionaryTab({ model }: { model: ScorecardModel }) {
     { key: "source", label: "Source", value: (r) => r.source },
     { key: "refresh", label: "Refresh", value: (r) => r.refresh, cell: (r) => <span className="capitalize">{r.refresh}</span> },
     { key: "version", label: "Version", value: (r) => r.version, cell: (r) => `v${r.version}` },
+    {
+      key: "state", label: "State", value: (r) => r.status,
+      cell: (r) => (
+        <span className="inline-flex flex-col gap-1" data-testid="kpi-state">
+          <StatusBadge status={r.status === "Current" ? "Approved" : r.status === "Draft" ? "Draft" : "In Approval"}>{r.status}</StatusBadge>
+          {r.decisionNote && r.status === "Draft" && <span className="max-w-48 text-xs text-muted-foreground">Sent back: {r.decisionNote}</span>}
+        </span>
+      ),
+    },
     { key: "applies", label: "Model", value: (r) => (r.applies === "both" ? "B2B and B2C" : r.applies), optional: true },
     { key: "unit", label: "Unit", value: (r) => kpiUnitLabel(r), optional: true },
     {
@@ -217,7 +254,17 @@ export function DictionaryTab({ model }: { model: ScorecardModel }) {
       cell: (r) => (
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="sm" aria-label={`History of ${r.name}`} onClick={() => setHistory(r)}>History</Button>
-          {canEdit && <Button variant="ghost" size="sm" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)}>Edit</Button>}
+          {canEdit && r.status === "Current" && <Button variant="ghost" size="sm" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)}>Edit</Button>}
+          {r.status === "Draft" && canEdit && (
+            <Button variant="outline" size="sm" aria-label={`Submit ${r.name} for approval`} onClick={() => submit(r)}>Submit for approval</Button>
+          )}
+          {kpiApprovalBlock(r, actorRef) === null && (
+            <>
+              <Button variant="outline" size="sm" aria-label={`Approve ${r.name}`} onClick={() => setDeciding({ row: r, verdict: "Approved" })}>Approve</Button>
+              <Button variant="ghost" size="sm" aria-label={`Request changes to ${r.name}`} onClick={() => setDeciding({ row: r, verdict: "Changes requested" })}>Request changes</Button>
+              <Button variant="ghost" size="sm" aria-label={`Reject ${r.name}`} onClick={() => setDeciding({ row: r, verdict: "Rejected" })}>Reject</Button>
+            </>
+          )}
         </div>
       ),
     },
@@ -248,6 +295,16 @@ export function DictionaryTab({ model }: { model: ScorecardModel }) {
         }
       />
       {editing && <KpiDialog model={model} editing={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      <DecisionConfirm
+        open={deciding !== null}
+        verb={deciding?.verdict === "Approved" ? "Approve" : deciding?.verdict === "Rejected" ? "Reject" : "Request changes"}
+        object={deciding?.row.name ?? ""}
+        consequence={deciding?.verdict === "Approved"
+          ? "It becomes the Current definition, and tiles can use it."
+          : "It stays out of the dictionary's current definitions, and its author reads your reason."}
+        onCancel={() => setDeciding(null)}
+        onConfirm={decide}
+      />
       {history && <HistoryDialog rows={ctx.dictionary} kpi={history} ownerName={ownerName} onClose={() => setHistory(null)} />}
     </div>
   );

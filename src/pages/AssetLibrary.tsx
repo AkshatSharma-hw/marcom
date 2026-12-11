@@ -60,17 +60,22 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { PageHeader } from "@/components/marcomm/PageHeader";
-import { StatusBadge, statusTone } from "@/components/marcomm/StatusBadge";
+import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { statusTone } from "@/components/marcomm/statusTone";
 import { AssetThumb } from "@/components/assets/AssetThumb";
 import { CardHeading } from "@/components/platform/CardHeading";
 import { StatusFilterCards, type FilterTone } from "@/components/platform/StatusFilterCards";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { PageSkeleton } from "@/components/marcomm/PageSkeleton";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { BRAND_GUARDRAIL_RULE_SET } from "@/components/marcomm/AgentTrace";
 import { useAssetRegister } from "@/components/assets/useAssetRegister";
 import { useDamEnv } from "@/components/dam/useDamEnv";
+import { PackFields, type PackDraft } from "@/components/dam/AssetForm";
+import { ErrorSummary } from "@/components/programs/shared";
+import type { DraftErrors } from "@/data/enterprise/programs";
 import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 
 import { getSeedDB } from "@/data/seed";
@@ -102,6 +107,7 @@ import { inUseNotice } from "@/data/enterprise/assetNotices";
 import {
   brandApproverOf,
   conflictApprovalObject,
+  assetKindsFor,
   emptyAssetDraft,
   isLiveCampaign,
   retireBlock,
@@ -109,6 +115,9 @@ import {
   submissionBlock,
   DAM_MANAGER_ROLE,
   libraryFor,
+  packSizeProblem,
+  packagingGtinProblem,
+  type AssetKind,
   type DamAsset,
 } from "@/data/enterprise/dam";
 import { fmtDateShort } from "@/lib/format";
@@ -148,6 +157,7 @@ import { useScope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { corporateAssetLabel } from "@/data/enterprise/channelCreative";
 
 /* ------------------------------------------------------------------ */
 /* Upload & lifecycle                                                  */
@@ -166,26 +176,37 @@ interface UploadValues {
   filename: string;
   mediaType: MediaType;
   brandId: string;
+  /** DAM-005: the asset type, chosen on upload as on /dam, never defaulted. */
+  kind: AssetKind;
   rightsExpiry?: string;
+  /** Packaging artwork: the pack's GTIN and pack size, as /dam's upload form takes them. */
+  pack: Pick<PackDraft, "gtin" | "packSizeAmount" | "packSizeUnit">;
 }
 
 function UploadAssetDialog({
   brands,
   defaultBrandId,
+  kindsFor,
   onUpload,
   onClose,
 }: {
   brands: Brand[];
   defaultBrandId?: string;
+  /** DAM-005: the asset types the brand's business offers, as /dam's upload form lists them. */
+  kindsFor: (brandId: string) => readonly AssetKind[];
   onUpload: (values: UploadValues) => void;
   onClose: () => void;
 }) {
   const [filename, setFilename] = useState("");
   const [mediaType, setMediaType] = useState<MediaType>("image");
   const [brandId, setBrandId] = useState(defaultBrandId ?? "");
+  const [kind, setKind] = useState<AssetKind | "">("");
   const [rightsExpiry, setRightsExpiry] = useState("");
+  const [pack, setPack] = useState<UploadValues["pack"]>({ gtin: "", packSizeAmount: "", packSizeUnit: "" });
+  const [errors, setErrors] = useState<DraftErrors>({});
+  const kinds = kindsFor(brandId);
 
-  const canSubmit = filename.trim().length > 0 && brandId.length > 0;
+  const canSubmit = filename.trim().length > 0 && brandId.length > 0 && kind !== "";
   const expired = rightsExpiredReason({ rightsExpiry: rightsExpiry || undefined });
 
   return (
@@ -199,6 +220,7 @@ function UploadAssetDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
+          <ErrorSummary errors={errors} />
           <div className="space-y-1.5">
             <Label htmlFor="asset-filename">Filename</Label>
             <Input
@@ -232,9 +254,16 @@ function UploadAssetDialog({
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>Brand</Label>
-            <Select value={brandId} onValueChange={setBrandId}>
-              <SelectTrigger>
+            <Label htmlFor="asset-brand">Brand</Label>
+            <Select
+              value={brandId}
+              onValueChange={(next) => {
+                setBrandId(next);
+                /* Another brand may offer other types, so the choice is made again. */
+                if (kind && !kindsFor(next).includes(kind)) setKind("");
+              }}
+            >
+              <SelectTrigger id="asset-brand" aria-label="Brand">
                 <SelectValue placeholder="Select brand" />
               </SelectTrigger>
               <SelectContent>
@@ -246,6 +275,22 @@ function UploadAssetDialog({
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="asset-kind">Asset type</Label>
+            <Select value={kind} onValueChange={(v) => setKind(v as AssetKind)}>
+              <SelectTrigger id="asset-kind" aria-label="Asset type">
+                <SelectValue placeholder="Select asset type" />
+              </SelectTrigger>
+              <SelectContent>
+                {kinds.map((k) => (
+                  <SelectItem key={k} value={k}>
+                    {k}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <PackFields draft={{ kind, ...pack }} onChange={(patch) => setPack((p) => ({ ...p, ...patch }))} errors={errors} />
           <div className="space-y-1.5">
             <Label htmlFor="asset-rights-expiry">Rights expiry (optional)</Label>
             <Input
@@ -265,14 +310,23 @@ function UploadAssetDialog({
         <DialogFooter>
           <Button
             disabled={!canSubmit}
-            onClick={() =>
+            onClick={() => {
+              if (!kind) return;
+              const found: DraftErrors = {
+                gtin: packagingGtinProblem({ kind, gtin: pack.gtin }) ?? undefined,
+                packSize: packSizeProblem({ kind, ...pack }) ?? undefined,
+              };
+              setErrors(found);
+              if (found.gtin || found.packSize) return;
               onUpload({
+                pack,
                 filename: filename.trim(),
                 mediaType,
                 brandId,
+                kind,
                 rightsExpiry: rightsExpiry || undefined,
-              })
-            }
+              });
+            }}
           >
             Upload asset
           </Button>
@@ -1150,7 +1204,9 @@ function AssetLibraryContent() {
         ...emptyAssetDraft(values.brandId),
         name: values.filename,
         mediaType: values.mediaType,
+        kind: values.kind,
         expiryDate: values.rightsExpiry ?? "",
+        ...values.pack,
       },
       {
         ...(status === "Expired" ? { status: "Expired" as const } : {}),
@@ -1179,7 +1235,7 @@ function AssetLibraryContent() {
    */
   const submitForApproval = (asset: Asset) => {
     const record = register.recordOf(asset);
-    const blocked = refusalOf("Submit", asset) ?? submissionBlock(record, env.reviews.records) ?? approvalBlock(asset);
+    const blocked = refusalOf("Submit", asset) ?? submissionBlock(record, env.reviews.records, undefined, env.claims.records) ?? approvalBlock(asset);
     if (blocked) {
       toast.error(`${asset.filename} cannot be submitted`, { description: blocked });
       return;
@@ -1671,7 +1727,7 @@ function AssetLibraryContent() {
                              the register, and refuses lapsed rights. */
                           const submitBlocked =
                             status === "Cataloged" || status === "Rejected"
-                              ? submissionBlock(record, env.reviews.records) ?? approvalBlock(a)
+                              ? submissionBlock(record, env.reviews.records, undefined, env.claims.records) ?? approvalBlock(a)
                               : null;
                           /* ASSET-001: the checklist is the assigned
                              approver's alone. Everyone else reads the line. */
@@ -1700,6 +1756,7 @@ function AssetLibraryContent() {
                                   <AssetThumb
                                     id={a.id}
                                     mediaType={a.mediaType}
+                                    filename={a.filename}
                                     className="aspect-auto h-10 w-16 shrink-0"
                                   />
                                   <div className="min-w-0">
@@ -1723,7 +1780,7 @@ function AssetLibraryContent() {
                                 </div>
                               </TableCell>
                               <TableCell className="text-sm">{a.mediaType}</TableCell>
-                              <TableCell className="text-sm">{brandName(a.brandId)}</TableCell>
+                              <TableCell className="text-sm">{corporateAssetLabel(a.id) ?? brandName(a.brandId)}</TableCell>
                               <TableCell>
                                 {/* A definite width, not `max-w-full`: a
                                     percentage resolves against a cell that
@@ -2023,6 +2080,7 @@ function AssetLibraryContent() {
         <UploadAssetDialog
           brands={db.brands}
           defaultBrandId={brandId}
+          kindsFor={(id) => assetKindsFor(env.modelOf(id))}
           onUpload={handleUpload}
           onClose={() => setUploadOpen(false)}
         />

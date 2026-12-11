@@ -98,7 +98,7 @@ describe('CAMP-003 (kept): "Plan line" stays optional on New campaign', () => {
     await pick('Classification', 'Public');
     await pick('Goal', /Replace deep multi-buys/);
     fireEvent.click(within(within(dialog).getByText('IN — India').closest('label') as HTMLElement).getByRole('checkbox'));
-    fireEvent.change(within(dialog).getByLabelText('Budget allocation'), { target: { value: '25000' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Budget allocation/), { target: { value: '25000' } });
     const create = within(dialog).getByRole('button', { name: /Create draft/ }) as HTMLButtonElement;
     expect(create.disabled).toBe(false);
     fireEvent.click(create);

@@ -112,6 +112,16 @@ const ORG_NAMES: Readonly<Record<DemoPackId, readonly string[]>> = {
 
 const ORG_ID_PREFIX = ORG_PERSON_PREFIX;
 
+/**
+ * EXEC-004. The reporting lines a pack records between its people, role to manager's role.
+ * Meridian's creative team (Copywriter, Graphic Designer, Multimedia Specialist, Enterprise
+ * Marketing) reports to the Creative Lead, Enterprise Marketing, so the lead's reports are
+ * on the campaign team beside the lead and the lead follows their tasks.
+ */
+const REPORTING_LINES: Readonly<Partial<Record<DemoPackId, Readonly<Partial<Record<NewOrgRole, NewOrgRole>>>>>> = {
+  cpg: { Copywriter: 'Creative Lead', 'Graphic Designer': 'Creative Lead', 'Multimedia Specialist': 'Creative Lead' },
+};
+
 /** The sample person the structure seats in a role. */
 export function orgPersonIdOf(role: NewOrgRole): string {
   return orgPersonIdAt(NEW_ORG_ROLES.indexOf(role));
@@ -155,7 +165,11 @@ export function overlayStakeholders(pack: DemoPackId = activeDemoPackId()): read
       .map((slot, index) => ({ slot, name: OVERLAY_NAMES[pack][index] }))
       .filter(({ slot }) => slot.key !== 'otherBrand' || needsOtherBrandManager(pack))
       .map(({ slot, name }) => row(slot.id, slot.role, name)),
-    ...NEW_ORG_ROLES.map((role, index) => row(orgPersonIdOf(role), role, ORG_NAMES[pack][index])),
+    ...NEW_ORG_ROLES.map((role, index) => {
+      const manager = REPORTING_LINES[pack]?.[role];
+      const person = row(orgPersonIdOf(role), role, ORG_NAMES[pack][index]);
+      return manager ? { ...person, reportsToStakeholderId: orgPersonIdOf(manager) } : person;
+    }),
   ];
   overlayCache.set(pack, rows);
   return rows;
@@ -185,6 +199,24 @@ export function identityOf(
 ): Stakeholder | undefined {
   const people = everyone(pack);
   return people.find((s) => s.id === userId && s.role === role) ?? people.find((s) => s.role === role);
+}
+
+/**
+ * Report R10. The signed-in person's own record on a page's list of people. When the
+ * signed-in person is known (a stored user id that holds the role), it is that person or
+ * nobody: never the first other holder of the role, so a Brand Manager for Home Care is
+ * never recorded as the Head of Brand. With no known person the role's holder stands in.
+ */
+export function signedInPersonIn<T extends { id: string; role: string }>(
+  people: readonly T[],
+  role: AppRole,
+  userId: string,
+  pack: DemoPackId = activeDemoPackId(),
+): T | undefined {
+  const own = people.find((p) => p.id === userId && p.role === role);
+  if (own) return own;
+  const known = userId !== '' && everyone(pack).some((p) => p.id === userId && p.role === role);
+  return known ? undefined : people.find((p) => p.role === role);
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { kpisForBrand } from "@/data/enterprise";
+import { amountFieldLabel } from "@/lib/approvalLimits";
 import type { ConfidenceLabel, Program } from "@/data/enterprise/loop";
 import {
   CONFIDENCE_OPTIONS, draftFromProgram, emptyCriterionDraft, emptyProgramDraft, programFromDraft,
@@ -106,7 +107,8 @@ export function ProgramDialog(props: { env: ProgramsEnv; program?: Program; onCl
         if (!env.readings.records.some((r) => r.id === reading.id)) env.readings.createIn(reading);
       }
     } else {
-      env.programs.createIn(record);
+      /* Report R34: whoever registers a program cannot also activate it. */
+      env.programs.createIn({ ...record, registeredByStakeholderId: env.actorId });
     }
     toast.success(program ? "Program saved" : "Program added as a draft");
     onClose();
@@ -150,7 +152,7 @@ export function ProgramDialog(props: { env: ProgramsEnv; program?: Program; onCl
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field id="program-budget" label="Approved budget" error={errors.budget}>
+            <Field id="program-budget" label={amountFieldLabel("Approved budget")} error={errors.budget}>
               <Input id="program-budget" inputMode="decimal" value={draft.budget} onChange={(e) => change({ budget: e.target.value })} />
             </Field>
             <Field id="program-review" label="Review date" error={errors.reviewDate}>

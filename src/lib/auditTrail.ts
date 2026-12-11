@@ -24,9 +24,8 @@
  *    sequence. Each demo pack ships its own ADT ids and the packs disagree on
  *    how far the sequence runs, so continuing it would collide with shipped
  *    records the moment VITE_DEMO_PACK changed.
- *  - There is no update or delete export. Trimming is the one operation that
- *    removes anything, it only ever removes the oldest entries, and it records
- *    that it happened (see `appendAudit`).
+ *  - There is no update or delete export, and nothing trims: the trail only
+ *    ever grows (testing report R09, see `appendAudit`).
  */
 
 import { DEMO_NOW_MS } from '@/data/selectors/campaignSelectors';
@@ -35,12 +34,8 @@ import type { AuditRecord, EntityName } from '@/data/types';
 import type { AppRole } from '@/lib/rbac';
 
 /**
- * Upper bound on persisted entries.
- *
- * localStorage is a few MB per origin and the record payload shares that quota,
- * so the trail cannot grow without limit. 500 matches the cap the in-memory log
- * already used, which keeps the behaviour change to "it survives reload" rather
- * than "it also holds far more".
+ * The size past which the persisted trail may press on the browser's storage quota.
+ * Not a limit: R09 made the trail append-only, so nothing is dropped at this size.
  */
 export const AUDIT_CAP = 500;
 
@@ -131,6 +126,26 @@ export function collectionForEntity(entity: EntityName): string {
  */
 export function actorIdForRole(role: AppRole): string {
   return identityOf(role)?.id ?? role;
+}
+
+/** Report R10. The actor id an automatic change is filed under. */
+export const SYSTEM_ACTOR = 'system';
+
+/** Report R10. "system", or "system:STK-007" when a person's action set the change off. */
+export const systemActorId = (triggeredById?: string): string =>
+  triggeredById ? `${SYSTEM_ACTOR}:${triggeredById}` : SYSTEM_ACTOR;
+
+/**
+ * Report R10. How a trail names its actor: the person's name, or "System" for an automatic
+ * change, with "(triggered by <name>)" where a person's action set it off. Never the viewer.
+ */
+export function auditActorName(actorId: string, nameOf: (id: string) => string | undefined): string {
+  if (actorId === SYSTEM_ACTOR) return 'System';
+  if (actorId.startsWith(`${SYSTEM_ACTOR}:`)) {
+    const by = actorId.slice(SYSTEM_ACTOR.length + 1);
+    return `System (triggered by ${nameOf(by) ?? by})`;
+  }
+  return nameOf(actorId) ?? actorId;
 }
 
 /* ------------------------------------------------------------------ */
@@ -285,43 +300,20 @@ export function makeAuditRecord(
 }
 
 /**
- * Append a record, oldest-first, trimming from the front only if over cap.
+ * Append a record, oldest-first. Nothing is ever removed.
  *
  * Returns a new array; the input is never mutated, so React state updates stay
- * honest. When entries have to go, a record of the trim goes on in their place
- * — a compliance trail that quietly forgets its own oldest events is worse than
- * one that is explicitly short, because nothing on screen distinguishes
- * "nothing happened" from "we dropped it".
+ * honest. Testing report R09: the trail is append-only in every app code path.
+ * It used to trim its oldest entries at a storage cap, which made the app itself
+ * a way to lose evidence; it no longer does. `AUDIT_CAP` is kept as the size past
+ * which the payload may outgrow browser storage, and the store keeps working in
+ * memory if a write is refused (a backend is where an unbounded trail belongs).
  */
 export function appendAudit(
   log: readonly AuditRecord[],
   draft: AuditDraft,
 ): AuditRecord[] {
-  const next = [...log, makeAuditRecord(log, draft)];
-  if (next.length <= AUDIT_CAP) return next;
-
-  /* One slot is reserved for the trim marker itself, so the result lands
-     exactly on the cap instead of one over it. */
-  const dropCount = next.length - AUDIT_CAP + 1;
-  const dropped = next.slice(0, dropCount);
-  const kept = next.slice(dropCount);
-  const marker = makeAuditRecord(kept, {
-    actorStakeholderId: 'system',
-    action: 'auditTrail.trimmed',
-    /* Log-level events are about the trail itself, so they are filed against
-       AuditRecord pointing at their own id. EntityName is a closed union read
-       by exhaustive switches across the selectors — inventing a "Store" member
-       for two housekeeping events would break all of them. Pointing at its own
-       id also keeps the marker out of every record-scoped trail, which filter
-       on entityId. */
-    entityType: 'AuditRecord',
-    entityId: '',
-    detail:
-      `Audit trail reached its ${AUDIT_CAP}-entry storage cap. ` +
-      `Trimmed ${dropped.length} oldest entr${dropped.length === 1 ? 'y' : 'ies'}, ` +
-      `covering ${dropped[0].at} to ${dropped[dropped.length - 1].at}.`,
-  });
-  return [...kept, { ...marker, entityId: marker.id }];
+  return [...log, makeAuditRecord(log, draft)];
 }
 
 /**

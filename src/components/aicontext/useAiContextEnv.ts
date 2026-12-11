@@ -12,6 +12,8 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { getSeedDB } from "@/data/seed";
+import type { Notification } from "@/data/types";
 
 export function useAiContextEnv() {
   const seed = getAiContextSeed();
@@ -22,6 +24,14 @@ export function useAiContextEnv() {
   const sources = useCollection<ContextSource>(AI_CONTEXT_COLLECTIONS.sources, seed.sources);
   const reviews = useCollection<OutputReview>(AI_CONTEXT_COLLECTIONS.reviews, seed.reviews);
   const flags = useCollection<FlaggedAnswer>(AI_CONTEXT_COLLECTIONS.flags, seed.flags);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  /* XC-001: a decision's bell items, each written once. */
+  const tell = useCallback(
+    (notices: readonly (Notification | null)[]) => {
+      for (const n of notices) if (n && !notifications.records.some((r) => r.id === n.id)) notifications.createIn(n);
+    },
+    [notifications],
+  );
 
   /* Who you are does not move with the scope switcher, which only filters these lists. */
   const access = useMemo(() => assistantAccess(db, role), [db, role]);
@@ -59,6 +69,7 @@ export function useAiContextEnv() {
     matrix,
     personName,
     brandNames,
+    tell,
   };
 }
 

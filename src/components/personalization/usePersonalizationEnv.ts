@@ -24,6 +24,7 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function usePersonalizationEnv() {
   const seed = getPersonalizationSeed();
@@ -31,7 +32,7 @@ export function usePersonalizationEnv() {
   const { accounts } = getAccountsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<AutomationScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -50,7 +51,7 @@ export function usePersonalizationEnv() {
   const notices = useHeldCollection<ConsentNotice>(DATA_COLLECTIONS.notices, customer.notices);
   const merges = useHeldCollection<MergeRecord>(CUSTOMER_COLLECTIONS.merges, getCustomersSeed().merges);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   const actorBrandIds = useMemo(() => me?.brandIds ?? [], [me]);
 

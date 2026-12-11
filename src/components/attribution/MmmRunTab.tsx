@@ -29,6 +29,8 @@ import { RunDetailSheet } from "./RunDetailSheet";
 import { runWorkflowSteps } from "./runWorkflow";
 import { INSET_CHART, RunStatusBadge, SetPicker, SetStatusBadge, SimulationNote } from "./shared";
 import type { AttributionEnv } from "./useAttributionEnv";
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 
 const draftOf = (set: MmmInputSet): MmmSettingsDraft => ({
   adstockDecay: String(set.adstockDecay),
@@ -76,9 +78,9 @@ function InputsCard({ env, set }: { env: AttributionEnv; set: MmmInputSet }) {
       <CardContent className="space-y-3 text-sm">
         <ErrorSummary errors={errors} />
         <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <div><dt className="text-xs text-muted-foreground">Sales</dt><dd>{actualWeeks} actual weeks, {set.weeks.length - actualWeeks} seeded back history</dd></div>
+          <div><dt className="text-xs text-muted-foreground">Sales</dt><dd>{actualWeeks} actual weeks, {set.weeks.length - actualWeeks} earlier weeks of history</dd></div>
           <div><dt className="text-xs text-muted-foreground">Weeks</dt><dd>{set.weeks.length} weeks to {fmtDateShort(last.weekStart)}</dd></div>
-          <div><dt className="text-xs text-muted-foreground">Spend by channel</dt><dd>{set.channelIds.length} channels, from M5.1 period facts{set.spendShare < 1 ? `, ${pct(set.spendShare * 100)} product share` : ""}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">Spend by channel</dt><dd>{set.channelIds.length} channels, from weekly media spend{set.spendShare < 1 ? `, ${pct(set.spendShare * 100)} product share` : ""}</dd></div>
           <div><dt className="text-xs text-muted-foreground">Scope</dt><dd>{set.productId ? `Product: ${env.productName(set.productId)}` : `Brand: ${env.brandName(set.brandId)}`}</dd></div>
         </dl>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -157,6 +159,15 @@ function Blockers({ blockers }: { blockers: readonly RunBlocker[] }) {
 }
 
 function FitCard({ env, run }: { env: AttributionEnv; run: MmmRun }) {
+  const [deciding, setDeciding] = useState<ReviewVerdict | null>(null);
+  const decide = (note: string) => {
+    if (!deciding) return;
+    const verdict = deciding;
+    setDeciding(null);
+    const refused = env.decideRun(run, verdict, note);
+    if (refused) return void toast.error(refused);
+    toast.success(verdict === "Approved" ? "Model run approved" : verdict === "Rejected" ? "Model run rejected" : "Model run sent back for changes");
+  };
   const stat = (label: string, value: string, id: string) => (
     <div><dt className="text-xs text-muted-foreground">{label}</dt><dd className="tabular-nums" data-testid={id}>{value}</dd></div>
   );
@@ -213,10 +224,18 @@ function FitCard({ env, run }: { env: AttributionEnv; run: MmmRun }) {
           </ul>
         )}
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {run.status === "Awaiting approval" && env.canApprove && (
-            <Button size="sm" onClick={() => { env.approveRun(run); toast.success("Model run approved"); }}>Approve run</Button>
+          {/* Report R39: Approve, Request changes or Reject (with a reason), never by the person who ran it. */}
+          {run.status === "Awaiting approval" && env.mayDecideRun(run) && (
+            <>
+              <Button size="sm" onClick={() => setDeciding("Approved")}>Approve run</Button>
+              <Button size="sm" variant="outline" onClick={() => setDeciding("Changes requested")}>Request changes</Button>
+              <Button size="sm" variant="outline" onClick={() => setDeciding("Rejected")}>Reject run</Button>
+            </>
           )}
-          {run.status === "Awaiting approval" && !env.canApprove && <span>Waiting on {env.signoffNames.director} to approve.</span>}
+          {run.status === "Awaiting approval" && !env.mayDecideRun(run) && <span>Waiting on {env.signoffNames.director} to approve.</span>}
+          {(run.status === "Rejected" || run.status === "Changes requested") && (
+            <span>{run.status} by {env.personName(run.decidedBy ?? "")}: {run.decisionNote}</span>
+          )}
           {run.status === "Approved" && <span>Approved by {env.personName(run.approvedBy)} on {fmtDateShort(run.approvedOn)}.</span>}
           {run.validatedBy
             ? <span>Validated by {env.personName(run.validatedBy)} on {fmtDateShort(run.validatedOn)}.</span>
@@ -227,6 +246,14 @@ function FitCard({ env, run }: { env: AttributionEnv; run: MmmRun }) {
                 : `Not yet validated by ${env.signoffNames.finance}.`}</span>}
           <span>Finance validation is a record for information and does not hold up publishing.</span>
         </div>
+        <DecisionConfirm
+          open={deciding !== null}
+          verb={deciding === "Approved" ? "Approve" : deciding === "Rejected" ? "Reject" : "Request changes"}
+          object={`the model run of ${fmtStamp(run.ranAt)}`}
+          consequence={deciding === "Approved" ? "Its results can be published." : "Its results are not published, and the person who ran it reads your reason."}
+          onCancel={() => setDeciding(null)}
+          onConfirm={decide}
+        />
       </CardContent>
     </Card>
   );

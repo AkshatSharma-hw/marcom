@@ -1044,6 +1044,8 @@ export interface RetailSource {
   /** ISO timestamp of the last good sync. */
   lastSuccessAt: string;
   failure: string;
+  /** Report R59. The retailer's market, where the pack names one. */
+  regionId?: string;
 }
 
 export type MatchedBy = 'Code' | 'Manual' | '';
@@ -1790,6 +1792,23 @@ const RETAILERS: Record<DemoPackId, readonly [string, string, string]> = {
   itservices: ['Thames Retail Group Ltd', 'Brightpath Distribution GmbH', 'Rivage Channel SARL'],
 };
 
+/**
+ * Report R59. The market each retailer sells in, where the data set names it (Master Data:
+ * RT-IN-001 Bazaar Square in India, RT-GB-001 Daily Fresh Grocers in the UK, RT-US-001
+ * Costwise Club in the US). A pack with no market for its retailers leaves them region-free.
+ */
+const RETAILER_REGIONS: Partial<Record<DemoPackId, Readonly<Record<string, string>>>> = {
+  cpg: { 'Bazaar Square': 'REG-IN', 'Daily Fresh Grocers': 'REG-GB', 'Costwise Club': 'REG-US' },
+};
+
+/**
+ * Report R59. Whether a retailer feed sits in the reader's markets: a region-free feed, or a
+ * reader held to no region, passes; an India role does not see or work the UK retailer's feed.
+ */
+export function retailSourceInRegions(source: Pick<RetailSource, 'regionId'>, regionIds: readonly string[] | null): boolean {
+  return !source.regionId || regionIds === null || regionIds.includes(source.regionId);
+}
+
 /** Clear of `SAMPLE_WEEKS` and the feed's next week, so both import cleanly on a fresh seed. */
 const SEED_WEEKS = [demoWeek(-7), demoWeek(-3), demoWeek(-2)];
 /** Weeks the seeded rejected rows use, so correcting one cannot collide with anything. */
@@ -2097,7 +2116,13 @@ function build(pack: DemoPackId): ConnectorsSeed {
 
     const retailChannel = eligible.find((c) => c.kind === 'retail-media');
     if (retailChannel) {
+      const from = seed.retailSources.length;
       seedRetail(seed, ctx, RETAILERS[pack], retailChannel, setups.find((s) => s.channelId === retailChannel.id));
+      /* Report R59: a retailer's feed is in the retailer's market. */
+      for (let i = from; i < seed.retailSources.length; i += 1) {
+        const regionId = RETAILER_REGIONS[pack]?.[seed.retailSources[i].retailer];
+        if (regionId) seed.retailSources[i] = { ...seed.retailSources[i], regionId };
+      }
     }
   });
 

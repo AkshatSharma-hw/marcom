@@ -49,8 +49,8 @@ import { installPageStubs, mountPage } from './sweep/orgMount';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render } from '@testing-library/react';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
-import { DataProvider } from '@/store/DataStore';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import { DataProvider } from '@/store/DataProvider';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
 vi.hoisted(() => vi.stubEnv('VITE_DEMO_PACK', 'cpg'));
@@ -272,12 +272,13 @@ describe('FIN-014: the forecast says its budget includes the draft lines', () =>
 });
 
 describe('XC-007: the utilization tile names its scope', () => {
-  it('Head of Brand reads the company total; Brand Manager, Home Care reads its brand', async () => {
+  it('Head of Brand reads the company total; Brand Manager, Home Care reads its brands', async () => {
     mountPage(CommandCenter, '/dashboard', 'Brand Manager');
     expect(await screen.findByText('Committed vs total budget, All brands · All business units · All regions', {}, { timeout: 10_000 })).toBeInTheDocument();
     cleanup();
     mountAs(CommandCenter, '/dashboard', 'Brand Manager', 'STK-G09');
-    expect(await screen.findByText(/^Committed vs planned, Sparkle Dish · /, {}, { timeout: 10_000 })).toBeInTheDocument();
+    /* Report R19 (merged) seats Brightwash beside Sparkle Dish on this Brand Manager. */
+    expect(await screen.findByText(/^Committed vs planned, Sparkle Dish, Brightwash · /, {}, { timeout: 10_000 })).toBeInTheDocument();
   });
 });
 

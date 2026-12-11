@@ -23,11 +23,12 @@ import { Textarea } from "@/components/ui/textarea";
 import type { SourceConfidence } from "@/data/enterprise/brandMarket";
 import {
   MARKET_ANALYST_NAME, SOURCE_CONFIDENCE_LEVELS, STRATEGY_LEAD_ROLE, approveProposal, canDecideProposal,
-  emptyProposalDraft, fmtFigureValue, hasErrors, isRefinable, nextMarketId, openProposalFor, proposalFromDraft, rejectProposal,
+  emptyProposalDraft, fmtFigureValue, hasErrors, isRefinable, nextMarketId, openProposalFor, proposalDecidedNotice, proposalFromDraft, rejectProposal,
   sourceById, validateDecision, validateProposalDraft,
   type FigureProposal, type MarketErrors, type MarketFigure, type ProposalDraft,
 } from "@/data/enterprise/market";
 import { fmtDate } from "@/lib/format";
+import type { DecisionEvent } from "@/lib/notify";
 import { NoSourceBadge, ReadOnlyNote, SourcedFigure } from "./shared";
 import type { MarketEnv } from "./useMarketEnv";
 
@@ -112,13 +113,19 @@ function DecisionDialog(props: { env: MarketEnv; proposal: FigureProposal; onClo
     const found = validateDecision(reason);
     setErrors(found);
     if (hasErrors(found) || !figure) return;
+    /* XC-001: either way, the proposer hears the decision and its reason. */
+    const tellProposer = (event: DecisionEvent) =>
+      env.tell(proposalDecidedNotice({ proposal, figureName: figure.name, event, deciderName: env.personName(env.actorId), reason }));
     if (approved) {
       const result = approveProposal(proposal, figure, env.actorId, reason);
       env.figures.updateIn(figure.id, result.figure);
       env.proposals.updateIn(proposal.id, result.proposal);
+      tellProposer(result.event);
       toast.success(`${figure.name} updated`);
     } else {
-      env.proposals.updateIn(proposal.id, rejectProposal(env.actorId, reason));
+      const result = rejectProposal(proposal, env.actorId, reason);
+      env.proposals.updateIn(proposal.id, result.proposal);
+      tellProposer(result.event);
       toast.success("Proposal rejected. The live figure is unchanged");
     }
     onClose();

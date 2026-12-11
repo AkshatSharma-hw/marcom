@@ -31,7 +31,8 @@ import { CASE_SEED, type CareCase } from "@/data/enterprise/customerCare";
 import { DATA_COLLECTIONS, getCustomerDataSeed, isValidConsent, type ConsentRecord } from "@/data/enterprise/customerData";
 import { CUSTOMER_COLLECTIONS, getCustomersSeed, type SyncRun } from "@/data/enterprise/customers";
 import { DAM_COLLECTIONS, assetStage, getDamSeed, type AssetReview } from "@/data/enterprise/dam";
-import { EXECUTION_COLLECTIONS, campaignHealthOf, getExecutionSeed, isClosedStatus, recordOf, type ExecutionRecord, type ExecutionTask } from "@/data/enterprise/execution";
+import { EXECUTION_COLLECTIONS, getExecutionSeed, type ExecutionRecord, type ExecutionTask } from "@/data/enterprise/execution";
+import { campaignsAtRiskWatch } from "@/data/selectors/atRiskWatch";
 import { CFO_APPROVER_ROLE, FINANCE_COLLECTIONS, getFinanceSeed, type BudgetLine, type BudgetMove, type TotalChange } from "@/data/enterprise/finance";
 import { getListeningSeed, type Escalation } from "@/data/enterprise/listening";
 import { LOCALIZATION_COLLECTIONS, getLocalizationSeed, type TranslationTask } from "@/data/enterprise/localization";
@@ -41,7 +42,6 @@ import { ESCALATION_QUEUE, SOCIAL_COLLECTIONS, getSocialSeed, inboxState, inboxT
 import { STORE_CHECKLIST_COLLECTION, checklistsFor, storeChecklistSeed, type StoreChecklist } from "@/data/enterprise/storeChecklist";
 import { claimStatusOf } from "@/data/enterprise/guardrails";
 import {
-  atRiskCampaigns,
   campaignsInScope,
   kpiAttainment,
   TODAY,
@@ -55,6 +55,7 @@ import { TRADE_EVENT_TYPES } from "@/data/types";
 import { runOfShow } from "@/lib/eventWindow";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /** Campaign statuses before launch: an open approval on one of these holds the launch. */
 const PRE_LAUNCH = new Set(["Draft", "Planned", "In Approval", "Approved"]);
@@ -82,7 +83,7 @@ export function useHomeInput(): HomeInput {
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<Scope>(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
   /* The signed-in person comes first among their role (accessView.ts `stakeholdersFor`). */
-  const me = useMemo(() => db.stakeholders.find((s) => s.role === role), [db, role]);
+  const me = useMemo(() => signedInPersonIn(db.stakeholders, role, userId), [db, role, userId]);
   const meId = me?.id ?? "";
 
   const { counts } = useOpenApprovals(meId);
@@ -128,12 +129,8 @@ export function useHomeInput(): HomeInput {
 
   return useMemo((): HomeInput => {
     const inScope = campaignsInScope(db, scope);
-    const rated = new Set(atRiskCampaigns(db, scope).map(({ campaign }) => campaign.id));
-    /* DASH-002: a campaign past a milestone counts as at risk, as on the Command center card. */
-    for (const campaign of inScope) {
-      if (isClosedStatus(campaign.status)) continue;
-      if (campaignHealthOf(campaign, recordOf(campaign.id, execRecords), [], TODAY).status === "Late") rated.add(campaign.id);
-    }
+    /* DASH-002: the Command center card's own list (late campaigns included), so the tile and the card agree. */
+    const rated = new Set(campaignsAtRiskWatch(db, scope, execRecords, TODAY).map(({ campaign }) => campaign.id));
 
     const campaignOfSubject = (entity: string, id: string): string | undefined => {
       if (entity === "Campaign") return id;

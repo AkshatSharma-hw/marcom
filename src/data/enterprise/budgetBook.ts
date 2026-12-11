@@ -19,7 +19,10 @@
  * Money is held in USD and shown in the company's reporting currency by the caller.
  */
 
-import type { AppRole, Budget, BudgetReforecast, Notification, Stakeholder } from '@/data/types';
+import type { AppRole, Budget, BudgetReforecast, BudgetReforecastRequest, Notification, Stakeholder } from '@/data/types';
+import { amountProblem, heldText } from '@/lib/approvalLimits';
+import { reasonProblem } from '@/lib/decisionConfirm';
+import { OWN_DECISION_REFUSAL, isOwnDecision } from './orgApproval';
 import {
   allocationOf,
   budgetLineInScope,
@@ -283,25 +286,71 @@ export const canReforecast = (role: AppRole): boolean => REFORECAST_ROLES.includ
 
 export const REFORECAST_REFUSAL = 'Only the CMO reforecasts a business unit’s budget.';
 
+/**
+ * Report R26. A reforecast within this share of the unit's plan, either way, is the CMO's
+ * alone; beyond it the CFO approves it as a second person before the plan moves.
+ */
+export const REFORECAST_LIMIT_PCT = 10;
+/** Report R26. Who approves a reforecast beyond the limit. */
+export const REFORECAST_SECOND_ROLE: AppRole = 'Executive';
+export const REFORECAST_UNIT_REFUSAL = 'This business unit runs brands you do not hold, so its reforecast is not yours.';
+
+/** Report R26. Whether a reforecast to `amount` is beyond the limit and waits on the CFO. */
+export const reforecastNeedsSecond = (plan: Pick<UnitPlan, 'planned'>, amount: number): boolean =>
+  plan.planned <= 0 || Math.abs(amount - plan.planned) * 100 > plan.planned * REFORECAST_LIMIT_PCT;
+
+/**
+ * Report R26. Whether this person may reforecast this unit at all: the reforecast role, holding
+ * every brand the unit runs. A regional or brand-held role is never offered another unit.
+ */
+export function canReforecastUnit(role: AppRole, heldBrandIds: readonly string[] | null, unitBrandIds: readonly string[]): boolean {
+  if (!canReforecast(role)) return false;
+  return heldBrandIds === null || unitBrandIds.every((id) => heldBrandIds.includes(id));
+}
+
 export type ReforecastDecision =
-  | { ok: true; patch: Pick<Budget, 'amountPlanned' | 'reforecast' | 'updatedAt'> }
+  | { ok: true; patch: Partial<Pick<Budget, 'amountPlanned' | 'reforecast' | 'reforecastRequest' | 'updatedAt'>>; pending: boolean }
   | { ok: false; error: string };
 
-/** The rule behind the Reforecast button: who, and that the new figure is a real change. */
+/**
+ * The rule behind the Reforecast button: who, that the new figure is a real change within
+ * bounds and not below what is committed, and why (report R26). Within the limit it applies
+ * at once; beyond it, it waits on the CFO and the plan stands.
+ */
 export function decideReforecast(input: {
   role: AppRole;
-  plan: Pick<UnitPlan, 'planned' | 'linesTotal'>;
+  plan: Pick<UnitPlan, 'planned' | 'linesTotal'> & Partial<Pick<UnitPlan, 'committed'>>;
   /** The new planned amount, held. */
   amount: number;
   actorId: string;
   at: string;
+  reason?: string;
+  /** False when the unit runs brands the person does not hold. */
+  holdsUnit?: boolean;
+  pending?: BudgetReforecastRequest;
 }): ReforecastDecision {
-  const { role, plan, amount, actorId, at } = input;
+  const { role, plan, amount, actorId, at, reason = '', holdsUnit = true, pending } = input;
   if (!canReforecast(role)) return { ok: false, error: REFORECAST_REFUSAL };
-  if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: 'Enter an amount above zero.' };
+  if (!holdsUnit) return { ok: false, error: REFORECAST_UNIT_REFUSAL };
+  if (pending) return { ok: false, error: `A reforecast to ${heldText(pending.amount)} is already waiting on the CFO.` };
+  const bounds = amountProblem(amount, { floor: plan.committed, floorWhat: 'already committed in this business unit' });
+  if (bounds) return { ok: false, error: bounds };
   if (Math.round(amount) === Math.round(plan.planned)) return { ok: false, error: 'That is the planned amount already.' };
+  const why = reasonProblem(reason, true);
+  if (why) return { ok: false, error: why };
+  if (reforecastNeedsSecond(plan, amount)) {
+    return {
+      ok: true,
+      pending: true,
+      patch: {
+        updatedAt: at,
+        reforecastRequest: { amount, previous: plan.planned, linesTotal: plan.linesTotal, reason: reason.trim(), byStakeholderId: actorId, on: at },
+      },
+    };
+  }
   return {
     ok: true,
+    pending: false,
     patch: {
       amountPlanned: amount,
       updatedAt: at,
@@ -311,6 +360,46 @@ export function decideReforecast(input: {
         adjustment: amount - plan.linesTotal,
         byStakeholderId: actorId,
         on: at,
+        reason: reason.trim(),
+      },
+    },
+  };
+}
+
+/**
+ * Report R26. The CFO decides a reforecast beyond the limit: never the CMO who asked for it.
+ * Approved, the plan moves; rejected, it stands and the reason is kept.
+ */
+export function decideReforecastRequest(input: {
+  role: AppRole;
+  request: BudgetReforecastRequest;
+  decision: 'Approved' | 'Rejected';
+  actorId: string;
+  note?: string;
+  at: string;
+}): { ok: true; patch: Partial<Budget> } | { ok: false; error: string } {
+  const { role, request, decision, actorId, note = '', at } = input;
+  if (role !== REFORECAST_SECOND_ROLE) return { ok: false, error: 'A reforecast beyond the limit is approved by the CFO.' };
+  if (isOwnDecision(actorId, request.byStakeholderId)) return { ok: false, error: OWN_DECISION_REFUSAL };
+  if (decision === 'Rejected') {
+    const why = reasonProblem(note, true);
+    if (why) return { ok: false, error: why };
+    return { ok: true, patch: { reforecastRequest: undefined, updatedAt: at } };
+  }
+  return {
+    ok: true,
+    patch: {
+      amountPlanned: request.amount,
+      reforecastRequest: undefined,
+      updatedAt: at,
+      reforecast: {
+        amount: request.amount,
+        previous: request.previous,
+        adjustment: request.amount - request.linesTotal,
+        byStakeholderId: request.byStakeholderId,
+        on: request.on,
+        reason: request.reason,
+        approvedByStakeholderId: actorId,
       },
     },
   };

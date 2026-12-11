@@ -82,9 +82,11 @@ import { DEMO_NOW_ISO, TODAY } from '@/data/selectors/campaignSelectors';
 import type { Notification } from '@/data/types';
 import { fmtStamp } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import IntegrationsPage from '@/pages/IntegrationsPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -593,7 +595,7 @@ describe('X7 rules', () => {
     it('rejects with a reason and deploys nothing', () => {
       expect(validateRejection(' ').note).toBeDefined();
       expect(validateRejection('No')).toEqual({});
-      const patch = rejectChange(routed, managerId, 'No');
+      const patch = rejectChange(routed, managerId, 'No').change;
       expect(patch.status).toBe('Rejected');
       expect(patch.history?.[patch.history.length - 1]).toMatchObject({ action: 'Rejected', note: 'No' });
     });

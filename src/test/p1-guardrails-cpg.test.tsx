@@ -214,9 +214,13 @@ describe('Meridian guardrails batch (page)', () => {
     expect(vpTile).toHaveTextContent(/target 46\.0/);
     expect(vpTile).toHaveTextContent(/pts vs Q\d 2026/);
     expect(within(vpTile).getByTestId('tile-scope')).toBeInTheDocument();
-    page('rules', 'Creative Lead');
+    /* N3 (report of 7 Dec): the Creative Lead now holds every brand with claims to sign, so the
+       one-brand Brand Manager, Home Care is the viewer whose scope is part of the company. */
+    localStorage.setItem('marcomm-user', 'STK-G09');
+    page('rules', 'Brand Manager');
     const clTile = screen.getAllByTestId('governed-tile')[0];
     expect(within(clTile).getByTestId('tile-scope')).toHaveTextContent(/^Your brands: .+ \(all brands: \d+\.\d\)$/);
+    localStorage.removeItem('marcomm-user');
   });
 
   it('GRD-015: as CMO "Retire rule" on GRD-001 asks a reason and waits on Claims Counsel, who is told and approves', () => {

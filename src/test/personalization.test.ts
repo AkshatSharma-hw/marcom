@@ -33,9 +33,11 @@ import {
 } from '@/data/enterprise/personalization';
 import { getPackDB } from '@/data/seed';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import PersonalizationPage from '@/pages/PersonalizationPage';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));

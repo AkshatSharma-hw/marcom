@@ -447,11 +447,20 @@ function limitGraph(db: SeedDB, view: AccessView, pack: DemoPackId): SeedDB {
     const where = brandRegions.get(brandId);
     return !where || where.size === 0 || [...where].some((r) => regions.has(r));
   };
+  /* U-10. Content with no campaign whose every version names a market the person does not
+     hold is that market's, not theirs: a Brazil page is not an India role's. */
+  const versionRegions = new Map<string, (string | undefined)[]>();
+  for (const v of db.contentVersions) versionRegions.set(v.contentId, [...(versionRegions.get(v.contentId) ?? []), v.regionId]);
+  const versionsElsewhere = (contentId: string): boolean => {
+    if (regions === null) return false;
+    const where = versionRegions.get(contentId) ?? [];
+    return where.length > 0 && where.every((r) => r !== undefined && !regions.has(r));
+  };
   const contents = db.contents.filter(
     (c) =>
       holds(brands, c.brandId) &&
       inScope(c.campaignId) &&
-      (c.campaignId !== undefined || brandRunsInHeldRegion(c.brandId)) &&
+      (c.campaignId !== undefined || (brandRunsInHeldRegion(c.brandId) && !versionsElsewhere(c.id))) &&
       !view.removed,
   );
   const contentById = new Map(contents.map((c) => [c.id, c]));

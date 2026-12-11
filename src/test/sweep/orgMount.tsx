@@ -12,8 +12,8 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import type { AppRole } from '@/data/types';
 import { activeDemoPackId } from '@/lib/demoPack';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
-import { DataProvider } from '@/store/DataStore';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import { DataProvider } from '@/store/DataProvider';
 
 export function installPageStubs(): void {
   Element.prototype.scrollIntoView = () => undefined;

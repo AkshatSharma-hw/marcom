@@ -1,5 +1,6 @@
 /** The module's shared reads, rights and writes, built once and handed to each tab. */
 
+import { campaignStopsMedia } from "@/lib/campaignChange";
 import { useMemo } from "react";
 
 import { businessModelOf, getEnterpriseDB, showsAccounts } from "@/data/enterprise";
@@ -7,7 +8,7 @@ import {
   ADTECH_COLLECTIONS, RESUME_PATCH, activationBlockers, agencyBuysMedia, adDestinations, adtechTiles, agencyHidesTab,
   bidChangeNotices, budgetDecisionBlock, budgetRequestNotices, budgetRows, decideBudgetChange, pauseLine, canDecideBudget, canEditControls, canReviewInvoices, canSetBidRules,
   buyTypesFor, canPauseLine, canRetryUpload, lineOwnerNotices, canSetUpLine, canUploadAudience, controlsPatch, fundingProblem, getAdtechSeed, ingestConversion, invoiceDecision,
-  lineInScope, linesVisibleTo, liveFeedProductIds, monitorDate, monitorRows, nextId, personaAudience, planBudgetChange,
+  lineFreezeRefusal, lineInScope, linesVisibleTo, liveFeedProductIds, monitorDate, monitorRows, nextId, personaAudience, planBudgetChange,
   planNewLine, resumeNotices, ruleForLine, ruleFromDraft, simulateDay, uploadAudience, uploadEnforcementEntry, uploadRows,
   type AdClick, type AdDailyFact, type AdtechAccess, type AudienceUpload, type BidRule, type BidRuleDraft, type BudgetChange,
   type BudgetContext, type ControlsDraft, type ConversionRecord, type LineDraft, type MediaInvoice,
@@ -40,6 +41,7 @@ import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /* The privacy module merges its seeded history for display, so the store only
    ever holds live rows. Every writer has to pass this same empty seed. */
@@ -54,7 +56,7 @@ export function useAdtechEnv() {
   const accountData = getAccountsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
 
@@ -83,7 +85,7 @@ export function useAdtechEnv() {
   /* WF-010: budget changes, decisions, pauses and bid changes reach the people the chain names. */
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   /* ADT-006: a line's own money (budget, cap, delivered spend) is media money, which the
      Media Buyer and the Performance Marketing Analyst read. The channel plan's figures
@@ -183,6 +185,8 @@ export function useAdtechEnv() {
     ruleFor: (line: Pick<MediaLine, "campaignId">) => ruleForLine(line, programs.records, rules.records),
     brandName: (id: string) => brandLabel(db.brands, id),
     campaignName: (id: string) => db.campaigns.find((c) => c.id === id)?.name ?? id,
+    /** R08: why a crisis freeze holds this line (no start, no resume, no spend), or null. */
+    freezeOf: (line: MediaLine) => lineFreezeRefusal(line, db.campaigns, db.crisisIncidents),
     channelName: (id: string) => channels.records.find((c) => c.id === id)?.name ?? id,
     lineName: (id: string) => lines.records.find((l) => l.id === id)?.name ?? id,
     productName: (id: string) => edb.products.find((p) => p.id === id)?.name ?? "All products",
@@ -202,13 +206,17 @@ export function adtechActions(env: AdtechEnv) {
     for (const notice of notices) env.notifications.createIn(notice);
   };
   /** ADT-010. What keeps a line from starting; the first one is the Start button's hint. */
-  const startBlockers = (line: MediaLine): string[] =>
-    activationBlockers(line, {
+  const startBlockers = (line: MediaLine): string[] => {
+    const blockers = activationBlockers(line, {
       campaign: env.db.campaigns.find((c) => c.id === line.campaignId),
       rule: env.ruleFor(line),
       ctx: env.budgetCtx,
       currency: env.currencyFor(line.brandId),
     });
+    /* R08: a frozen line does not start either. */
+    const frozen = env.freezeOf(line);
+    return frozen ? [frozen, ...blockers] : blockers;
+  };
 
   return {
     createLine(draft: LineDraft) {
@@ -286,6 +294,12 @@ export function adtechActions(env: AdtechEnv) {
     /** Returns the refusal, or null once the line is running again. */
     resume(line: MediaLine): string | null {
       if (!canPauseLine(env.access, line)) return "You cannot resume this line.";
+      /* Report R28: a cancelled or closed campaign's media stays stopped. */
+      const campaign = env.db.campaigns.find((c) => c.id === line.campaignId);
+      if (campaignStopsMedia(campaign)) return `${campaign?.name ?? "This campaign"} is ${campaign?.status}, so its media lines stay stopped.`;
+      /* R08: a crisis freeze holds the line until the incident lead or the CMO lifts it. */
+      const frozen = env.freezeOf(line);
+      if (frozen) return frozen;
       const problem = fundingProblem(line, env.budgetCtx, env.currencyFor(line.brandId), env.budgetHidden);
       if (problem) return problem;
       env.lines.updateIn(line.id, RESUME_PATCH);
@@ -344,7 +358,8 @@ export function adtechActions(env: AdtechEnv) {
 
     /** Returns how many lines delivered. */
     simulateDay(): number {
-      const next = simulateDay({ lines: env.lines.records, facts: env.facts.records, channelLines: env.channelLines.records });
+      const frozenLineIds = new Set(env.lines.records.filter((l) => env.freezeOf(l) !== null).map((l) => l.id));
+      const next = simulateDay({ lines: env.lines.records, facts: env.facts.records, channelLines: env.channelLines.records, frozenLineIds });
       for (const fact of next) env.facts.createIn(fact);
       return next.length;
     },

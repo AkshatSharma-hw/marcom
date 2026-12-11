@@ -30,6 +30,7 @@ import {
   CORPORATE_ENDORSEMENT as CPG_CORPORATE_ENDORSEMENT,
   NEWEST_BRAND as CPG_NEWEST_BRAND,
   SEGMENT_BRAND as CPG_SEGMENT_BRAND,
+  SEGMENT_OWNERS as CPG_SEGMENT_OWNERS,
 } from '@/data/seed/packs/cpg/brandArchitecture';
 import { getAccountsSeed } from './accounts';
 import { businessModelOf, getEnterpriseDB } from './index';
@@ -88,6 +89,11 @@ export interface TargetSegment {
   scores: Record<SegmentCriterion, number>;
   personaIds: string[];
   isTarget: boolean;
+  /**
+   * CRE-015. The brands whose personas this segment holds, where a pack names them. Pickers
+   * that offer a brand's segments (test setup, positioning) read this before `brandIds`.
+   */
+  ownerBrandIds?: string[];
 }
 
 export type ProofKind = 'insight' | 'concept-test';
@@ -448,9 +454,11 @@ function authoredSegments(db: SeedDB, segments: TargetSegment[]): TargetSegment[
     const carded = Object.keys(CPG_SEGMENT_BRAND).some((start) => segment.name.startsWith(start));
     /* STP-001: a consumer segment, sized from the personas it names. */
     const rule = personas.length > 0 ? `persona IN (${personas.map((p) => `'${p.name}'`).join(', ')})` : segment.rule;
+    const owners = Object.entries(CPG_SEGMENT_OWNERS).find(([start]) => segment.name.startsWith(start))?.[1];
     return {
       ...segment,
       applies: 'B2C' as const,
+      ...(owners ? { ownerBrandIds: [...owners] } : {}),
       ...(personaIds.length > 0 ? { personaIds, rule } : {}),
       ...(carded ? { isTarget: true } : {}),
     };

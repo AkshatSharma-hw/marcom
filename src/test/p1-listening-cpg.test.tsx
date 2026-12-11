@@ -129,10 +129,12 @@ describe('LIST-006: the weekly summary goes through the Social Media Manager', (
     fireEvent.click(screen.getByRole('button', { name: 'Publish to market intelligence' }));
     await waitFor(() => expect(notices().some((n) => n.recipientStakeholderId === ANALYST.id)).toBe(true));
     expect(notices().find((n) => n.recipientStakeholderId === ANALYST.id)?.message)
-      .toBe('Listening summary for the week ending Oct 31, 2026 is on Market intelligence (Sparkle Dish, Silk Hair).');
+            /* Report R19 (merged): the publishing Social Media Manager also holds Glow Pure. */
+      .toBe('Listening summary for the week ending Oct 31, 2026 is on Market intelligence (Sparkle Dish, Glow Pure, Silk Hair).');
 
     as(ANALYST, '/listening?tab=summary');
-    /* The analyst holds Silk Hair only, so the bell reads the brand outside its scope by the XC-019 rule. */
-    await bellSays('Listening summary for the week ending Oct 31, 2026 is on Market intelligence (Silk Hair (+1 brand outside your scope)).');
+    /* The analyst holds Silk Hair and, since report R19 (merged), Glow Pure, so the bell reads
+       Sparkle Dish as the brand outside its scope by the XC-019 rule. */
+    await bellSays('Listening summary for the week ending Oct 31, 2026 is on Market intelligence (Glow Pure, Silk Hair (+1 brand outside your scope)).');
   });
 });

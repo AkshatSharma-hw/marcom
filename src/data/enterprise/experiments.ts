@@ -37,7 +37,7 @@ import {
 import { splitExact, stableFraction } from './strategy';
 import type { BusinessModel, EnterpriseDB, KpiDefinition, MeasureUnit } from './types';
 import { scopeLabelOf } from './scopeLabel';
-import { narrowestHolder } from './orgApproval';
+import { OWN_DECISION_REFUSAL, isOwnDecision, narrowestHolder, verdictNoteProblem, type ReviewVerdict } from './orgApproval';
 
 export const GOVERNANCE_COLLECTION = 'experiments.governance';
 
@@ -108,6 +108,20 @@ export interface TestGovernance {
   /** Brands beyond `LoopTest.brandId`. Any entry makes it a cross-brand test. */
   additionalBrandIds: string[];
   approvals: TestApproval[];
+  /** Report R38. Who designed the test in the app; they never approve its sign-offs. */
+  createdByStakeholderId?: string;
+  /** Report R39. Sign-offs sent back or rejected, with the reason, newest last. */
+  returns?: TestApprovalReturn[];
+}
+
+/** Report R39. A sign-off that was not given: sent back for changes, or rejected. */
+export interface TestApprovalReturn {
+  kind: ApprovalKind;
+  verdict: Exclude<ReviewVerdict, 'Approved'>;
+  byStakeholderId: string;
+  note: string;
+  /** ISO date */
+  on: string;
 }
 
 export const APPROVAL_LABELS: Record<ApprovalKind, { label: string; who: string; roles: readonly AppRole[] }> = {
@@ -156,6 +170,61 @@ export function missingApprovals(
 export function canApprove(kind: ApprovalKind, role: AppRole): boolean {
   return APPROVAL_LABELS[kind].roles.includes(role);
 }
+
+/**
+ * Report R38. Who a sign-off waits on, as the card says it. Where the CMO designed the test, its
+ * design and enterprise sign-offs go up to the Chief Executive, so the card names them.
+ */
+export function approvalWaitingOn(kind: ApprovalKind, designerRole?: string): string {
+  const leadDesigned = designerRole !== undefined && APPROVAL_LABELS[kind].roles.includes(designerRole as AppRole);
+  return leadDesigned && kind !== 'reserve' ? 'Chief Executive, as the CMO designed this test' : APPROVAL_LABELS[kind].who;
+}
+
+/**
+ * Report R38. Why this person cannot decide this sign-off, or null. The person who designed
+ * or owns the test never signs it off, the CMO included: where the CMO designed it, the
+ * design and enterprise sign-offs go up to the Chief Executive.
+ */
+export function testApprovalBlock(
+  kind: ApprovalKind,
+  test: Pick<LoopTest, 'ownerStakeholderId'>,
+  governance: Pick<TestGovernance, 'createdByStakeholderId' | 'approvals'>,
+  actor: { id: string; role: AppRole },
+  designerRole?: string,
+): string | null {
+  if (governance.approvals.some((a) => a.kind === kind)) return `${APPROVAL_LABELS[kind].label} is already recorded.`;
+  if (isOwnDecision(actor.id, test.ownerStakeholderId, governance.createdByStakeholderId)) return OWN_DECISION_REFUSAL;
+  if (canApprove(kind, actor.role)) return null;
+  const leadDesigned = designerRole !== undefined && APPROVAL_LABELS[kind].roles.includes(designerRole as AppRole);
+  if (leadDesigned && kind !== 'reserve' && actor.role === 'Executive') return null;
+  return `${APPROVAL_LABELS[kind].label} sits with the ${APPROVAL_LABELS[kind].who}.`;
+}
+
+/** Report R38, R39. Approve a sign-off, send it back or reject it with a reason. */
+export function decideTestApproval(
+  kind: ApprovalKind,
+  verdict: ReviewVerdict,
+  test: Pick<LoopTest, 'ownerStakeholderId'>,
+  governance: TestGovernance,
+  actor: { id: string; role: AppRole; name: string },
+  note: string,
+  designerRole?: string,
+  today: string = TODAY,
+): { ok: true; patch: Partial<TestGovernance> } | { ok: false; error: string } {
+  const blocked = testApprovalBlock(kind, test, governance, actor, designerRole);
+  if (blocked) return { ok: false, error: blocked };
+  const problem = verdictNoteProblem(verdict, note);
+  if (problem) return { ok: false, error: problem };
+  if (verdict === 'Approved') {
+    return { ok: true, patch: { approvals: withApproval(governance, { kind, role: actor.role, approvedBy: actor.name, approvedOn: today }) } };
+  }
+  const returned: TestApprovalReturn = { kind, verdict, byStakeholderId: actor.id, note: note.trim(), on: today };
+  return { ok: true, patch: { returns: [...(governance.returns ?? []), returned] } };
+}
+
+/** Report R39. The latest send-back or rejection of a sign-off, when it is the last word on it. */
+export const latestReturnOf = (governance: Pick<TestGovernance, 'returns'>, kind: ApprovalKind): TestApprovalReturn | undefined =>
+  [...(governance.returns ?? [])].reverse().find((r) => r.kind === kind);
 
 /** Replaces any earlier sign-off of the same kind. */
 export function withApproval(governance: TestGovernance, approval: TestApproval): TestApproval[] {
@@ -699,6 +768,25 @@ export function stopNotices(
   const text = reason.trim().replace(/[.!?]$/, '');
   return stopRecipients([test.ownerStakeholderId, ...leadsOf(people), brandManager], actor.id).map((to) =>
     expBell(`${STOP_NOTICE_PREFIX}stop-${test.id}-${to}`, to, test.id, `${test.name} was stopped on ${fmtDate(at)} by ${actor.name}: ${text}.`, at),
+  );
+}
+
+/**
+ * XC-001 (U-59). "<id> <test> is live, launched by <actor> on <date>.", to the test owner, the
+ * Brand Manager of each brand on the test and the Performance Marketing Analyst, who reads results.
+ */
+export function launchNotices(
+  test: Pick<LoopTest, 'id' | 'name' | 'ownerStakeholderId'>,
+  brandIds: readonly string[],
+  actor: StopActor,
+  people: readonly StopPerson[],
+  at: string,
+): Notification[] {
+  const brandManagers = brandIds.map((brandId) =>
+    narrowestHolder(people.filter((p) => p.role === 'Brand Manager' && p.brandIds.includes(brandId)))?.id);
+  const analysts = people.filter((p) => p.role === 'Performance Marketing Analyst').map((p) => p.id);
+  return stopRecipients([test.ownerStakeholderId, ...brandManagers, ...analysts], actor.id).map((to) =>
+    expBell(`${STOP_NOTICE_PREFIX}live-${test.id}-${to}`, to, test.id, `${test.id} ${test.name} is live, launched by ${actor.name} on ${fmtDate(at)}.`, at),
   );
 }
 

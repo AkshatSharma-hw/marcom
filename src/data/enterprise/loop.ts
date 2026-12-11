@@ -68,6 +68,20 @@ export interface Program {
   reviewDate: string;
   status: ProgramStatus;
   criteria: ProgramCriterion[];
+  /** Report R34. Who registered it in the app; seeded programs carry none. */
+  registeredByStakeholderId?: string;
+  /** Report R34. The owner's request to go live, which the CMO decides. */
+  activation?: ProgramActivation;
+}
+
+/** Report R34. A program goes live on the CMO's approval, never on its owner's click alone. */
+export interface ProgramActivation {
+  state: 'Waiting' | 'Approved' | 'Changes requested' | 'Rejected';
+  requestedByStakeholderId: string;
+  requestedAt: string;
+  decidedByStakeholderId?: string;
+  decidedAt?: string;
+  note?: string;
 }
 
 export interface TestArm {

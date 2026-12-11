@@ -14,7 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isSelectableClaim } from "@/data/enterprise/brandMarket";
 import {
-  CLAIM_ROUTE, claimDecisionBlock, claimRejectBlock, claimRouteStatus, type ClaimRequest,
+  CLAIM_ROUTE, claimDecisionBlock, claimRejectBlock, claimRequestFlags, claimRouteStatus, requestKindLabel, type ClaimRequest,
 } from "@/data/enterprise/guardrailRequests";
 import { stillToSign } from "@/data/enterprise/orgApproval";
 import {
@@ -46,7 +46,8 @@ function WithdrawalList({ env, claimId }: { env: GuardrailsEnv; claimId: string 
     { label: "Briefs that make it mandatory", items: impact.briefs.map((b) => `${b.id} ${b.title}`) },
     { label: "Content held", items: impact.contents.map((c) => `${c.id} ${c.title} (${c.status})`) },
     { label: "Sends paused", items: impact.communications.map((c) => `${c.id} ${c.subject} (${c.status})`) },
-    { label: "Assets that list it", items: impact.assetIds.map((id) => `${id} ${assetName(id)}`) },
+    { label: "Assets that list it", items: impact.assetIds.map((id) => `${id} ${assetName(id)}${impact.heldAssetIds.includes(id) ? " (held)" : ""}`) },
+    { label: "Posts held", items: impact.posts.map((p) => `${p.id} (${p.status})`) },
   ].filter((g) => g.items.length > 0);
   if (groups.length === 0) return <p className="text-sm text-muted-foreground">Nothing carries this claim.</p>;
   return (
@@ -160,7 +161,7 @@ function ClaimRequests({ env }: { env: GuardrailsEnv }) {
 
   const columns: Column<ClaimRequest>[] = [
     { key: "id", label: "Request", cell: (r) => <span className="whitespace-nowrap font-mono text-xs">{r.id}</span>, sort: (r) => r.id, csv: (r) => r.id },
-    { key: "kind", label: "Kind", cell: (r) => (r.overridesClaimId ? `Override of ${r.overridesClaimId}` : r.kind), csv: (r) => r.kind },
+    { key: "kind", label: "Kind", cell: (r) => requestKindLabel(r), csv: (r) => requestKindLabel(r) },
     {
       key: "wording",
       label: "Wording",
@@ -168,6 +169,10 @@ function ClaimRequests({ env }: { env: GuardrailsEnv }) {
         <span className="block max-w-sm">
           {r.wording}
           <SourceLine parts={[r.productId ? env.productName(r.productId) : "", r.sourceRef ?? ""]} />
+          {/* R50: the signers read what the environmental policy asks of green wording. */}
+          {claimRequestFlags(r).map((flag) => (
+            <span key={flag} className="block text-xs text-warning" data-testid="claim-request-flag">{flag}</span>
+          ))}
         </span>
       ),
       sort: (r) => r.wording,
@@ -355,7 +360,7 @@ export function ClaimsTab({ env }: { env: GuardrailsEnv }) {
           open
           verb="Withdraw"
           object={withdrawing.id}
-          consequence="No asset form will offer it and Legal can renew it later. Everything below carries it: briefs reopen, and content and sends are held until their copy changes. Each owner is told."
+          consequence="No asset form will offer it, and a renewal later needs the signers again. Everything below carries it: briefs reopen; assets, content, posts and sends are held until their copy changes. Each owner is told."
           reasonRequired
           destructive
           onCancel={() => setOpen(null)}

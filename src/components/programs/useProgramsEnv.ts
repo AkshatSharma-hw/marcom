@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 
 import { getEnterpriseDB } from "@/data/enterprise";
+import { FINANCE_COLLECTIONS, getFinanceSeed, poolAllocationLimit, type ReallocationRule } from "@/data/enterprise/finance";
 import {
   LOOP_COLLECTIONS, getLoopSeed,
   type LoopTest, type Program, type ProgramDecision, type StopRecord,
@@ -16,13 +17,14 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useProgramsEnv() {
   const loop = getLoopSeed();
   const seed = getProgramsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<ProgramScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -35,8 +37,10 @@ export function useProgramsEnv() {
   const stopRecords = useHeldCollection<StopRecord>(LOOP_COLLECTIONS.stopRecords, loop.stopRecords);
   const pool = useHeldCollection<PoolEntry>(POOL_COLLECTION, seed.pool);
   const readings = useHeldCollection<CriterionReading>(READINGS_COLLECTION, seed.readings);
+  /* U-62: the reallocation rules as Budget governance holds them now, so the pool reads the live limit. */
+  const rules = useHeldCollection<ReallocationRule>(FINANCE_COLLECTIONS.rules, getFinanceSeed().rules);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
 
   const scopedPrograms = programs.records.filter((p) => programInScope(p, scope, db.campaigns));
@@ -44,7 +48,10 @@ export function useProgramsEnv() {
 
   return {
     seed, edb, db, role, scope, me, actorId,
-    programs, decisions, tests, stopRecords, pool, readings,
+    programs, decisions, tests, stopRecords, pool, readings, rules,
+    /** U-62: the approval limit a pool allocation between these brands is checked against now (within a brand by default). */
+    poolLimit: (pair: { sourceBrandId: string; targetBrandId: string } = { sourceBrandId: "", targetBrandId: "" }) =>
+      poolAllocationLimit(rules.records, pair, seed.approvalLimit),
     scopeLabel: scopeText(scope, db),
     scopedPrograms,
     scopedDecisions: decisions.records.filter((d) => inScope.has(d.programId)),

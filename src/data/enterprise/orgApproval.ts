@@ -4,12 +4,14 @@
  *
  * Each module keeps its own record and its own screen. This file holds only what the
  * document says once for all of them, so a rule cannot read differently in two modules.
- * It imports the role table and the config-only rule and nothing else, so any data module
- * may read it at load.
+ * It imports the role table, the config-only rule and the bell item builder (notifyItem,
+ * which reads only the demo clock) and nothing else, so any data module may read it at load.
  */
 
 import type { Notification } from '@/data/types';
 import { isConfigOnly } from '@/lib/configOnly';
+import { MIN_REASON_LENGTH } from '@/lib/decisionConfirm';
+import { notifyEach, type DecisionEvent } from '@/lib/notifyItem';
 import { orgRoleHas, orgRoleOf } from '@/lib/orgRoles';
 
 /* ------------------------------------------------------------------ */
@@ -126,6 +128,58 @@ export function stepWaitingLine(step: RoutedStep, viewerId: string, routedName: 
   return isOwnDecision(viewerId, step.raisedBy) ? `You raised this, so ${routedName} decides it.` : `Waiting on ${routedName}`;
 }
 
+/**
+ * Report R20. One person never decides two gates of the same item: whoever decided one
+ * gate leaves the next to someone else, whatever roles they hold. Null when this person
+ * has decided no other gate of it.
+ */
+export function otherGateDecidedBy(
+  approvals: readonly { gate: string; status: string; decidedByStakeholderId?: string }[],
+  gate: string,
+  actorId: string,
+): string | null {
+  const other = approvals.find((a) => a.gate !== gate && a.status !== 'Pending' && actorId !== '' && a.decidedByStakeholderId === actorId);
+  return other ? `You decided the ${other.gate} gate on this, so another person must decide the ${gate} gate.` : null;
+}
+
+/**
+ * Report R29. The approver of a request is set by the rules, never picked by the person
+ * asking: of the people in an approving role who hold the item's brand and work its
+ * market, the narrowest holder. Never the requester. `marketsOf` gives the regions a
+ * person works, or null for every region.
+ */
+export function scopedApproverFor<T extends { id: string; role: string; brandIds: readonly string[] }>(
+  people: readonly T[],
+  roles: readonly string[],
+  target: { brandId: string; regionIds: readonly string[] },
+  marketsOf: (person: T) => readonly string[] | null,
+  requesterId: string,
+): T | undefined {
+  const inMarket = (p: T): boolean => {
+    const markets = marketsOf(p);
+    return markets === null || target.regionIds.length === 0 || target.regionIds.some((r) => markets.includes(r));
+  };
+  return narrowestHolder(
+    people.filter((p) => roles.includes(p.role) && p.id !== requesterId && (!target.brandId || p.brandIds.includes(target.brandId)) && inMarket(p)),
+  );
+}
+
+/** Report R39. The three answers a decision offers: approve, send back for changes, or reject with a reason. */
+export type ReviewVerdict = 'Approved' | 'Changes requested' | 'Rejected';
+
+/**
+ * Report R39. Why this verdict cannot be recorded with this note, or null. Sending back
+ * and rejecting say why (the shared reason rule); an approval's note stays optional.
+ */
+export function verdictNoteProblem(verdict: ReviewVerdict, note: string): string | null {
+  if (verdict === 'Approved') return null;
+  const text = note.trim();
+  if (text.length >= MIN_REASON_LENGTH) return null;
+  return verdict === 'Rejected'
+    ? `Give the reason for rejecting, of at least ${MIN_REASON_LENGTH} characters.`
+    : `Say what needs to change, in at least ${MIN_REASON_LENGTH} characters.`;
+}
+
 /* ------------------------------------------------------------------ */
 /* A decision that must say why                                        */
 /* ------------------------------------------------------------------ */
@@ -228,6 +282,23 @@ export const allSigned = (signOffs: readonly SignOff[], signers: readonly string
 export const stillToSign = (signOffs: readonly SignOff[], signers: readonly string[]): string[] =>
   signers.filter((role) => !signOffs.some((s) => s.role === role));
 
+/**
+ * N4 and R13. A route signed in order: the Creative Lead, then the VP of Brand (then Claims
+ * Counsel where the route has it). Null when this person may sign now; otherwise why not,
+ * "Waiting on Creative Lead." when someone earlier in the route has yet to sign.
+ */
+export function orderedSignOffBlock(
+  signOffs: readonly SignOff[],
+  actor: { id: string; role: string },
+  route: readonly string[],
+  label: (role: string) => string = (role) => role,
+): string | null {
+  const blocked = signOffBlock(signOffs, actor, route);
+  if (blocked) return blocked;
+  const next = stillToSign(signOffs, route)[0];
+  return next && next !== actor.role ? `Waiting on ${label(next)}.` : null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Configuration                                                       */
 /* ------------------------------------------------------------------ */
@@ -301,10 +372,18 @@ export function configChangeBlock(change: Pick<ConfigChange, 'status' | 'raisedB
   return isOwnDecision(actor.id, change.raisedBy) ? OWN_DECISION_REFUSAL : null;
 }
 
-export type ConfigOutcome = { ok: true; patch: Partial<ConfigChange> } | { ok: false; error: string };
+/** XC-001. Bell items about a held configuration change, read by the routing table. */
+export const CONFIG_NOTICE_PREFIX = 'NTF-CFG-';
+
+/**
+ * XC-001: `event` names the configuration row. Approved: the record's owner and the person
+ * who raised it are told (`configApprovedNotices`); rejected: the person who raised it,
+ * with the reason (`configRejectedNotice`). Never the VP who decided.
+ */
+export type ConfigOutcome = { ok: true; patch: Partial<ConfigChange>; event: DecisionEvent } | { ok: false; error: string };
 
 export function decideConfigChange(
-  change: Pick<ConfigChange, 'status' | 'raisedBy'>,
+  change: Pick<ConfigChange, 'status' | 'raisedBy'> & { id?: string },
   decision: 'Approved' | 'Rejected',
   actor: { id: string; role: string },
   note: string,
@@ -313,7 +392,11 @@ export function decideConfigChange(
   const blocked = configChangeBlock(change, actor);
   if (blocked) return { ok: false, error: blocked };
   if (decision === 'Rejected' && !note.trim()) return { ok: false, error: 'Say why this change is rejected.' };
-  return { ok: true, patch: { status: decision, decidedBy: actor.id, decidedAt: at, note: note.trim() } };
+  return {
+    ok: true,
+    patch: { status: decision, decidedBy: actor.id, decidedAt: at, note: note.trim() },
+    event: { notice: CONFIG_NOTICE_PREFIX, kind: 'decided', subjectId: change.id ?? '', actorId: actor.id, outcome: decision },
+  };
 }
 
 /** The module each held area lives on, so a bell item about it opens there. */
@@ -372,18 +455,32 @@ export function configApprovedNotices(input: {
   const name = nameOf(record?.name) ?? nameOf(change.patch.name) ?? (change.recordId || change.area.toLowerCase());
   const message = `${configChangeKind(change)} on ${name} was approved by ${approver.name} on ${dayOf(at)}`;
   const navKey = CONFIG_AREA_NAV[change.area] ?? 'approvals';
-  return [...new Set([owner, change.raisedBy])]
-    .filter((id) => id !== '' && id !== approver.id)
-    .map((recipient) => ({
-      id: `NTF-CFG-${navKey}-${change.id}-${recipient}`,
-      recipientStakeholderId: recipient,
-      notifKind: 'assignment' as const,
-      subjectEntity: 'Policy' as const,
-      subjectId: change.recordId || change.id,
-      message,
-      read: false,
-      at,
-      createdAt: at,
-      updatedAt: at,
-    }));
+  return notifyEach([owner, change.raisedBy], approver.id, (recipient) => `${CONFIG_NOTICE_PREFIX}${navKey}-${change.id}-${recipient}`, {
+    subjectEntity: 'Policy',
+    subjectId: change.recordId || change.id,
+    message,
+    at,
+  });
+}
+
+/**
+ * XC-001. "Pause on Glow Pure: Sign-up was rejected by <VP> on Oct 31, 2026: <reason>. The
+ * live setting stays as it was." To the person who raised it, never the VP who decided.
+ */
+export function configRejectedNotice(input: {
+  change: Pick<ConfigChange, 'id' | 'area' | 'recordId' | 'patch' | 'raisedBy' | 'summary'>;
+  approver: { id: string; name: string };
+  note: string;
+  at: string;
+}): Notification | null {
+  const { change, approver, at } = input;
+  const navKey = CONFIG_AREA_NAV[change.area] ?? 'approvals';
+  const reason = input.note.trim().replace(/[.!?]$/, '');
+  const [notice] = notifyEach([change.raisedBy], approver.id, (recipient) => `${CONFIG_NOTICE_PREFIX}${navKey}-${change.id}-rejected-${recipient}`, {
+    subjectEntity: 'Policy',
+    subjectId: change.recordId || change.id,
+    message: `${change.area}: ${change.summary} was rejected by ${approver.name} on ${dayOf(at)}: ${reason}. The live setting stays as it was.`,
+    at,
+  });
+  return notice ?? null;
 }

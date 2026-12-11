@@ -14,8 +14,9 @@
 
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_MS } from '@/data/selectors/campaignSelectors';
-import type { AppRole, Brand, SeedDB, Stakeholder } from '@/data/types';
+import type { AppRole, Brand, Notification, SeedDB, Stakeholder } from '@/data/types';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
+import { fmtDate } from '@/lib/format';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { withOrgRights } from '@/lib/orgRoles';
 import { PORTFOLIOS as CPG_PORTFOLIOS } from '@/data/seed/packs/cpg/brandArchitecture';
@@ -686,6 +687,52 @@ export function namingFromDraft(draft: NamingDraft, actorId: string, on: string)
     requestedByStakeholderId: actorId,
     requestedOn: on,
   };
+}
+
+/* XC-001 (U-50). A new naming request reaches Legal's bell, and an approved name its requester's. */
+export const NAMING_NOTICE_PREFIX = 'NTF-NMG-';
+
+type NamingPerson = Pick<Stakeholder, 'id' | 'role' | 'brandIds'>;
+
+const namingBell = (id: string, to: string, brandId: string, message: string, at: string): Notification => ({
+  id, recipientStakeholderId: to, notifKind: 'assignment', subjectEntity: 'Brand', subjectId: brandId,
+  message, read: false, at, createdAt: at, updatedAt: at,
+});
+
+/** "Naming request NMG-004 '<name>' (<brand>) from <requester> is waiting on your trademark check.", to Legal on the brand. */
+export function namingRequestNotices(input: {
+  requestId: string;
+  request: Pick<NamingRequest, 'proposedName' | 'brandId' | 'requestedByStakeholderId' | 'requestedOn'>;
+  brandName: string;
+  requesterName: string;
+  people: readonly NamingPerson[];
+}): Notification[] {
+  const { requestId, request, brandName, requesterName, people } = input;
+  const legal = people
+    .filter((p) => p.role === LEGAL_ROLE && (p.brandIds.length === 0 || p.brandIds.includes(request.brandId)))
+    .map((p) => p.id)
+    .filter((id) => id !== request.requestedByStakeholderId);
+  return [...new Set(legal)].map((to) =>
+    namingBell(
+      `${NAMING_NOTICE_PREFIX}ASK-${requestId}-${to}`, to, request.brandId,
+      `Naming request ${requestId} '${request.proposedName}' (${brandName}) from ${requesterName} is waiting on your trademark check.`,
+      request.requestedOn,
+    ));
+}
+
+/** The chain table's line to the requester: "Your name request '<name>' was approved by <CMO> on <date>." */
+export function namingApprovedNotices(
+  request: Pick<NamingRequest, 'id' | 'proposedName' | 'brandId' | 'requestedByStakeholderId'>,
+  approver: { id: string; name: string },
+  at: string,
+): Notification[] {
+  const to = request.requestedByStakeholderId;
+  if (!to || to === approver.id) return [];
+  return [namingBell(
+    `${NAMING_NOTICE_PREFIX}OK-${request.id}-${to}`, to, request.brandId,
+    `Your name request '${request.proposedName}' was approved by ${approver.name} on ${fmtDate(at)}.`,
+    at,
+  )];
 }
 
 /* ------------------------------------------------------------------ */

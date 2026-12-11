@@ -22,6 +22,13 @@ export default defineConfig({
     maxWorkers: 3,
   },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: [
+      /* ENG-002: the app loads one pack per page load; tests read every pack up front. */
+      {
+        find: /^@\/data\/seed\/packSource$/,
+        replacement: path.resolve(__dirname, "./src/data/seed/packSource.eager.ts"),
+      },
+      { find: "@", replacement: path.resolve(__dirname, "./src") },
+    ],
   },
 });

@@ -33,7 +33,7 @@ const MONTH_CHIP_LIMIT = 3;
 
 /* The timeline is a fourth way to look at the same posts, so it is local to this tab. */
 type View = CalendarView | "timeline";
-const STATUSES: readonly PostStatus[] = ["Draft", "Scheduled", "Published"];
+const STATUSES: readonly PostStatus[] = ["Draft", "Scheduled", "Published", "Held"];
 type StatusFilter = "all" | PostStatus;
 
 const SNIPPET_LENGTH = 60;
@@ -46,6 +46,7 @@ const STATUS_EDGE: Record<SocialPost["status"], string> = {
   Draft: "border-l-muted-foreground",
   Scheduled: "border-l-primary",
   Published: "border-l-success",
+  Held: "border-l-warning",
 };
 
 interface PostChipProps {
@@ -187,10 +188,10 @@ export function CalendarTab({ env, onEdit }: { env: SocialEnv; onEdit: (postId: 
     { key: "review", label: "Disclosure review", cell: (p) => <ReviewBadge review={p.disclosureReview} />, csv: (p) => p.disclosureReview },
     { key: "status", label: "Status", cell: (p) => (
       <span className="flex flex-wrap gap-1">
-        <PostStatusBadge status={p.status} label={postStatusLabel(p)} />
+        <PostStatusBadge status={p.status} label={postStatusLabel(p, env.freeze)} />
         <WordingFlag post={p} rules={env.rules.records} />
       </span>
-    ), sort: (p) => p.status, csv: (p) => postStatusLabel(p) },
+    ), sort: (p) => p.status, csv: (p) => postStatusLabel(p, env.freeze) },
     { key: "open", label: "Open", cell: (p) => <Button size="sm" variant="outline" onClick={() => setOpenId(p.id)}>{movable(p) ? "Reschedule" : "View"}</Button> },
   ];
 
@@ -210,10 +211,10 @@ export function CalendarTab({ env, onEdit }: { env: SocialEnv; onEdit: (postId: 
       <div className="flex flex-wrap items-center gap-2">
         <Tabs value={view} onValueChange={(value) => setView(value as View)}>
           <TabsList>
-            <TabsTrigger value="month">Month</TabsTrigger>
-            <TabsTrigger value="week">Week</TabsTrigger>
-            <TabsTrigger value="list">List</TabsTrigger>
-            <TabsTrigger value="timeline">Timeline</TabsTrigger>
+            <TabsTrigger value="month" noPanel>Month</TabsTrigger>
+            <TabsTrigger value="week" noPanel>Week</TabsTrigger>
+            <TabsTrigger value="list" noPanel>List</TabsTrigger>
+            <TabsTrigger value="timeline" noPanel>Timeline</TabsTrigger>
           </TabsList>
         </Tabs>
         {view !== "list" && (

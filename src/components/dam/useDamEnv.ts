@@ -5,14 +5,14 @@ import { useMemo } from "react";
 import { businessModelOf, getEnterpriseDB } from "@/data/enterprise";
 import { BRAND_COLLECTIONS, getBrandMarketSeed, type PersonaProfile } from "@/data/enterprise/brandMarket";
 import {
-  CREATIVE_COLLECTIONS, getChannelCreativeSeed, pickableAssets, selectableChannels, type ChannelRegisterEntry,
+  CREATIVE_COLLECTIONS, corporateAssetLabel, getChannelCreativeSeed, pickableAssets, selectableChannels, type ChannelRegisterEntry,
 } from "@/data/enterprise/channelCreative";
 import {
   DAM_COLLECTIONS, FULL_REVIEW_TILE_DEFINITION, TEMPLATE_OWNER_ROLE, applyChange, brandApproverOf, assetStage, applyOwnerDecision, assetCheckInput, assetFromDraft, assetInDamScope, buildUsageIndex,
   campaignsUsing, canApproveVariant, canDecideReview, canEditAsset, canEditTemplate, canGenerateVariants,
-  canManageTemplates, canRetireAsset, canShareAsset, canUpload, changedKeys, contentFromDraft, contentOf, decideAssetReview, describeChange, reviewDecisionBlock,
+  canManageTemplates, canRequestRetirement, canRetireAsset, canShareAsset, damManagerOf, canUpload, changedKeys, contentFromDraft, contentOf, decideAssetReview, describeChange, reviewDecisionBlock,
   firstVersion, generateVariants, getDamSeed, libraryFor, nextIds, ownerDecisionBlock, refitVariant,
-  requestRetirement, retireBlock, retirementNotices, rollBack, seesLapsedAssets, submitAsset, templateFromDraft, viewOfAsset, visibleToActor,
+  requestRetirement, retireBlock, reviewApprovalBlock, rightsLapseHolds, retirementNotices, rollBack, seesLapsedAssets, submitAsset, templateFromDraft, viewOfAsset, visibleToActor,
   POS_DESIGNER_ROLE, brandAssetChannelKinds, isStoreDisplay, seesStoreDisplayOnly, storeDisplayScopeLabel,
   type AssetDraft, type AssetReview, type AssetVariant, type AssetVersion, type AssetView, type DamAsset, type ReviewOutcome,
   type RetirementCandidate, type RetirementReason, type RetirementRecord, type TemplateDraft, type VariantTemplate,
@@ -27,11 +27,13 @@ import type { GovernedTileView } from "@/data/enterprise/scorecard";
 import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
 import { libraryStatusOf, nextAssetId, reviewDueAt, reviewWaitsOn } from "@/data/enterprise/assetRegister";
 import { BRIEF_COLLECTIONS, getCreativeSeed, type CreativeAsset, type CreativeBrief } from "@/data/enterprise/creative";
-import { approvalRequestNotice, reviewDecisionNotices } from "@/data/enterprise/assetNotices";
+import { ASSET_RETIRE_ASK_PREFIX, approvalRequestNotice, retirementRequestNotice, reviewDecisionNotices } from "@/data/enterprise/assetNotices";
 import { incidentLeadIdOf } from "@/data/enterprise/crisis";
 import { legalHoldOf, sharedAcrossBrands } from "@/data/enterprise/assetHold";
+import { SOCIAL_COLLECTIONS, getSocialSeed, postsUsingAsset, type SocialAccount, type SocialPost } from "@/data/enterprise/social";
 import { getSeedDB } from "@/data/seed";
-import type { Asset, Notification } from "@/data/types";
+import type { Asset, Content, Notification } from "@/data/types";
+import { CLAIM_HOLDS_COLLECTION, type ClaimHold } from "@/data/enterprise/claimWithdrawal";
 import { useCollection } from "@/store/DataStore";
 import { canOverrideObject } from "@/data/enterprise/accessOwnerScope";
 import { useAccessView, useLiveDB, useHeldCollection, useHeldSeed, useWholeLiveDB } from "@/data/useLiveDB";
@@ -39,6 +41,7 @@ import { fmtDate } from "@/lib/format";
 import { canReachPath, useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export const hasErrors = (errors: DraftErrors): boolean => Object.values(errors).some(Boolean);
 
@@ -72,13 +75,22 @@ export function useDamEnv() {
   const rules = useHeldCollection<RuleRecord>(BRAND_COLLECTIONS.rules, market.rules);
   const personas = useHeldCollection<PersonaProfile>(BRAND_COLLECTIONS.personas, market.personas);
   const overlays = useHeldCollection<AssetClaimsRecord>(GUARDRAILS_COLLECTIONS.assetClaims, guardrails.assetClaims);
+  /* SOC-014: the social posts that carry an asset, read whole so retiring names every one. */
+  const socialSeed = getSocialSeed();
+  const posts = useCollection<SocialPost>(SOCIAL_COLLECTIONS.posts, socialSeed.posts).records;
+  const socialAccounts = useCollection<SocialAccount>(SOCIAL_COLLECTIONS.accounts, socialSeed.accounts).records;
   /* Bell items are written whole: a held collection would read a hidden row as missing. */
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  /* R54: live content embedding an asset whose rights ended is held, as a withdrawn claim's is. */
+  const contents = useCollection<Content>("contents", getSeedDB().contents);
+  const holds = useCollection<ClaimHold>(CLAIM_HOLDS_COLLECTION, []);
   /* ASSET-009: a hold is read off every incident, including one on a region this reader does not hold. */
-  const incidents = useWholeLiveDB().crisisIncidents;
+  const wholeDb = useWholeLiveDB();
+  const incidents = wholeDb.crisisIncidents;
+  const allPersonas = wholeDb.customerPersonas;
 
   /* The signed-in person, so one of two Brand Managers acts as themselves (WF-004). */
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   const myBrandIds = useMemo(() => me?.brandIds ?? [], [me]);
   const holdsEnterprise = useAccessView().brandIds === null;
@@ -89,9 +101,12 @@ export function useDamEnv() {
   );
 
   const brandName = (id: string) => (id ? (brandLabel(db.brands, id)) : "Corporate");
+  /** ASSET-007: who owns an asset, as a reader says it: "Meridian, corporate" or the brand. */
+  const assetOwnerName = (asset: { id: string; brandId: string }) => corporateAssetLabel(asset.id) ?? brandName(asset.brandId);
   const marketName = (id: string) => db.regions.find((r) => r.id === id)?.name ?? id;
   const marketCode = (id: string) => db.regions.find((r) => r.id === id)?.code ?? id;
-  const personaName = (id: string) => db.customerPersonas.find((p) => p.id === id)?.name ?? id;
+  /* DAM-005: personas are tagged by name for everyone, including a role whose own view holds no persona record. */
+  const personaName = (id: string) => (db.customerPersonas.find((p) => p.id === id) ?? allPersonas.find((p) => p.id === id))?.name ?? id;
   const personName = (id: string) => db.stakeholders.find((s) => s.id === id)?.name ?? id;
   const roleOfPerson = (id: string) => db.stakeholders.find((s) => s.id === id)?.role;
   const campaignName = (id: string) => db.campaigns.find((c) => c.id === id)?.name ?? id;
@@ -113,7 +128,7 @@ export function useDamEnv() {
   /* SC-06: a persona carries a business model, so a B2C brand offers only B2C personas. */
   /* DAM-005: tagged by name, and only the personas the brand serves (a dishwash asset offers no haircare persona). */
   const servesBrand = (personaId: string, id: string) => {
-    const serves = db.customerPersonas.find((p) => p.id === personaId)?.servesBrandIds;
+    const serves = allPersonas.find((p) => p.id === personaId)?.servesBrandIds;
     return !id || !serves || serves.length === 0 || serves.includes(id);
   };
   const personaOptionsFor = (id: string) => {
@@ -138,9 +153,11 @@ export function useDamEnv() {
   const storeDisplayOnly = seesStoreDisplayOnly(role);
   /* DAM-008: the person's market, where this company has it (a demo pack's seat may sit in a region of another pack). */
   const homeMarket = storeDisplayOnly && db.regions.some((r) => r.id === me?.regionId) ? me?.regionId : undefined;
-  /** DAM-008: whether an asset is in this role's store-display view; true for every other role. */
-  const inStoreDisplayView = (a: Pick<DamAsset, "storeDisplay" | "kind" | "markets">) =>
+  /** DAM-008: whether an asset is in this role's store-display view; true for every other role.
+      U-35: the person's own upload stays in view, so it does not vanish before it is cataloged. */
+  const inStoreDisplayView = (a: Pick<DamAsset, "storeDisplay" | "kind" | "markets"> & { uploadedByStakeholderId?: string }) =>
     !storeDisplayOnly ||
+    (actorId !== "" && a.uploadedByStakeholderId === actorId) ||
     (isStoreDisplay(a) && (!homeMarket || a.markets.length === 0 || a.markets.includes(homeMarket)));
   const reachable = views.filter(
     (a) =>
@@ -167,6 +184,8 @@ export function useDamEnv() {
   const checkContext: AssetCheckContext = { rules: rules.records, claims: claims.records, marketName, personaName };
   const checkInputOf = (asset: DamAsset) => assetCheckInput(asset, overlayFor(asset.id));
   const campaignsOf = (assetId: string) => campaignsUsing(assetId, usage, db.campaigns);
+  /** SOC-014: the posts not yet out that carry this asset. */
+  const postsOf = (assetId: string) => postsUsingAsset(posts, socialAccounts, assetId);
   const ownerCanOpenPage = (stakeholderId: string) => {
     const owner = roleOfPerson(stakeholderId);
     return owner ? canReachPath(owner, "/dam") : false;
@@ -251,8 +270,9 @@ export function useDamEnv() {
 
   /** WF-004. The person the review now waits on hears it: the first approver on submit, the next after a signature. */
   const notifyWaiting = (review: AssetReview, asset: DamAsset) => {
-    const [next] = reviewWaitsOn(review, asset, db.stakeholders);
-    if (!next?.stakeholderId) return;
+    /* XC-001: never the submitter or the uploader, who cannot decide their own asset, nor the actor. */
+    const [next] = reviewWaitsOn(review, asset, db.stakeholders, [review.submittedByStakeholderId, asset.uploadedByStakeholderId, actorId]);
+    if (!next?.stakeholderId || next.stakeholderId === actorId) return;
     /* WF-002 step 8: on a claim, the full review and each signature say so. */
     const lastSigner = review.signOffs?.[review.signOffs.length - 1];
     const claimStep =
@@ -298,6 +318,9 @@ export function useDamEnv() {
    */
   const decide = (review: AssetReview, decision: "Approved" | "Sent back", note: string): ReviewOutcome => {
     const asset = assets.records.find((a) => a.id === review.assetId);
+    /* R52, N1: the approval gate holds however the decision is reached, not only behind the button. */
+    const gate = decision === "Approved" && asset ? reviewApprovalBlock(asset, claims.records) : null;
+    if (gate) return { ok: false, error: gate };
     const outcome = decideAssetReview(review, asset ?? { claimIds: [] }, decision, { id: actorId, role }, note);
     if (outcome.ok === false) return outcome;
     reviews.updateIn(review.id, outcome.patch);
@@ -357,8 +380,46 @@ export function useDamEnv() {
     const led = incidents.map((i) => ({ ...i, leadStakeholderId: incidentLeadIdOf(i, db.stakeholders) }));
     for (const notice of retirementNotices(record, current?.name ?? asset.id, campaignName, led)) notifications.createIn(notice);
     if (made.state === "Retired") finishRetirement(asset.id);
+    /* R54: once the rights have ended, the live content using the asset stops running now,
+       not when the last campaign owner answers. */
+    if (reason === "Rights lapsed" && current) {
+      const plan = rightsLapseHolds(current, usage, contents.records, actorId);
+      for (const { id: contentId, patch } of plan.contentPatches) contents.updateIn(contentId, patch);
+      for (const hold of plan.holds) {
+        if (holds.records.some((h) => h.id === hold.id)) holds.updateIn(hold.id, hold);
+        else holds.createIn(hold);
+      }
+      for (const notice of plan.notices) {
+        if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+      }
+    }
     touchCard(asset.id);
     return { ok: true, record };
+  };
+
+  /** DAM-007. The person who retires a brand's assets, named: "DAM manager: Content Lead, Enterprise Marketing". */
+  const damManagerLine = (assetBrandId: string): string => {
+    const manager = damManagerOf(assetBrandId, db.stakeholders);
+    return manager ? `DAM manager: ${manager.name}` : "DAM manager";
+  };
+  /** DAM-007. Whether this person has already asked to retire the asset. */
+  const retirementRequested = (assetId: string): boolean =>
+    notifications.records.some((n) => n.id.startsWith(`${ASSET_RETIRE_ASK_PREFIX}${assetId}-${actorId}`));
+  /** DAM-007. The uploader asks the DAM manager to retire; returns the manager's name, or null when nobody can be asked. */
+  const askRetirement = (asset: Pick<DamAsset, "id" | "name" | "brandId">, reason: string): string | null => {
+    const manager = damManagerOf(asset.brandId, db.stakeholders);
+    const notice = retirementRequestNotice({
+      assetId: asset.id,
+      filename: asset.name,
+      actorId,
+      actorName: personName(actorId),
+      damManagerId: manager?.id,
+      reason,
+      at: DEMO_NOW_ISO,
+    });
+    if (!notice || !manager) return null;
+    if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+    return manager.name;
   };
 
   const retireCandidate = (candidate: RetirementCandidate, today: string) =>
@@ -482,9 +543,9 @@ export function useDamEnv() {
         )
       : scopeText(scope, db),
     views, reachable, scopedAssets, hiddenLapsed, scopedReviews, scopedVariants, scopedRetirements, scopedTemplates,
-    tiles, viewOf, inView, campaignsOf, checkContext, checkInputOf, ownerCanOpenPage,
+    tiles, viewOf, inView, campaignsOf, postsOf, checkContext, checkInputOf, ownerCanOpenPage,
     channelOptionsFor, assetChannelOptionsFor, channelName, inStoreDisplayView, personaOptionsFor, marketOptions, brandOptions, defaultBrandId, modelOf,
-    brandName, marketName, marketCode, personaName, personName, roleOfPerson, campaignName,
+    brandName, assetOwnerName, marketName, marketCode, personaName, personName, roleOfPerson, campaignName,
     canUpload: canUpload(role),
     canShare: canShareAsset(role),
     canDecide: canDecideReview(role),
@@ -494,6 +555,9 @@ export function useDamEnv() {
     seesLapsed: seesLapsedAssets(role),
     canEdit: (asset: Pick<DamAsset, "brandId" | "status">) => canEditAsset(role, asset, myBrandIds),
     canRetire: (asset: Pick<DamAsset, "brandId" | "status">) => canRetireAsset(role, asset, myBrandIds),
+    canRequestRetirement: (asset: Pick<DamAsset, "brandId" | "status" | "uploadedByStakeholderId">) =>
+      canRequestRetirement(role, asset, actorId, myBrandIds),
+    damManagerLine, retirementRequested, askRetirement,
     /* SC-05. An enterprise template is its owner's to change, whoever else may use it. */
     canEditTemplateFor: (template: Pick<VariantTemplate, "brandId" | "ownerScope">) =>
       canEditTemplate(role, template, myBrandIds) && canOverrideObject(template, holdsEnterprise),

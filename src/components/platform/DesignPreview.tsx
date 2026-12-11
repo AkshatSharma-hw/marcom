@@ -339,12 +339,15 @@ export function DesignThumb({
   seed,
   label,
   decorative = false,
+  formatLabel,
   className,
 }: {
   format: DesignFormat;
   seed: string;
   /** Read out in place of the picture, e.g. the asset's name. */
   label?: string;
+  /** Names the thumbnail where the format's name would mislead ("Packshot" for an image, not "Social post"). */
+  formatLabel?: string;
   /**
    * Set where the record's name is printed right beside the thumbnail. The
    * thumbnail then says nothing to a screen reader, which would otherwise hear
@@ -364,7 +367,7 @@ export function DesignThumb({
       >
         <Icon className="h-5 w-5 text-white/90" aria-hidden="true" />
         {!decorative && (
-          <span className="sr-only">{label ? `${label}, ` : ""}{DESIGN_FORMAT_LABELS[format]} thumbnail</span>
+          <span className="sr-only">{label ? `${label}, ` : ""}{formatLabel ?? DESIGN_FORMAT_LABELS[format]} thumbnail</span>
         )}
       </div>
     </Artwork>

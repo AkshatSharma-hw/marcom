@@ -2,31 +2,18 @@
  * Proposed-vs-authored signalling (UI change instructions item 1).
  *
  * `OriginChip` marks a record an agent produced and nobody has confirmed yet.
- * `proposedRowClass` gives the row its dashed accent border and tint, so a user
+ * `proposedRowClass` (proposedRowClass.ts) gives the row its dashed accent border and tint, so a user
  * scanning a list sees at once which rows are waiting on them.
  *
  * Once accepted, the chip becomes a small persistent marker rather than
  * disappearing — provenance is never lost.
  */
 
+import { producerLabel } from "@/lib/labels";
 import { Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { OriginInfo } from "@/data/selectors/originSelectors";
 import { fmtDateShort } from "@/lib/format";
-
-/**
- * Row styling for an agent-proposed record awaiting review.
- *
- * The left border style is set with an arbitrary property rather than
- * `border-dashed`: that utility sets the style on all four sides, which would
- * turn a table row's own bottom border dashed too. `border-l-dashed` is not a
- * Tailwind utility at all and silently produced a solid border.
- */
-export function proposedRowClass(origin: OriginInfo["origin"]): string {
-  return origin === "agent"
-    ? "border-l-[3px] border-l-primary [border-left-style:dashed] bg-primary/[0.03]"
-    : "";
-}
 
 function relativeTime(iso?: string): string | null {
   if (!iso) return null;
@@ -48,7 +35,7 @@ interface OriginChipProps {
 export function OriginChip({ info, agentName, className }: OriginChipProps) {
   if (info.origin === "manual") return null;
 
-  const producer = agentName ?? info.generator ?? "an agent";
+  const producer = agentName ?? producerLabel(info.generator) ?? "an agent";
 
   if (info.origin === "agent-accepted") {
     return (

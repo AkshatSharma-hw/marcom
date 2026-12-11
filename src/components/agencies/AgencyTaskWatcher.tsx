@@ -14,7 +14,7 @@ import {
 } from "@/data/enterprise/agencies";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function AgencyTaskWatcher() {
   const seed = getAgenciesSeed();
@@ -24,7 +24,7 @@ export function AgencyTaskWatcher() {
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const once = (id: string, write: () => void) => {
       if (raised.current.has(id)) return;
       raised.current.add(id);
@@ -32,7 +32,7 @@ export function AgencyTaskWatcher() {
     };
     for (const task of agencyTasksDue(records.records, cards.records, tasks.records)) once(task.id, () => tasks.createIn(task));
     for (const alert of agencyAlertsDue(tasks.records, notifications.records)) once(alert.id, () => notifications.createIn(alert));
-  }, [records.records, cards.records, tasks, notifications]);
+  }), [records.records, cards.records, tasks, notifications]);
 
   return null;
 }

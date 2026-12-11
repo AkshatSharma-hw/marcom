@@ -16,7 +16,7 @@ import {
   canApproveDecision, canCreateBrief, canReviewClaims, creativeQueueTiles, canRunTests, canSeePositioningTests, canSeeTestDetail, canSubmitBrief, canWorkOnBrief,
   claimOptions, claimReviewNeeded, formChannelOptions, claimReviewPatch, clearBlockers, closeBlockers, conceptAddBlock, conceptsOf, decisionAssetOptions,
   decisionFromDraft, getCreativeSeed, isBriefOwner, latestResult, moveToConceptBlockers, personaOptions, positioningReturn, submitBrief,
-  resultsPatch, segmentOptions, sidesFor, simulateCells, simulateStatementCell, testFromDraft, winnerOf,
+  resultsPatch, segmentOptions, sidesFor, simulateCells, simulateStatementCell, testFromDraft, validateTestDraft, winnerOf,
   type BriefActor, type BriefDraft, type BriefSide, type ConceptDraft, type CreativeAsset, type CreativeBrief, type CreativeConcept,
   type CreativeTest, type DecisionDraft, type SimulatedShape, type TestDraft,
 } from "@/data/enterprise/creative";
@@ -41,6 +41,7 @@ import { canSeeBudgetLine } from "@/lib/budgetAccess";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useCreativeEnv() {
   const seed = getCreativeSeed();
@@ -71,7 +72,7 @@ export function useCreativeEnv() {
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
   /* The signed-in person, so one of two people in a role acts as themselves (WF-002). */
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   const actor = useMemo<BriefActor>(
     () => ({ role, brandIds: me?.brandIds ?? [], agencyCampaignIds: agencyScopeForRole(db, role)?.campaignIds ?? null }),
@@ -171,7 +172,7 @@ export function useCreativeEnv() {
 
   /** Empty once the brief has moved. Otherwise why it could not. */
   const moveToConcept = (brief: CreativeBrief): string[] => {
-    const blockers = moveToConceptBlockers(brief, claims.records);
+    const blockers = moveToConceptBlockers(brief, claims.records, undefined, role);
     if (blockers.length === 0) {
       briefs.updateIn(brief.id, { stage: "Concept" });
       /* WF-002 step 4: the brand's creative team hears the brief is theirs. */
@@ -266,6 +267,8 @@ export function useCreativeEnv() {
   };
 
   const launchTest = (brief: CreativeBrief, draft: TestDraft): string => {
+    /* Report R32: the rule is re-read at the write, so no path launches past it. */
+    if (Object.values(validateTestDraft(draft)).some(Boolean)) return "";
     const name = `${draft.type} test: ${brief.title}`;
     const id = tests.createIn(testFromDraft(draft, { name, brandId: brief.brandId, briefId: brief.id, side: brief.side }, actorId), "CTS-");
     for (const conceptId of draft.conceptIds) concepts.updateIn(conceptId, { status: "In test" });
@@ -273,7 +276,7 @@ export function useCreativeEnv() {
   };
 
   const launchPositioningTest = (record: ConceptTest, draft: TestDraft): string =>
-    tests.createIn(
+    Object.values(validateTestDraft(draft, { standalone: true })).some(Boolean) ? "" : tests.createIn(
       testFromDraft(draft, {
         name: `Concept test: ${record.positioningId}`,
         brandId: record.brandId,

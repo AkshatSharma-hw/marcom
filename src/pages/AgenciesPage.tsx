@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Briefcase, ShieldCheck } from "lucide-react";
+import { Briefcase, Plus, ShieldCheck } from "lucide-react";
 
 import { AgencyRecordDialog } from "@/components/agencies/AgencyRecordDialog";
 import { FeesTab } from "@/components/agencies/FeesTab";
@@ -33,6 +33,8 @@ const TABS = ["roster", "workload", "scorecards", "fees", "renewals", "tasks"] a
 type TabId = (typeof TABS)[number];
 
 const isTab = (value: string | null): value is TabId => TABS.includes(value as TabId);
+/** The dialog state for a new agency, beside the id of one being edited. */
+const NEW_AGENCY = "__new";
 
 export default function AgenciesPage() {
   return (
@@ -99,6 +101,10 @@ function AgenciesPageContent() {
           <PageHeader
             title="Agencies"
             description={`External agency partners, their contracts, scorecards and fees. Scope: ${env.scopeLabel}`}
+            actions={env.canAdd ? (
+              /* Report R63: onboarding starts here; the new agency is under review until procurement enters its contract. */
+              <Button size="sm" onClick={() => setEditing(NEW_AGENCY)}><Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Add agency</Button>
+            ) : undefined}
           />
 
           {/* Scoped external access callout */}
@@ -175,6 +181,7 @@ function AgenciesPageContent() {
           {editingRecord && (
             <AgencyRecordDialog key={editingRecord.id} env={env} record={editingRecord} onClose={() => setEditing(null)} />
           )}
+          {editing === NEW_AGENCY && <AgencyRecordDialog key={NEW_AGENCY} env={env} record={null} onClose={() => setEditing(null)} />}
         </div>
       )}
     </>

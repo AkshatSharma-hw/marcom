@@ -45,12 +45,13 @@ import type { SectionTone } from "@/components/platform/SectionHeading";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { ErrorBoundary } from "@/components/marcomm/ErrorBoundary";
 
-import { useLiveDB } from "@/data/useLiveDB";
+import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
+import { EXECUTION_COLLECTIONS, getExecutionSeed, type ExecutionRecord } from "@/data/enterprise/execution";
+import { campaignsAtRiskWatch } from "@/data/selectors/atRiskWatch";
 import { useOpenApprovals } from "@/components/approvals/useOpenApprovals";
 import { kpiResults, kpiStatusCounts, kpiStatusRows } from "@/data/selectors/kpiStatus";
 import {
   applyScope,
-  atRiskCampaigns,
   campaignKpiIds,
   campaignsInScope,
   kpiAttainment,
@@ -323,21 +324,27 @@ function BoardPackContent() {
   /* The rating is the health rule's; its budget-burn reason quotes the book (XC-007),
      as the campaign page and the Command center at-risk card do. */
   const showBudgetMoney = canSeeBudgetLine(role);
+  /* DASH-002: the Command center's at-risk list, late campaigns included, so the risk watch
+     counts what the dashboard card counts (src/data/selectors/atRiskWatch.ts). */
+  const executionRecords = useHeldCollection<ExecutionRecord>(EXECUTION_COLLECTIONS.records, getExecutionSeed().records);
   const atRisk = useMemo(
     () =>
-      atRiskCampaigns(db, scope).map(({ campaign, health }) => ({
+      campaignsAtRiskWatch(db, scope, executionRecords.records, TODAY).map(({ campaign, health, late }) => ({
         campaign,
         health: {
           ...health,
-          reasons: reasonsWithBookBurn(
-            health.reasons,
-            campaignBurn(budgetBookEnv.book, campaign.id),
-            health.scheduleProgress,
-            showBudgetMoney ? fmtCurrency : null,
-          ),
+          reasons: [
+            ...late,
+            ...reasonsWithBookBurn(
+              health.reasons,
+              campaignBurn(budgetBookEnv.book, campaign.id),
+              health.scheduleProgress,
+              showBudgetMoney ? fmtCurrency : null,
+            ),
+          ],
         },
       })),
-    [db, scope, budgetBookEnv.book, showBudgetMoney],
+    [db, scope, executionRecords.records, budgetBookEnv.book, showBudgetMoney],
   );
   const ragByCampaignId = useMemo(
     () => new Map(atRisk.map(({ campaign, health }) => [campaign.id, health.rag])),
@@ -922,7 +929,7 @@ function BoardPackContent() {
                             )}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {item.approval ? stageName(item.approval.workflowStageId) : "Campaign asset approval"}
+                        {item.approval ? (item.approval.stageLabel ?? stageName(item.approval.workflowStageId)) : "Campaign asset approval"}
                       </TableCell>
                       <TableCell className="text-muted-foreground">
                         {stakeholderName(item.approverStakeholderId)}

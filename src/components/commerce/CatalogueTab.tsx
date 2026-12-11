@@ -18,14 +18,18 @@ import { fmtCost, moneyHint } from "@/data/enterprise/channels";
 import type { CatalogueItem, CatalogueRule, ExcludedItem } from "@/data/enterprise/commerce";
 import { fmtCount } from "@/data/enterprise/personas";
 import { plural } from "@/lib/format";
+import { PriceChangesList } from "@/components/pricing/PriceChangesList";
 import { PriceDialog, RuleDialog } from "./CatalogueDialogs";
 import { ItemDetailSheet } from "./ItemDetailSheet";
 import { ScopeEmpty } from "./shared";
 import type { CommerceEnv } from "./useCommerceEnv";
 
-function Price({ item }: { item: CatalogueItem }) {
-  if (item.price === null) return <span className="text-destructive">No price</span>;
-  return <span title={moneyHint(item.price, item.currency)}>{fmtCost(item.price, item.currency)}</span>;
+function Price({ env, item }: { env: CommerceEnv; item: CatalogueItem }) {
+  /* Report R05: a price waiting on its decider says so beside the price it keeps until then. */
+  const waiting = env.waitingPriceFor(item.id);
+  const pending = waiting && <span className="ml-1 text-xs text-muted-foreground">({waiting.id} waits on the {waiting.routedRole})</span>;
+  if (item.price === null) return <span className="text-destructive">No price{pending}</span>;
+  return <span title={moneyHint(item.price, item.currency)}>{fmtCost(item.price, item.currency)}{pending}</span>;
 }
 
 export function CatalogueTab({ env }: { env: CommerceEnv }) {
@@ -80,7 +84,7 @@ export function CatalogueTab({ env }: { env: CommerceEnv }) {
     { key: "sku", label: "SKU", cell: sku, sort: (i) => i.sku, csv: (i) => i.sku },
     { key: "product", label: "Product", cell: product, sort: product, csv: product },
     { key: "brand", label: "Brand", cell: brand, sort: brand, csv: brand },
-    { key: "price", label: "Price", right: true, money: (i) => i.currency, moneyDigits: 2, cell: (i) => <Price item={i} />, sort: (i) => i.price ?? -1, csv: (i) => i.price ?? "No price" },
+    { key: "price", label: "Price", right: true, money: (i) => i.currency, moneyDigits: 2, cell: (i) => <Price env={env} item={i} />, sort: (i) => i.price ?? -1, csv: (i) => i.price ?? "No price" },
     { key: "stock", label: "Stock", right: true, cell: (i) => fmtCount(i.stock), sort: (i) => i.stock, csv: (i) => i.stock },
     { key: "sent", label: "Goes to", cell: sentTo, sort: sentTo, csv: sentTo },
     {
@@ -172,6 +176,22 @@ export function CatalogueTab({ env }: { env: CommerceEnv }) {
           columns={itemColumns}
           text={(i) => [i.name, i.sku, product(i), brand(i)].join(" ")}
           empty={<ScopeEmpty title="This scope has no offers. The catalogue lists each brand's products and offers." />}
+        />
+      </Panel>
+
+      {/* Report R05: every marketplace price change, applied or waiting, and who decided it. */}
+      <Panel
+        title="Price changes"
+        note="A price inside its SKU's band applies at once. One outside the band, or a step above the limit, waits for the VP of Brand. Each change is kept here."
+        action={<CountChip>{plural(env.priceChanges.filter((c) => c.status === "Waiting").length, "waiting change")}</CountChip>}
+      >
+        <PriceChangesList
+          id="commerce-price-changes"
+          changes={env.priceChanges}
+          personName={env.personName}
+          canDecide={env.canDecidePrice}
+          refusalFor={env.priceRefusalFor}
+          onDecide={env.write.decidePrice}
         />
       </Panel>
 

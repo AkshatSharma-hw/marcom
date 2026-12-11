@@ -4,7 +4,7 @@
  * functions return to the store.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { businessModelOf, getEnterpriseDB } from "@/data/enterprise";
 import { BRAND_COLLECTIONS, getBrandMarketSeed } from "@/data/enterprise/brandMarket";
@@ -13,12 +13,12 @@ import {
 } from "@/data/enterprise/channelCreative";
 import {
   DXP_COLLECTIONS, backToDraftNotice, canCreateEntries, canEditEntries, canEditEntry, canEditMetadata, canEditModels, canMakeMove, createdLog, dxpTiles, editorFor, entryFromDraft,
-  entryInScope, getDxpSeed, heldByCheck, moveNoteProblem, reviewHold, roleTiles, sentForReviewNotice, moveRefusal, needsChangeNote, nextEntryId, openFailures, pageFor, pageFromEntry, publishCheck, publishWrites,
+  entryInScope, getDxpSeed, searchDataOf, heldByCheck, moveNoteProblem, reviewHold, roleTiles, sentForReviewNotice, moveRefusal, needsChangeNote, nextEntryId, openFailures, pageFor, pageFromEntry, publishCheck, publishWrites,
   saveWrites, scheduleNote, stateChange, validateSchedule, withdrawWrites,
   type ContentTypeDef, type DeliveryRecord, type EntryDraft, type EntryForm, type LiveVersion, type PageRecord,
   type PublishCheck, type RoleNoteContext, type ScheduleRecord, type StateChange,
 } from "@/data/enterprise/dxp";
-import { scopedBrandIds, type RuleRecord } from "@/data/enterprise/guardrails";
+import { scopedBrandIds, type ClaimRecord, type RuleRecord } from "@/data/enterprise/guardrails";
 import { scopeText } from "@/data/enterprise/programs";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
@@ -28,6 +28,8 @@ import { useScope } from "@/lib/scope";
 import { useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
 import { routablePeople } from "@/data/enterprise/access";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
+import { useDemoFlag } from "@/data/useDemoFlag";
 
 const NO_ROLE_FOR_MOVE = "Your role cannot make this move.";
 
@@ -55,15 +57,19 @@ export function useDxpEnv() {
   const deliveries = useHeldCollection<DeliveryRecord>(DXP_COLLECTIONS.deliveries, seed.deliveries);
   const schedules = useHeldCollection<ScheduleRecord>(DXP_COLLECTIONS.schedules, seed.schedules);
   const rules = useHeldCollection<RuleRecord>(BRAND_COLLECTIONS.rules, market.rules);
+  /* R51: the publish check reads the claim library, so a pending claim cannot go live. */
+  const claims = useHeldCollection<ClaimRecord>(BRAND_COLLECTIONS.claims, market.claims);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
-  /* FR-6.2.04. One-shot and session only: the next delivery fails, then it clears. */
-  const [failNext, setFailNext] = useState(false);
+  /* FR-6.2.04. One-shot: the next delivery fails, then it clears. ADMIN-002: set only from
+     Administration > Demo controls, so it is shared, not this page's own state. */
+  const failFlag = useDemoFlag("dxp-fail-next");
+  const failNext = failFlag.on;
+  const setFailNext = failFlag.set;
 
   /* DXP-001: the signed-in person, when there is one for the role, so notices reach the right author. */
   const actorId =
-    db.stakeholders.find((s) => s.id === userId && s.role === role)?.id ??
-    db.stakeholders.find((s) => s.role === role)?.id ??
+    signedInPersonIn(db.stakeholders, role, userId)?.id ??
     db.stakeholders[0].id;
   const allowed = useMemo(
     () => scopedBrandIds({ brandId, businessUnitId, regionId }, db.campaigns),
@@ -87,6 +93,7 @@ export function useDxpEnv() {
       page,
       rules: rules.records,
       entries: entries.records,
+      claims: claims.records,
     });
   const checkOf = (entry: ContentEntry): PublishCheck => checkFor(entry, entry.fields, pageOf(entry));
 
@@ -203,6 +210,7 @@ export function useDxpEnv() {
       failNext,
       actorId,
       editorId: editorFor(entry.brandId, db.stakeholders),
+      page: pageOf(entry),
     });
     writes.deliveries.forEach((row) => deliveries.createIn(row));
     writes.alerts.forEach((alert) => notifications.createIn(alert));
@@ -213,7 +221,7 @@ export function useDxpEnv() {
     if (writes.entryPatch) entries.updateIn(entryId, writes.entryPatch);
     if (writes.log) logMove(writes.log);
     if (writes.clearSchedule) dropSchedule(entryId);
-    setFailNext(false);
+    if (failNext) setFailNext(false);
     return { delivered: writes.live !== null, version: writes.deliveries[0].version };
   };
 
@@ -238,7 +246,12 @@ export function useDxpEnv() {
     scopeLabel: scopeText({ brandId, businessUnitId, regionId }, db),
     /* DXP-007: the role's own work first, then the module's tiles. */
     tiles: [
-      ...roleTiles({ role, actorId, entries: scopedEntries, log: stateLog.records, live: scopedLive, pageOf, checkOf }),
+      ...roleTiles({
+        role, actorId, entries: scopedEntries, log: stateLog.records, live: scopedLive, pageOf, checkOf,
+        /* DXP-007: the SEO Manager's search tiles cover the brands in scope. */
+        brandIds: db.brands.filter((b) => !allowed || allowed.has(b.id)).map((b) => b.id),
+        search: searchDataOf(),
+      }),
       ...dxpTiles({ entries: scopedEntries, live: scopedLive, deliveries: scopedDeliveries }),
     ],
     canEdit: canEditEntries(role),

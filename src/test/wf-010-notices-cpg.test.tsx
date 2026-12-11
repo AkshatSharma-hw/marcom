@@ -135,11 +135,15 @@ describe('WF-010 notices, rule by rule', () => {
 
   it('ADT-007: the Paid Media Manager pauses and retries on its brands only, and does not start an upload', () => {
     const silk = adtech.lines.find((l) => l.brandId === 'BRD-005') as MediaLine;
+    /* Report R19 (merged) seats Glow Pure on the Paid Media Manager, so a brand it does not
+       hold is now Hearth Tea (BRD-003). */
     const glow = adtech.lines.find((l) => l.brandId === 'BRD-002') as MediaLine;
+    const hearth = adtech.lines.find((l) => l.brandId === 'BRD-003') as MediaLine;
     expect(canPauseLine(accessOf(paidMedia), silk)).toBe(true);
-    expect(canPauseLine(accessOf(paidMedia), glow)).toBe(false);
+    expect(canPauseLine(accessOf(paidMedia), glow)).toBe(true);
+    expect(canPauseLine(accessOf(paidMedia), hearth)).toBe(false);
     expect(canRetryUpload(accessOf(paidMedia), SPARKLE)).toBe(true);
-    expect(canRetryUpload(accessOf(paidMedia), 'BRD-002')).toBe(false);
+    expect(canRetryUpload(accessOf(paidMedia), 'BRD-003')).toBe(false);
     expect(canUploadAudience(accessOf(paidMedia), SPARKLE)).toBe(false);
     const paused = pauseLine({ line: { ...silk, status: 'Active' }, reason: 'Creative refresh is late.', access: accessOf(paidMedia), actorId: paidMedia.id, people, existingIds: [], at: DEMO_NOW_ISO });
     expect(paused.ok).toBe(true);
@@ -268,6 +272,8 @@ describe('WF-010 notices on the pages', () => {
 
     mountPage(AttributionPage, '/attribution?tab=run', signInAs(cmo));
     fireEvent.click(await screen.findByRole('button', { name: 'Approve run' }));
+    /* Report R39: the decision is confirmed, beside Request changes and Reject. */
+    fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(storedRows<MmmRun>(ATTRIBUTION_COLLECTIONS.runs).some((r) => r.status === 'Approved' && r.approvedBy === cmo.id && r.ranAt.startsWith('2026-10-30'))).toBe(true));
     const approved = storedRows<MmmRun>(ATTRIBUTION_COLLECTIONS.runs).find((r) => r.approvedBy === cmo.id && r.ranAt.startsWith('2026-10-30')) as MmmRun;
     const message = `MMM run of Oct 30 for ${brandName(approved.brandId)} was approved by Chief Marketing Officer, Meridian. It is ready to publish.`;

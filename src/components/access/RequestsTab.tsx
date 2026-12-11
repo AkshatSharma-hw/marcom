@@ -14,8 +14,10 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Textarea } from "@/components/ui/textarea";
 import type { GrantLevel } from "@/data/enterprise/access";
 import {
-  HR_ROLE, REQUEST_FOR_ANYONE_ROLES, SECURITY_ROLE, requestRefusal, validateRequest, type AccessRequest, type RequestDraft,
+  HR_ROLE, REQUEST_FOR_ANYONE_ROLES, SECURITY_ROLE, requestRefusal, validateAgencyUserDraft, validateRequest,
+  type AccessRequest, type AgencyUserDraft, type RequestDraft,
 } from "@/data/enterprise/accessReview";
+import { Input } from "@/components/ui/input";
 import { useRole } from "@/lib/rbac";
 import { viewOnlyLine } from "@/lib/viewAs";
 import { RequestSheet } from "./RequestSheet";
@@ -94,8 +96,68 @@ function RequestDialog({ env, onClose }: { env: AccessEnv; onClose: () => void }
   );
 }
 
+const BLANK_AGENCY_USER: AgencyUserDraft = { agencyId: "", name: "", email: "", brandId: "", reason: "" };
+
+/**
+ * Report R63. A person at an agency who is not yet in the app: their agency, name, work
+ * email and the one contracted brand they work on. HR then security decide, as for any
+ * scope; an agency with no contract, or a brand outside it, is refused.
+ */
+function AgencyUserDialog({ env, onClose }: { env: AccessEnv; onClose: () => void }) {
+  const [draft, setDraft] = useState<AgencyUserDraft>(BLANK_AGENCY_USER);
+  const [tried, setTried] = useState(false);
+  const errors = tried ? validateAgencyUserDraft(draft) : {};
+  const agency = env.agencies.find((a) => a.id === draft.agencyId);
+
+  const submit = () => {
+    setTried(true);
+    if (Object.keys(validateAgencyUserDraft(draft)).length > 0) return;
+    if (env.raiseAgencyUserRequest(draft)) onClose();
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader><DialogTitle>Request an agency user</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          <ErrorSummary errors={errors} />
+          <PickList
+            label="Agency"
+            value={draft.agencyId}
+            onChange={(agencyId) => setDraft({ ...draft, agencyId, brandId: "" })}
+            options={env.agencies.map((a) => ({ value: a.id, label: `${a.name} (${a.status}${a.contractReference ? "" : ", no contract"})` }))}
+            hint="The agency's people reach only the brands its contract names, and nothing while it has no contract or is inactive."
+            error={errors.agencyId}
+          />
+          <Field id="agency-user-name" label="Full name" error={errors.name}>
+            <Input id="agency-user-name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          </Field>
+          <Field id="agency-user-email" label="Work email" error={errors.email}>
+            <Input id="agency-user-email" type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} />
+          </Field>
+          <PickList
+            label="Brand"
+            value={draft.brandId}
+            onChange={(brandId) => setDraft({ ...draft, brandId })}
+            options={env.db.brands.map((b) => ({ value: b.id, label: `${b.name}${agency && !agency.scope.some((l) => l.brandId === b.id) ? " (outside the contract)" : ""}` }))}
+            error={errors.brandId}
+          />
+          <Field id="agency-user-reason" label="Reason" error={errors.reason}>
+            <Textarea id="agency-user-reason" value={draft.reason} onChange={(e) => setDraft({ ...draft, reason: e.target.value })} />
+          </Field>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={submit}>Raise request</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function RequestsTab({ env }: { env: AccessEnv }) {
   const [open, setOpen] = useState(false);
+  const [onboarding, setOnboarding] = useState(false);
   /* View state only: which queue card is chosen, and which request's detail is open. */
   const [queue, setQueue] = useState<Queue>("all");
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -111,7 +173,10 @@ export function RequestsTab({ env }: { env: AccessEnv }) {
   const countIn = (q: Exclude<Queue, "all">) => rows.filter((r) => queueOf(r) === q).length;
   const detail = rows.find((r) => r.id === detailId);
   const requestButton = env.canRequest ? (
-    <Button size="sm" onClick={() => setOpen(true)}><Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Request access</Button>
+    <span className="flex flex-wrap gap-2">
+      <Button size="sm" onClick={() => setOpen(true)}><Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Request access</Button>
+      <Button size="sm" variant="outline" onClick={() => setOnboarding(true)}><Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />Request an agency user</Button>
+    </span>
   ) : undefined;
 
   const columns: Column<AccessRequest>[] = [
@@ -200,13 +265,14 @@ export function RequestsTab({ env }: { env: AccessEnv }) {
               icon={KeyRound}
               title="No access requests"
               hint="Requests for a brand, business unit or region appear here until HR and security decide them."
-              action={env.canRequest ? { label: "Request access", onClick: () => setOpen(true) } : undefined}
+              actionSlot={requestButton}
             />
           }
           actions={requestButton}
         />
       )}
       {open && <RequestDialog env={env} onClose={() => setOpen(false)} />}
+      {onboarding && <AgencyUserDialog env={env} onClose={() => setOnboarding(false)} />}
       {detail && <RequestSheet env={env} request={detail} onClose={() => setDetailId(null)} />}
       {rejecting && (
         <DecisionConfirm

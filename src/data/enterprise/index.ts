@@ -93,7 +93,10 @@ function build(pack: DemoPackId): EnterpriseDB {
     cascadeNodes: withUnitOwners(buildCascade(db), pack),
     intakeRequests: buildIntakeRequests(db, strategyGoals, modelOf, strategyFocusAreas).map((r) => {
       const storeId = r.ideaId ? STORE_OF_IDEA[pack]?.[r.ideaId] : undefined;
-      return storeId ? { ...r, storeId } : r;
+      /* Report R59: a request carries the market of the idea it came from, so a market's
+         roles see their market's requests and not another's (India roles, no Brazil requests). */
+      const regionId = r.ideaId ? db.ideas.find((i) => i.id === r.ideaId)?.regionId : undefined;
+      return { ...r, ...(storeId ? { storeId } : {}), ...(regionId ? { regionIds: [regionId] } : {}) };
     }),
     ...(profile.tradeAccounts ? { tradeAccounts: profile.tradeAccounts } : {}),
   };

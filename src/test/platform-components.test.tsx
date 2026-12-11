@@ -14,7 +14,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ListCardHeader } from '@/components/automation/detailKit';
-import { StatusBadge, statusTone } from '@/components/marcomm/StatusBadge';
+import { StatusBadge } from '@/components/marcomm/StatusBadge';
+import { statusTone } from '@/components/marcomm/statusTone';
 import { ExternalSourcesStrip } from '@/components/marcomm/ExternalData';
 import { KpiTile } from '@/components/marcomm/KpiTile';
 import { PageHeader } from '@/components/marcomm/PageHeader';
@@ -40,8 +41,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { CHART_DESTRUCTIVE, CHART_PRIMARY, CHART_SERIES, CHART_SUCCESS, CHART_WARNING } from '@/lib/chartPalette';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
-import { DataProvider } from '@/store/DataStore';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import { DataProvider } from '@/store/DataProvider';
 
 const inRouter = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
 const bar = (id: string) => document.querySelector<HTMLElement>(`[data-gantt-bar="${id}"]`);

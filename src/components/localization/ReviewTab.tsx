@@ -134,15 +134,15 @@ function ReviewPanel({ env, task }: { env: LocalizationEnv; task: TranslationTas
 
         {mayDecide ? (
           <>
-            <Field id="loc-review-comment" label="Comment" error={commentError} hint="Required to return. Optional to approve.">
+            <Field id="loc-review-comment" label="Comment" error={commentError} hint="Required to request changes. Optional to approve.">
               <Textarea id="loc-review-comment" rows={3} value={comment} onChange={(e) => setComment(e.target.value)} />
             </Field>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" disabled={mine.length === 0} onClick={approve}>
-                <CheckCircle2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> {finishes ? "Approve" : "Pass my checks"}
+                <CheckCircle2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Approve
               </Button>
               <Button size="sm" variant="outline" onClick={sendBack}>
-                <Undo2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Return with comment
+                <Undo2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Request changes
               </Button>
             </div>
           </>

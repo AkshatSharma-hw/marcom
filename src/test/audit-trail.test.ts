@@ -37,12 +37,8 @@ import {
   parseAuditLog,
   type AuditDraft,
 } from '@/lib/auditTrail';
-import {
-  DataProvider,
-  useAuditRecords,
-  useCollection,
-  useAuditTrail,
-} from '@/store/DataStore';
+import { useAuditRecords, useCollection, useAuditTrail } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { RoleProvider } from '@/lib/rbac';
 import { activeDemoPackId } from '@/lib/demoPack';
 import { overlayStakeholders } from '@/data/enterprise/accessUsers';
@@ -252,24 +248,18 @@ describe('appendAudit', () => {
     expect(nextAuditSequence(log)).toBe(6);
   });
 
-  it('trims the oldest entries at the cap and records that it did', () => {
+  it('R09: never drops an entry, even past the old storage cap', () => {
     let log: AuditRecord[] = [];
-    for (let i = 0; i < AUDIT_CAP; i += 1) {
+    for (let i = 0; i <= AUDIT_CAP; i += 1) {
       log = appendAudit(log, draft({ detail: `entry ${i}` }));
     }
-    const oldestBefore = log[0].id;
-    log = appendAudit(log, draft({ detail: 'the one that overflows' }));
+    const oldest = log[0].id;
+    log = appendAudit(log, draft({ detail: 'one more' }));
 
-    expect(log).toHaveLength(AUDIT_CAP);
-    // The trim came off the front, never the middle or the end.
-    expect(log.some((r) => r.id === oldestBefore)).toBe(false);
-    expect(log.some((r) => r.detail === 'the one that overflows')).toBe(true);
-
-    // ...and the drop is itself an entry, not a silent loss.
-    const marker = log[log.length - 1];
-    expect(marker.action).toBe('auditTrail.trimmed');
-    expect(marker.detail).toContain('Trimmed 2 oldest entries');
-    expect(marker.entityId).toBe(marker.id);
+    expect(log).toHaveLength(AUDIT_CAP + 2);
+    expect(log[0].id).toBe(oldest);
+    expect(log.some((r) => r.action === 'auditTrail.trimmed')).toBe(false);
+    expect(log[log.length - 1].detail).toBe('one more');
   });
 
   it('exports no way to edit or remove a single entry', () => {

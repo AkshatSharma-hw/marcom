@@ -91,11 +91,13 @@ import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { agencyScopeForRole } from '@/lib/agencyScope';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import { ConnectorsControls } from '@/components/admin/DemoControls';
 import ConnectorsPage from '@/pages/ConnectorsPage';
 import { ATTRIBUTION_MODELS, attributeCampaign, campaignConversionTotal, deriveTouchpoints } from '@/services/attribution';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));

@@ -145,7 +145,8 @@ describe('CAL-003: a read-only event panel for roles without Events', () => {
     const panel = within(screen.getByTestId('event-panel'));
     expect(panel.getByText('Silk Hair sampling days')).toBeInTheDocument();
     expect(panel.getByText('Bazaar Square stores, Mumbai and Pune')).toBeInTheDocument();
-    expect(panel.getByText('Campaign Manager, Meridian Marketing')).toBeInTheDocument();
+    /* EVT-004: the Trade Events Manager owns the trade events. */
+    expect(panel.getByText('Trade Events Manager, Meridian')).toBeInTheDocument();
     expect(panel.getByText('Dates')).toBeInTheDocument();
     expect(panel.getByText('Campaign')).toBeInTheDocument();
     expect(screen.queryByText('This area is restricted')).toBeNull();

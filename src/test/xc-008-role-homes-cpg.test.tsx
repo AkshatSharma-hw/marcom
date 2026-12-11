@@ -88,7 +88,8 @@ describe('XC-008: each role lands on its own home', () => {
 
   it('a home on the Command center that the role\'s rights do not open is not forced: the VPs and the Regional Retail Manager keep their page, with the home on top', () => {
     for (const role of ['VP of Brand', 'VP of Digital Marketing', 'VP of Retail', 'Regional Retail Manager'] as AppRole[]) {
-      expect(HOME_OF[role]?.route).toBe('/dashboard');
+      /* Decided: no Command center right is granted, so the home names their own landing page. */
+      expect(HOME_OF[role]?.route).toBe(homeRouteOf(role));
       expect(canReachPath(role, '/dashboard'), role).toBe(false);
     }
     expect(homeRouteOf('VP of Brand')).toBe('/strategy');

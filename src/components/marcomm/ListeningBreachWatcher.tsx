@@ -9,27 +9,31 @@
 
 import { useEffect, useRef } from "react";
 
+import { routablePeople } from "@/data/enterprise/access";
 import {
   breachNoticesDue,
+  escalationWatcherIds,
   getListeningSeed,
   type Escalation,
 } from "@/data/enterprise/listening";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function ListeningBreachWatcher() {
   const escalations = useCollection<Escalation>("listening.escalations", getListeningSeed().escalations);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const noticed = useRef(new Set<string>());
 
-  useEffect(() => {
-    for (const notice of breachNoticesDue(escalations.records, notifications.records)) {
+  useEffect(() => runAsSystem(() => {
+    /* LIST-003: the crisis watcher gets its own copy of a missed target. */
+    const people = routablePeople();
+    for (const notice of breachNoticesDue(escalations.records, notifications.records, undefined, (e) => escalationWatcherIds(e, people))) {
       if (noticed.current.has(notice.id)) continue;
       noticed.current.add(notice.id);
       notifications.createIn(notice);
     }
-  }, [escalations.records, notifications]);
+  }), [escalations.records, notifications]);
 
   return null;
 }

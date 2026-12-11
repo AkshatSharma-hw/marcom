@@ -48,7 +48,7 @@ import { entryReviewQueue, reviewHold } from "@/data/enterprise/dxp";
 import { usePlanFlow } from "@/components/planning/usePlanFlow";
 import { DATA_COLLECTIONS, getCustomerDataSeed } from "@/data/enterprise/customerData";
 import {
-  CONFIG_APPROVER_ROLES, CONFIG_CHANGE_COLLECTION, configApprovedNotices, configRecordOwner, decideConfigChange, decideLeadReview, leadDecisionBlock,
+  CONFIG_APPROVER_ROLES, CONFIG_CHANGE_COLLECTION, configApprovedNotices, configRecordOwner, configRejectedNotice, decideConfigChange, decideLeadReview, leadDecisionBlock,
   type ConfigChange, type LeadReview,
 } from "@/data/enterprise/orgApproval";
 import { getPlanningSeed, planningRights, unitOfFocusArea, type PlanRequest, type WeightSet } from "@/data/enterprise/planning";
@@ -79,6 +79,7 @@ import { fmtDate, fmtStamp } from "@/lib/format";
 import { HELD_CURRENCY, fmtMoneyIn } from "@/lib/money";
 import { useRole, useViewOnlyLine } from "@/lib/rbac";
 import { useCollection, type Collection, type StoreRecord } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 interface LeadRow {
   key: string;
@@ -514,13 +515,18 @@ function ConfigQueue({ actorId, personName }: { actorId: string; personName: (id
     const outcome = decideConfigChange(change, decision, { id: actorId, role }, note, DEMO_NOW_ISO);
     if (outcome.ok === false) return void toast.error(outcome.error);
     changes.updateIn(change.id, outcome.patch);
-    if (decision === "Rejected") return void toast.success(`${change.id} rejected. The live setting stays as it was.`);
+    const known = new Set(notifications.records.map((n) => n.id));
+    if (decision === "Rejected") {
+      /* XC-001: the person who raised it sees the reason, as the confirm promised. */
+      const notice = configRejectedNotice({ change, approver: { id: actorId, name: personName(actorId) }, note, at: DEMO_NOW_ISO });
+      if (notice && !known.has(notice.id)) notifications.createIn(notice);
+      return void toast.success(`${change.id} rejected. The live setting stays as it was.`);
+    }
     const target = targets[change.collectionId];
     /* XC-020, AUTO-004: the record's owner and whoever raised it hear that it was approved. */
     const before = change.recordId ? target?.records.find((r) => r.id === change.recordId) : undefined;
     const ownerId = configRecordOwner(change.area, before ?? change.patch, people);
     const notices = configApprovedNotices({ change, record: before, ownerId, approver: { id: actorId, name: personName(actorId) }, at: DEMO_NOW_ISO });
-    const known = new Set(notifications.records.map((n) => n.id));
     notices.filter((n) => !known.has(n.id)).forEach((n) => notifications.createIn(n));
     if (change.recordId === "") target?.createIn(change.patch as Omit<StoreRecord, "id">);
     else if (change.patch.removed === true) target?.removeFrom(change.recordId);
@@ -868,8 +874,8 @@ function ClaimQueue({ personName }: { personName: (id: string) => string }) {
 
 export function OrgQueue() {
   const db = useLiveDB();
-  const { role } = useRole();
-  const me = db.stakeholders.find((s) => s.role === role);
+  const { role, userId } = useRole();
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? "";
   const personName = (id: string) => db.stakeholders.find((s) => s.id === id)?.name ?? id;
   return (

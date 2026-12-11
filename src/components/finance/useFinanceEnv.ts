@@ -12,15 +12,15 @@ import {
 import {
   FINANCE_COLLECTIONS, budgetLineInScope, canApproveBudgetLine, canReleaseCancelled, cancelledRelease, canDecideTotal, canEditBudgetLine,
   canEditForecast, canEditRules, canManageActuals, canPostReserveSpend, canSettleReservePosting, canProposeMove, canProposeTotal, canRunReconciliation,
-  canSetAllocations, forecastLine, forecastTotal, getFinanceSeed, liveLines, lineFlags, moveInScope, planningRevenue,
-  reservePosition, reserveTotals, seesEnterpriseFigures, standingPct, totalBenchmark, totalFromPct,
+  canSetAllocations, forecastLine, forecastTotal, getFinanceSeed, liveLines, lineFlags, moveInScope, standingTotal,
+  reservePosition, reserveTotals, seesEnterpriseFigures, totalBenchmark,
   brandPosition, categoryTotals,
   type BrandAllocation, type BudgetLine, type BudgetMove, type ForecastRow, type ReallocationRule,
   type ReconciliationRun, type ReserveInput, type ReserveSpend, type SpendSources, type TotalChange,
 } from "@/data/enterprise/finance";
 import { LOOP_COLLECTIONS, getLoopSeed, type LoopTest } from "@/data/enterprise/loop";
 import {
-  getPlanningSeed, type PlanLine, type PlanningSettings, type SapSync,
+  YEAR_TO_DATE, getPlanningSeed, toleranceFor, type PlanLine, type PlanningSettings, type SapSync,
 } from "@/data/enterprise/planning";
 import { POOL_COLLECTION, getProgramsSeed, scopeText, type PoolEntry, type ProgramScope } from "@/data/enterprise/programs";
 import { ENTERPRISE_CURRENCY, currencyOf } from "@/data/enterprise/scorecard";
@@ -29,6 +29,7 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 const NO_OVERRIDES: CascadeOverride[] = [];
 
@@ -42,7 +43,7 @@ export function useFinanceEnv() {
   const { channels: register } = getChannelCreativeSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<ProgramScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -71,7 +72,7 @@ export function useFinanceEnv() {
   const mediaLines = useHeldCollection<MediaLine>(ADTECH_COLLECTIONS.lines, adtech.lines);
   const invoices = useHeldCollection<MediaInvoice>(ADTECH_COLLECTIONS.invoices, adtech.invoices);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   const held = me?.brandIds ?? [];
   const visibleBrands = visibleBrandIds(role, held, db.brands);
@@ -91,14 +92,14 @@ export function useFinanceEnv() {
     dailyFacts: adtech.dailyFacts,
     invoices: invoices.records,
     reserveSpends: reserveSpends.records,
-    tolerancePct: settings.records[0]?.tolerancePct ?? 0,
+    /* Report R27: the year to date reconciles at the tolerance its closed months closed on. */
+    tolerancePct: toleranceFor(settings.records[0], YEAR_TO_DATE),
     currencyOf: currencyOfBrand,
   };
 
   const overrideMap = new Map(overrides.records.map((o) => [o.id, o.target]));
-  const revenue = planningRevenue(edb.cascadeNodes, overrideMap);
-  const pct = standingPct(totalChanges.records);
-  const total = totalFromPct(revenue, pct);
+  /* Report R23: the total stands on the revenue the CFO approved it against, not the live model. */
+  const { revenue, liveRevenue, pct, total } = standingTotal(edb.cascadeNodes, overrideMap, totalChanges.records);
   const benchmark = totalBenchmark(db.benchmarks, revenue);
 
   const visibleLines = lines.filter((l) => visibleBrands.includes(l.brandId));
@@ -130,7 +131,7 @@ export function useFinanceEnv() {
     seed, edb, db, role, scope, me, actorId, held, visibleBrands, seesEnterprise,
     storedLines, allocations, totalChanges, forecast, rules, moves, runs, reserveSpends,
     planLines, syncs, settings, tests, pool, channelLines, splits, limits, signoffs, register, invoices,
-    lines, allMoves, sources, revenue, overrideMap, pct, total, benchmark, fiscalYear: seed.totalChanges[0].fiscalYear,
+    lines, allMoves, sources, revenue, liveRevenue, overrideMap, pct, total, benchmark, fiscalYear: seed.totalChanges[0].fiscalYear,
     scopedLines, scopedBrands, scopedMoves, scopedTests, forecastLines, forecastSum,
     reserveInput, reserveRows, reserveSum, positions, flagged, approvedInScope, directionOf,
     scopeCurrency,

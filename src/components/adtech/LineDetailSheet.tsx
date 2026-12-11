@@ -40,7 +40,7 @@ export function LineDetailSheet({ env, line, onClose }: { env: AdtechEnv; line: 
 
         <div className="mt-4 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            <LineStatusBadge status={line.status} />
+            <LineStatusBadge status={line.status} frozen={env.freezeOf(line)} />
             {monitor && <PaceBadge pace={monitor.pace} />}
           </div>
 

@@ -112,7 +112,7 @@ export function BudgetTab({ env, onSetUp }: { env: AdtechEnv; onSetUp: () => voi
       ),
     },
     { key: "spent", label: "Spent", right: true, money: currency, sort: (r) => env.budgetSort(r.spent), csv: (r) => env.budgetCsv(r.spent), cell: (r) => money(r, r.spent) },
-    { key: "status", label: "Status", sort: (r) => r.line.status, csv: (r) => r.line.status, cell: (r) => <LineStatusBadge status={r.line.status} /> },
+    { key: "status", label: "Status", sort: (r) => r.line.status, csv: (r) => r.line.status, cell: (r) => <LineStatusBadge status={r.line.status} frozen={env.freezeOf(r.line)} /> },
     {
       key: "change",
       label: "Budget change",

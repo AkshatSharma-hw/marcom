@@ -18,7 +18,9 @@ export function StartDateDialog({ env, role, onClose }: { env: PeopleEnv; role: 
     const found = startDateError(role, date);
     setError(found);
     if (found) return;
-    env.roles.updateIn(role.id, advancePatch(role, date));
+    const patch = advancePatch(role, date);
+    env.roles.updateIn(role.id, patch);
+    env.tellHiringMove(role, { ...role, ...patch });
     toast.success(`Start date set for ${role.title}`);
     onClose();
   };

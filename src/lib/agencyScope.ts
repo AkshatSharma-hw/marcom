@@ -23,9 +23,11 @@ import {
   pickableAssets,
   type ManagedAsset,
 } from "@/data/enterprise/channelCreative";
-import { getPackDB } from "@/data/seed";
+import { getPackDB, loadedPackIds } from "@/data/seed";
+import { TODAY } from "@/data/selectors/campaignSelectors";
+import { agencyAccessEnded, type AgencyAccessRecord } from "@/lib/agencyAccess";
 import type { AppRole, Asset, AssetStatus, SeedDB, Stakeholder } from "@/data/types";
-import { DEMO_PACKS, activeDemoPackId, type DemoPackId } from "@/lib/demoPack";
+import { activeDemoPackId, type DemoPackId } from "@/lib/demoPack";
 
 export interface AgencyScope {
   /** The resolved agency id, or null when no agency could be matched. */
@@ -37,6 +39,11 @@ export interface AgencyScope {
   activityIds: Set<string>;
   contentIds: Set<string>;
   assetIds: Set<string>;
+  /**
+   * Report R18. Set when the agency's access has ended (Inactive, no contract, past its
+   * exit date): every set above is then empty, and the shell shows why.
+   */
+  endedReason?: string;
 }
 
 /** Whether a role's data visibility is limited to its own agency's work. */
@@ -76,11 +83,11 @@ function resolveAgencyId(db: SeedDB, stakeholder: Stakeholder): string | null {
 
 /**
  * The pack a db belongs to. `useLiveDB` rebuilds the object but leaves agencies on
- * the frozen seed, so the array itself identifies the pack.
+ * the frozen seed, so the array itself identifies the pack. Only loaded packs are
+ * asked (ENG-002: a page load fetches one pack; tests load them all).
  */
 function packOf(db: Pick<SeedDB, "agencies">): DemoPackId {
-  const packs = Object.keys(DEMO_PACKS) as DemoPackId[];
-  return packs.find((pack) => getPackDB(pack).agencies === db.agencies) ?? activeDemoPackId();
+  return loadedPackIds().find((pack) => getPackDB(pack).agencies === db.agencies) ?? activeDemoPackId();
 }
 
 const seededManagedAssets = (db: Pick<SeedDB, "agencies">): readonly ManagedAsset[] =>
@@ -100,6 +107,15 @@ export function approvedAssetIds(
       .filter((asset) => pickable.has(asset.id) && APPROVED_ASSET_STATUSES.includes(asset.status))
       .map((asset) => asset.id),
   );
+}
+
+/**
+ * Report R18. The agency's live roster record, which `useLiveDB` carries as
+ * `liveAgencyRecords`. Without it (a seed read) the roster's seeded state applies.
+ */
+function liveAgencyRecordOf(db: SeedDB, agencyId: string): AgencyAccessRecord | undefined {
+  const live = (db as SeedDB & { liveAgencyRecords?: readonly AgencyAccessRecord[] }).liveAgencyRecords;
+  return live?.find((r) => r.id === agencyId);
 }
 
 function emptyScope(): AgencyScope {
@@ -139,6 +155,11 @@ export function scopeForAgencyUser(
   scope.agencyId = agencyId;
   scope.agencyName = db.agencies.find((a) => a.id === agencyId)?.name ?? null;
 
+  /* Report R18: access follows the agency's contract and status on the live roster. An
+     ended agency sees nothing, on every page that reads this scope. */
+  const ended = agencyAccessEnded(liveAgencyRecordOf(db, agencyId), TODAY);
+  if (ended) return { ...scope, endedReason: ended };
+
   for (const activity of db.campaignActivities) {
     if (activity.agencyId === agencyId) {
       scope.activityIds.add(activity.id);
@@ -171,6 +192,8 @@ export type AgencyUploadedAsset = Pick<Asset, "id"> & { uploadedByAgencyId?: str
  * approved, or one it uploaded itself. Another agency's upload, or anyone else's, is out.
  */
 export function agencyMaySeeAsset(asset: AgencyUploadedAsset, scope: AgencyScope): boolean {
+  /* Report R18: an ended agency keeps nothing, not even its own uploads. */
+  if (scope.endedReason) return false;
   if (scope.assetIds.has(asset.id)) return true;
   return scope.agencyId !== null && asset.uploadedByAgencyId === scope.agencyId;
 }

@@ -25,7 +25,6 @@ import { fmtStamp } from "@/lib/format";
 
 import { StateBadge } from "./shared";
 import type { DxpActions, DxpEnv } from "./useDxpEnv";
-import { FailNextSwitch } from "./WorkflowPanel";
 
 function ResponsePanel({ env, live }: { env: DxpEnv; live: LiveVersion }) {
   const [channel, setChannel] = useState<DeliveryChannel>("web");
@@ -145,10 +144,9 @@ export function DeliveryTab({ env, actions }: { env: DxpEnv; actions: DxpActions
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">Simulated delivery API</p>
-            <p className="text-xs text-muted-foreground">No connector exists. Each publish calls web and app together and writes a local record.</p>
+            <p className="text-sm font-medium">Delivery API</p>
+            <p className="text-xs text-muted-foreground">Each publish calls web and app together and records the delivery here.</p>
           </div>
-          <FailNextSwitch env={env} />
         </CardContent>
       </Card>
 

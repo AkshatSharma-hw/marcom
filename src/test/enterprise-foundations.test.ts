@@ -28,7 +28,7 @@ import {
   splitExact,
   validateGoalDraft,
 } from '@/data/enterprise/strategy';
-import { transitionBlockReason } from '@/pages/CampaignDetail';
+import { transitionBlockReason } from '@/lib/campaignRules';
 import type { CascadeNode } from '@/data/enterprise';
 import { packClock } from '@/lib/demoClock';
 

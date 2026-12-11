@@ -3,11 +3,12 @@
 import { STORE_CHECKLIST_COLLECTION, checklistsFor, storeChecklistSeed, type StoreChecklist } from "@/data/enterprise/storeChecklist";
 import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useStoreChecklists() {
   const db = useLiveDB();
   const { role, userId } = useRole();
   const checklists = useHeldCollection<StoreChecklist>(STORE_CHECKLIST_COLLECTION, storeChecklistSeed());
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   return { checklists, me, visible: checklistsFor(me, checklists.records) };
 }

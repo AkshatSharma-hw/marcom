@@ -113,10 +113,12 @@ import { getPackDB } from '@/data/seed';
 import { fmtDateShort } from '@/lib/format';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AttributionPage from '@/pages/AttributionPage';
 import { ATTRIBUTION_MODELS, attributeCampaign, type AttributionModelKey } from '@/services/attribution';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -949,11 +951,13 @@ describe.each(PACKS)('FR-8.1.06 labels on the %s pack', (pack) => {
   });
 
   it('lets a manual number through only as Judgement, with its reason', () => {
+    /* Report R33: a manual number also needs a second person's confirmation. */
     const fields = (label: FigureAdjustment['label'], rationale: string) =>
-      figureBlockers(figureFromAdjustment({ ...adjustment, label, rationale }), ctx).map((b) => b.field);
+      figureBlockers(figureFromAdjustment({ ...adjustment, label, rationale, confirmedBy: 'STK-SECOND' }), ctx).map((b) => b.field);
     expect(fields('Judgement', '')).toEqual(['rationale']);
     expect(fields('Modelled', 'Because')).toEqual(['confidence']);
     expect(fields('Judgement', 'Because')).toEqual([]);
+    expect(figureBlockers(figureFromAdjustment({ ...adjustment, label: 'Judgement', rationale: 'Because' }), ctx).map((b) => b.field)).toEqual(['confirmation']);
   });
 
   it('blocks an unapproved run, a missing unit, a KPI outside the dictionary, a blank figure and the wrong role', () => {
@@ -1295,6 +1299,8 @@ describe('the mounted page', () => {
       expect(screen.queryByRole('button', { name: 'Run model' })).not.toBeInTheDocument();
       expect(screen.getByLabelText('Carry-over (adstock)')).toBeDisabled();
       click('Approve run');
+      /* Report R39: the decision is confirmed, beside Request changes and Reject. */
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Approve' }));
       expect(view.runs.find((r) => r.id === waiting.id)).toMatchObject({ status: 'Approved', approvedBy: db.stakeholders.find((s) => s.role === 'CMO')!.id });
       cleanup();
       localStorage.clear();
@@ -1396,11 +1402,20 @@ describe('the mounted page', () => {
       fireEvent.click(screen.getByRole('button', { name: `Edit ${adjustment().title}` }));
       pick('Confidence label', 'Judgement');
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-      expect(within(row('attribution-figures', adjustment().id)).getByText('Say what the judgement rests on.')).toBeInTheDocument();
+      expect(within(row('attribution-figures', adjustment().id)).getByText(/Say what the judgement rests on\./)).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: `Edit ${adjustment().title}` }));
       fireEvent.change(screen.getByLabelText('What it rests on'), { target: { value: 'Regional sales calls' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      /* Report R33: the one who entered it cannot confirm it; the analytics director does. */
+      expect(screen.queryByRole('button', { name: `Confirm ${adjustment().title}` })).toBeNull();
+      expect(screen.getByRole('button', { name: `Publish ${adjustment().title}` })).toBeDisabled();
+      cleanup();
+      mount(url('publish', mine.id), 'CMO');
+      fireEvent.click(screen.getByRole('button', { name: `Confirm ${adjustment().title}` }));
+      cleanup();
+      mount(url('publish', mine.id), 'Campaign Manager');
 
       const before = view.publications.length;
       fireEvent.click(screen.getByRole('button', { name: `Publish ${adjustment().title}` }));

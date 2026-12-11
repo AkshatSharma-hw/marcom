@@ -21,7 +21,8 @@ import { usdPerUnit } from '@/lib/money';
 import { convertsForDisplay, fmtMoneyIn } from '@/lib/money';
 import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
-import type { AppRole, Competitor, MarketSizing, SeedDB, ShareOfVoice } from '@/data/types';
+import type { AppRole, Competitor, MarketSizing, Notification, SeedDB, ShareOfVoice } from '@/data/types';
+import { notifyEach, type DecisionEvent } from '@/lib/notifyItem';
 import { DEMO_PACKS, activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { fmtDate } from '@/lib/format';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
@@ -564,9 +565,62 @@ export function applyDriverValues(drivers: readonly SizingDriver[], values: Driv
   });
 }
 
+/** XC-001: a decision carries `event`, naming its routing row. */
 export type SizingResult =
-  | { ok: true; patch: Partial<SizingModel> }
+  | { ok: true; patch: Partial<SizingModel>; event?: DecisionEvent }
   | { ok: false; errors: MarketErrors };
+
+/** XC-001. Bell items about an approved sizing and a decided figure proposal. */
+export const SIZING_NOTICE_PREFIX = 'NTF-MKS-';
+export const PROPOSAL_NOTICE_PREFIX = 'NTF-MKP-';
+
+/** Who sent a sizing for approval: the latest "Submitted" line on its log (newest first). */
+export const sizingSubmitterOf = (model: Pick<SizingModel, 'log'>): string =>
+  model.log.find((entry) => entry.action === 'Submitted')?.actorStakeholderId ?? '';
+
+/**
+ * XC-001. "The <category> sizing (MSZ-001) was approved and its summary locked by <name>."
+ * To the person who submitted it, never to the approver.
+ */
+export function sizingApprovedNotice(input: {
+  model: Pick<SizingModel, 'id' | 'log'>;
+  label: string;
+  event: DecisionEvent;
+  deciderName: string;
+  at?: string;
+}): Notification | null {
+  const { model, label, event, deciderName } = input;
+  const [notice] = notifyEach([sizingSubmitterOf(model)], event.actorId, (to) => `${SIZING_NOTICE_PREFIX}${model.id}-${to}`, {
+    subjectEntity: 'MarketSizing',
+    subjectId: model.id,
+    message: `The ${label} sizing (${model.id}) was approved and its summary locked by ${deciderName}.`,
+    at: input.at,
+  });
+  return notice ?? null;
+}
+
+/**
+ * XC-001. "PRP-004 on <figure> was approved by <name>: <reason>." or "… was rejected by
+ * <name>: <reason>. The live figure is unchanged." To the proposer, never to the reviewer.
+ */
+export function proposalDecidedNotice(input: {
+  proposal: Pick<FigureProposal, 'id' | 'proposedByStakeholderId'>;
+  figureName: string;
+  event: DecisionEvent;
+  deciderName: string;
+  reason: string;
+  at?: string;
+}): Notification | null {
+  const { proposal, figureName, event, deciderName } = input;
+  const reason = input.reason.trim().replace(/[.!?]$/, '');
+  const message = event.outcome === 'Approved'
+    ? `${proposal.id} on ${figureName} was approved by ${deciderName}: ${reason}. The live figure now reads your value.`
+    : `${proposal.id} on ${figureName} was rejected by ${deciderName}: ${reason}. The live figure is unchanged.`;
+  const [notice] = notifyEach([proposal.proposedByStakeholderId], event.actorId, (to) => `${PROPOSAL_NOTICE_PREFIX}${proposal.id}-${to}`, {
+    subjectEntity: 'MarketSizing', subjectId: proposal.id, message, at: input.at,
+  });
+  return notice ?? null;
+}
 
 export const LOCKED_MESSAGE = 'This summary is locked. Reopen it and give a reason before editing.';
 
@@ -638,6 +692,8 @@ export function approveSizing(model: SizingModel, actorStakeholderId: string, to
       summary: { ...outputs, method: model.headlineMethod, approvedByStakeholderId: actorStakeholderId, approvedOn: today },
       log: logged(model, { on: today, actorStakeholderId, action: 'Approved', reason: 'Output summary locked.' }),
     },
+    /* The submitter hears it (sizingApprovedNotice). */
+    event: { notice: SIZING_NOTICE_PREFIX, kind: 'decided', subjectId: model.id, actorId: actorStakeholderId, outcome: 'Approved' },
   };
 }
 
@@ -1001,9 +1057,11 @@ export function approveProposal(
   reviewerStakeholderId: string,
   reason: string,
   today: string = TODAY,
-): { proposal: Partial<FigureProposal>; figure: Partial<MarketFigure> } {
+): { proposal: Partial<FigureProposal>; figure: Partial<MarketFigure>; event: DecisionEvent } {
   const trimmed = reason.trim();
   return {
+    /* XC-001: the proposer hears it (proposalDecidedNotice). */
+    event: { notice: PROPOSAL_NOTICE_PREFIX, kind: 'decided', subjectId: proposal.id, actorId: reviewerStakeholderId, outcome: 'Approved' },
     proposal: { status: 'Approved', reviewerStakeholderId, decidedOn: today, decisionReason: trimmed },
     figure: {
       value: proposal.proposedValue,
@@ -1015,13 +1073,20 @@ export function approveProposal(
   };
 }
 
-/** FR-3.1.06. Only the proposal changes, so the live figure cannot move. */
+/**
+ * FR-3.1.06. Only the proposal changes, so the live figure cannot move. XC-001: the event
+ * names the proposal row, and the proposer is told why.
+ */
 export function rejectProposal(
+  proposal: Pick<FigureProposal, 'id'>,
   reviewerStakeholderId: string,
   reason: string,
   today: string = TODAY,
-): Partial<FigureProposal> {
-  return { status: 'Rejected', reviewerStakeholderId, decidedOn: today, decisionReason: reason.trim() };
+): { proposal: Partial<FigureProposal>; event: DecisionEvent } {
+  return {
+    proposal: { status: 'Rejected', reviewerStakeholderId, decidedOn: today, decisionReason: reason.trim() },
+    event: { notice: PROPOSAL_NOTICE_PREFIX, kind: 'decided', subjectId: proposal.id, actorId: reviewerStakeholderId, outcome: 'Rejected' },
+  };
 }
 
 /** An approved sizing sets the market size figure. Null when the value already matches. */
@@ -1840,9 +1905,23 @@ interface EntryContext {
   serviceable: string;
 }
 
-function entryText(factor: AnalysisFactor, b2c: boolean, c: EntryContext): string {
+/**
+ * MKT-004. The rules a consumer category answers to, named per category: a beauty brand
+ * reads cosmetics labelling and import rules, a food brand food labelling, a home care brand
+ * detergent labelling. A category the words do not place reads consumer product rules.
+ */
+export function categoryRegulation(category: string): string {
+  if (/beauty|personal care|cosmetic|skin|hair/i.test(category)) return 'Cosmetics labelling and import rules';
+  if (/food|refreshment|tea|beverage|drink/i.test(category)) return 'Food labelling and health-claim rules';
+  if (/home care|household|laundry|dish|clean/i.test(category)) return 'Detergent labelling and chemical safety rules';
+  return 'Consumer product labelling rules';
+}
+
+function entryText(factor: AnalysisFactor, b2c: boolean, c: EntryContext, consumer = false): string {
   const text: Record<AnalysisFactor, string> = {
-    Political: b2c
+    Political: consumer
+      ? `${categoryRegulation(c.category)} in ${c.region} shape what ${c.category} brands can promise ${c.segment}.`
+      : b2c
       ? `Consumer policy in ${c.region} shapes what ${c.category} brands can promise ${c.segment}.`
       : `Procurement and trade policy in ${c.region} shapes how ${c.segment} buy in ${c.category}.`,
     Economic: b2c
@@ -1918,7 +1997,7 @@ function buildAnalysis(
         segmentId: segment.id,
         framework,
         factor,
-        text: entryText(factor, b2c, context),
+        text: entryText(factor, b2c, context, consumer),
         sourceId: source?.id ?? '',
         date: source?.date ?? TODAY,
         confidence: source?.confidence ?? 'Low',

@@ -60,6 +60,22 @@ export const SEGMENT_BRAND: Readonly<Record<string, string>> = Object.fromEntrie
   Object.entries(BRAND_CARDS).map(([brandId, card]) => [card.segment, brandId]),
 );
 
+/**
+ * CRE-015 (as CHAN-011 assigns them). Each consumer segment belongs to the brand of its
+ * personas, by the start of its name. A brief, test or positioning picks only its brand's
+ * segments. Who funds a channel line against a segment is left as seeded (CHAN-011, keep).
+ */
+export const SEGMENT_OWNERS: Readonly<Record<string, readonly string[]>> = {
+  'Time-pressed household cooks': [SD],
+  'Refill pouch pre-pilot list': [SD],
+  'Household purchasers': [SD, HT],
+  'Ingredient-conscious shoppers': [HT],
+  'Daily skincare routine builders': [GP],
+  'Premium skincare enthusiasts': [GP],
+  'Value-seeking laundry shoppers': [BW],
+  'Salon-quality hair shoppers': [SH],
+};
+
 /** One portfolio per business unit, each a hybrid of product brands under the corporate name. */
 export const PORTFOLIOS: readonly { id: string; name: string; brandIds: string[] }[] = [
   { id: 'PFM-HC', name: 'Home Care', brandIds: [SD, BW] },

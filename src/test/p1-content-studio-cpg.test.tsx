@@ -25,12 +25,12 @@ import { fmtDate } from '@/lib/format';
 import { reviewPoliciesFor } from '@/lib/policySet';
 import { canOpenContentItem, pressStatementReaders } from '@/lib/pressAccess';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import { routablePeople } from '@/data/enterprise/access';
 import ApprovalsInbox from '@/pages/ApprovalsInbox';
 import ContentDetail from '@/pages/ContentDetail';
 import ContentList from '@/pages/ContentList';
-import { DataProvider } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 import { installPageStubs, mountPage, storeRows, storedRows } from './sweep/orgMount';
 

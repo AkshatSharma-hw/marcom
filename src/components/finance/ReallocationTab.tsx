@@ -18,7 +18,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { canDecideMoveGate, fmtAmount, decideMoveGate, moveWaitingOn, type BudgetMove } from "@/data/enterprise/finance";
 import { moveApprovalNote, type LedgerKind, type PoolAllocation, type PoolGate } from "@/data/enterprise/programs";
-import { PoolGateActions, usePoolLedger } from "@/components/programs/PoolGateActions";
+import { PoolGateActions } from "@/components/programs/PoolGateActions";
+import { usePoolLedger } from "@/components/programs/usePoolLedger";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import { fmtDateShort, plural } from "@/lib/format";
 import { MoveDialog } from "./MoveDialog";
@@ -96,6 +97,7 @@ export function ReallocationTab({ env }: { env: FinanceEnv }) {
       lines: env.lines,
       moves: env.allMoves,
       sources: env.sources,
+      rules: env.rules.records,
     });
     if (result.ok === false) {
       toast.error(result.error);

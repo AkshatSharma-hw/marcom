@@ -8,9 +8,9 @@
  * Both derived lists on this page — the communications inside the event window
  * and the "run of show" — come from `lib/eventWindow.ts` rather than rewritten,
  * because they are date-window overlaps and two implementations of the same
- * overlap drift silently. The run of show in particular is *not* an agenda:
- * nothing in the model holds a running order, and the page says so where it
- * renders it.
+ * overlap drift silently. EVT-001: the run of show is the event's own agenda
+ * (time slots, each with an owner and a status), which the event roles edit;
+ * the overlapping campaign activities are listed apart, under their own name.
  *
  * Event carries no status field, so the header shows no status badge and no
  * lifecycle stepper — `lifecycleStageFor("Event", undefined)` returns null and
@@ -19,12 +19,14 @@
  * groups by.
  */
 
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   CalendarDays,
   ListOrdered,
   MapPin,
   Megaphone,
+  Pencil,
   User,
 } from "lucide-react";
 
@@ -57,11 +59,17 @@ import {
 } from "@/lib/eventWindow";
 import { EventTypeChip } from "@/components/marcomm/EventTypeChip";
 import { subjectFor } from "@/lib/restricted";
+import { Button } from "@/components/ui/button";
+import { EventDialog, RunOfShowAgenda } from "@/components/events/EventEditing";
+import { useEventStore } from "@/components/events/useEventStore";
+import { agendaOf, canEditEvent, eventsForViewer, stafferLine } from "@/data/enterprise/events";
 
 export default function EventDetail() {
   const { id } = useParams<{ id: string }>();
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
+  const { slots } = useEventStore();
+  const [editing, setEditing] = useState(false);
 
   /* Agency users see an event only when it hangs off a campaign assigned to
      them — the exact filter the events list applies before its scope filters. */
@@ -70,8 +78,10 @@ export default function EventDetail() {
   const inAgencyScope =
     !agencyScope ||
     (event?.campaignId !== undefined && agencyScope.campaignIds.has(event.campaignId));
+  /* EVT-004: the same list the events page shows this person. */
+  const onViewerList = event !== undefined && eventsForViewer([event], role, userId ?? "").length > 0;
 
-  if (!event || !inAgencyScope) {
+  if (!event || !inAgencyScope || !onViewerList) {
     return (
       <RecordNotFound
         icon={CalendarDays}
@@ -94,6 +104,10 @@ export default function EventDetail() {
 
   const comms = communicationsInEventWindow(db, event);
   const activities = runOfShow(db, event);
+  const personName = (stakeholderId: string): string => db.stakeholders.find((s) => s.id === stakeholderId)?.name ?? stakeholderId;
+  const actor = db.stakeholders.find((s) => s.id === userId);
+  const editable = canEditEvent(role, actor, event, campaign?.brandId);
+  const agenda = agendaOf(slots.records, event.id);
 
   const channelName = (channelId: string): string =>
     db.channels.find((c) => c.id === channelId)?.name ?? channelId;
@@ -109,6 +123,8 @@ export default function EventDetail() {
     { label: "Region", value: region?.name ?? event.regionId },
     { label: "Owner", value: owner?.name ?? event.ownerStakeholderId },
     { label: "Timing", value: upcoming ? "Upcoming" : "Past" },
+    ...((event.staff ?? []).length > 0 ? [{ label: "Team", value: (event.staff ?? []).map((s) => stafferLine(s, personName)).join(", ") }] : []),
+    ...((event.accountNames ?? []).length > 0 ? [{ label: "Accounts", value: (event.accountNames ?? []).join(", ") }] : []),
   ];
 
   return (
@@ -125,8 +141,19 @@ export default function EventDetail() {
         blocker={blockerFor(db, "Event", event.id)}
         backTo="/events"
         backLabel="Events"
-        actions={<EventTypeChip type={event.eventType} />}
+        actions={
+          <span className="flex items-center gap-2">
+            <EventTypeChip type={event.eventType} />
+            {editable && (
+              <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+                <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Edit event
+              </Button>
+            )}
+          </span>
+        }
       />
+      {editing && <EventDialog db={db} event={event} onClose={() => setEditing(false)} />}
 
       {/* Key facts */}
       <Card>
@@ -232,16 +259,25 @@ export default function EventDetail() {
         </CardContent>
       </Card>
 
-      {/* Run of show */}
+      {/* EVT-001: the event's own running order */}
       <Card>
         <CardHead
-          title={`Run of show (${activities.length})`}
+          title={`Run of show (${agenda.length})`}
+          description="The event's running order by day and time: each slot's owner, staff, vendor, kit, venue contact and checklist."
+        />
+        <CardContent className="pb-4">
+          <RunOfShowAgenda event={event} slots={slots.records} canEdit={editable} personName={personName} />
+        </CardContent>
+      </Card>
+
+      {/* The linked campaign's activities in the event window */}
+      <Card>
+        <CardHead
+          title={`Campaign activities in the event window (${activities.length})`}
           description={
             <>
-              Not an agenda. This is the linked campaign&rsquo;s activities whose own
-              start and end dates overlap {fmtDate(event.startDate)} –{" "}
-              {fmtDate(event.endDate)}, ordered by start date. No record in the model
-              holds a running order for an event, so none is shown.
+              The linked campaign&rsquo;s activities whose own start and end dates overlap{" "}
+              {fmtDate(event.startDate)} – {fmtDate(event.endDate)}, ordered by start date.
             </>
           }
         />

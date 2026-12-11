@@ -14,7 +14,7 @@ import { lifecycleStageFor, LIFECYCLE_ORDER, lifecycleIndex } from '@/lib/lifecy
 import { originOf, versionOrigin, proposedCount } from '@/data/selectors/originSelectors';
 import { blockerFor, blockerSummary } from '@/data/selectors/blockerSelectors';
 import { DEMO_NOW_ISO } from '@/data/selectors/campaignSelectors';
-import { statusTone } from '@/components/marcomm/StatusBadge';
+import { statusTone } from '@/components/marcomm/statusTone';
 import type { EntityName } from '@/data/types';
 
 const db = getSeedDB();

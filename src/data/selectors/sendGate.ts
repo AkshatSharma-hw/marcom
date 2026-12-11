@@ -291,6 +291,18 @@ export interface SegmentConsent {
  * full population, because on those surfaces there is no individual permission
  * that could have been withheld.
  */
+/**
+ * Testing report R46. The recorded opt-in share when it is a usable percentage, or
+ * null. A corrupt value (NaN, undefined, a string, Infinity, below 0 or above 100)
+ * is unreadable, and an unreadable share is never read as consent: every caller
+ * fails closed on null, as it does on a missing record.
+ */
+export function readableOptInPct(summary: Pick<ConsentSummary, 'optedInPct'> | null | undefined): number | null {
+  const pct: unknown = summary?.optedInPct;
+  if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 100) return null;
+  return pct;
+}
+
 export function consentPosture(
   db: SeedDB,
   audienceId: string,
@@ -322,16 +334,29 @@ export function consentPosture(
       };
     }
 
-    const below = summary.optedInPct < MIN_CONSENT_PCT;
+    const pct = readableOptInPct(summary);
+    if (pct === null) {
+      /* R46: a corrupt share fails closed on every channel kind, governed or published. */
+      return {
+        segmentId,
+        segmentName: segment?.name ?? segmentId,
+        population,
+        summary,
+        addressable: false,
+        reach: 0,
+        exclusion: `${segmentId} has an unreadable opt-in share on ${channelKind} (${summary.id}) — a corrupt consent figure is not consent`,
+      };
+    }
+    const below = pct < MIN_CONSENT_PCT;
     return {
       segmentId,
       segmentName: segment?.name ?? segmentId,
       population,
       summary,
       addressable: !below,
-      reach: below ? 0 : Math.floor((population * summary.optedInPct) / 100),
+      reach: below ? 0 : Math.floor((population * pct) / 100),
       exclusion: below
-        ? `${segmentId} is ${summary.optedInPct}% opted in on ${channelKind} (${summary.id}, refreshed ${summary.lastRefreshedAt.slice(0, 10)}) — below the ${MIN_CONSENT_PCT}% floor`
+        ? `${segmentId} is ${pct}% opted in on ${channelKind} (${summary.id}, refreshed ${summary.lastRefreshedAt.slice(0, 10)}) — below the ${MIN_CONSENT_PCT}% floor`
         : null,
     };
   });

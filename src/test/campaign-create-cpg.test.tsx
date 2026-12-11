@@ -23,7 +23,7 @@ import { PROMOTE_ROLES } from '@/lib/ideaPromotion';
 import { orgRoleHas } from '@/lib/orgRoles';
 import { canDo, type AppRole } from '@/lib/rbac';
 import CampaignList from '@/pages/CampaignList';
-import { CAMPAIGN_WRITE_ROLES } from '@/pages/CampaignDetail';
+import { CAMPAIGN_WRITE_ROLES, heldBudgetOf } from '@/lib/campaignRules';
 import { installPageStubs, mountPage, storedRows } from './sweep/orgMount';
 
 /* The store picks its key when it loads, so Meridian must be running before any import. */
@@ -135,7 +135,7 @@ describe('CAMP-009 on the Meridian campaign list', () => {
       fireEvent.click(screen.getAllByRole('option').filter((o) => !/^No /.test(o.textContent ?? ''))[0]);
     }
     fireEvent.click(within(dialog).getAllByRole('checkbox')[0]);
-    fireEvent.change(within(dialog).getByLabelText('Budget allocation'), { target: { value: '5000' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Budget allocation/), { target: { value: '5000' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /Create draft/ }));
     return storedRows<Campaign>('campaigns').find((c) => c.name === name);
   };
@@ -152,7 +152,8 @@ describe('CAMP-009 on the Meridian campaign list', () => {
   it('offers the Campaign Manager New campaign, and Create draft makes a draft with no notice to itself', () => {
     list('Campaign Manager');
     const created = createDraft('CM sampling push');
-    expect(created).toMatchObject({ status: 'Draft', budgetAllocation: 5000 });
+    /* Typed in euros (Meridian's display currency) and held in USD. */
+    expect(created).toMatchObject({ status: 'Draft', budgetAllocation: heldBudgetOf({ budget: '5000' }) });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(storedRows<Notification>('notifications').some((n) => n.subjectId === created?.id)).toBe(false);
   });

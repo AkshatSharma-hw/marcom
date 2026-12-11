@@ -98,9 +98,11 @@ import type { Stakeholder } from '@/data/types';
 import { exportCsv } from '@/lib/csv';
 import { fmtDate } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ExperimentsPage from '@/pages/ExperimentsPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 /* jsdom has no layout, so ResponsiveContainer would measure zero and draw nothing. */
 vi.mock('recharts', async (importOriginal) => ({
@@ -1185,6 +1187,8 @@ describe('M8.2 page', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     fireEvent.click(within(screen.getByTestId('approval-enterprise')).getByRole('button', { name: 'Approve' }));
+    /* Report R39: each sign-off is a confirmed decision. */
+    fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Approve' }));
     const cmo = db.stakeholders.find((s) => s.role === 'CMO') as Stakeholder;
     expect(governanceFor(planned.id, governance).approvals.find((a) => a.kind === 'enterprise')?.approvedBy).toBe(cmo.name);
     expect(card().getByText('Ready')).toBeInTheDocument();
@@ -1214,8 +1218,10 @@ describe('M8.2 page', () => {
     expect(find(planned.id).sampleSizePerArm).toBe(1000);
     expect(governanceFor(planned.id, governance).approvals).toEqual([]);
 
-    const approve = (kind: string) =>
+    const approve = (kind: string) => {
       fireEvent.click(within(screen.getByTestId(`approval-${kind}`)).getByRole('button', { name: 'Approve' }));
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Approve' }));
+    };
     approve('design');
     approve('enterprise');
     cleanup();
@@ -1319,7 +1325,9 @@ describe('M8.2 page', () => {
       const created = tests.find((t) => t.name === 'Created in a test') as LoopTest;
       expect(created.id).toBe('EXP-007');
       expect(created.status).toBe('Planned');
-      expect(governanceFor(created.id, governance)).toEqual({ id: created.id, additionalBrandIds: [], approvals: [] });
+      /* Report R38: the test remembers who designed it, so they never sign it off. */
+      expect(governanceFor(created.id, governance)).toMatchObject({ id: created.id, additionalBrandIds: [], approvals: [] });
+      expect(governanceFor(created.id, governance).createdByStakeholderId).toBeTruthy();
       const card = within(screen.getByTestId(`planned-${created.id}`));
       expect(card.getByText('Awaiting approval')).toBeInTheDocument();
     });

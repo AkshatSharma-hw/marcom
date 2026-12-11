@@ -10,7 +10,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { statusTone } from '@/components/marcomm/StatusBadge';
+import { statusTone } from '@/components/marcomm/statusTone';
 import { getEnterpriseDB, businessModelOf, showsAccounts } from '@/data/enterprise';
 import {
   ACCOUNT_TIERS,
@@ -75,10 +75,11 @@ import { TODAY } from '@/data/selectors/campaignSelectors';
 import { getPackDB } from '@/data/seed';
 import type { AuditRecord } from '@/data/types';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import { AccountsControls } from '@/components/admin/DemoControls';
 import AccountsPage from '@/pages/AccountsPage';
-import { DataProvider } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const PACKS = ['default', 'renewable', 'cloud', 'lifesciences'] as const;
 

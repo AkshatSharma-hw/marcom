@@ -39,7 +39,7 @@ export function RoleNote({ env }: { env: OrchestrationEnv }) {
     <p className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="read-only-note">
       <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
       {env.canReview
-        ? "Legal/Compliance Reviewer stands in for the spec's legal role: you can read everything and review consent rules."
+        ? "Claims Counsel reads everything here and reviews consent rules."
         : env.canEdit
           ? "Read only for consumer brands' journeys. The Campaign Manager creates, edits, caps and deletes them; you edit employee journeys."
           : "Read only. The spec's lifecycle marketing manager maps to Campaign Manager, who edits consumer brands' journeys; Internal Comms Manager edits employee journeys."}

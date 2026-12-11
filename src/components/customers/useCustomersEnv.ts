@@ -37,6 +37,7 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /** The shared layer seeds no log, and this reference has to stay stable. */
 export const ENFORCEMENT_SEED: EnforcementLogEntry[] = [];
@@ -48,7 +49,7 @@ export function useCustomersEnv() {
   const accountData = getAccountsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
 
@@ -89,7 +90,7 @@ export function useCustomersEnv() {
     [pack, individuals.records, relationships.records, graphView, notices.records, accountData],
   );
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const inBrandScope = (c: Connector) => connectorInScope(c, brandIds);
 
   return {

@@ -2072,6 +2072,7 @@ function PerformanceContent() {
                     <TabsTrigger
                       key={model.key}
                       value={model.key}
+                      noPanel
                       className="text-xs"
                     >
                       {model.label}

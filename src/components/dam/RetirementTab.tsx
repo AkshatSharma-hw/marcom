@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
-  DAM_MANAGER_ROLE, OWNER_DELEGATE_ROLE, campaignAssetWarnings, campaignEnded, dayAfter, isLiveCampaign, nextDateAfter,
+  OWNER_DELEGATE_ROLE, campaignAssetWarnings, campaignEnded, dayAfter, isLiveCampaign, nextDateAfter,
   ownerDecisionBlock, retireBlock, retirementCandidates,
   type CampaignAssetWarning, type OwnerConfirmation, type RetirementCandidate, type RetirementRecord,
 } from "@/data/enterprise/dam";
@@ -26,7 +26,7 @@ import { inBrandScope } from "@/data/enterprise/guardrails";
 import { TODAY } from "@/data/selectors/campaignSelectors";
 import type { Campaign } from "@/data/types";
 import { fmtDate, fmtDateShort } from "@/lib/format";
-import { RetireConfirm } from "./AssetDialog";
+import { RequestRetirement, RetireConfirm } from "./AssetDialog";
 import { RetirementBadge } from "./shared";
 import type { DamEnv } from "./useDamEnv";
 
@@ -60,7 +60,7 @@ function ClockControl({ env, clock, onChange }: { env: DamEnv; clock: string; on
         <Button variant="outline" size="sm" disabled={!nextClaim} onClick={() => nextClaim && onChange(dayAfter(nextClaim))}>Next claim expiry</Button>
         <Button variant="ghost" size="sm" disabled={clock === TODAY} onClick={() => onChange(TODAY)}>Back to today</Button>
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <SimulatedLabel /> The demo clock stays at {fmtDate(TODAY)}. This date only changes the list below.
+          Today is {fmtDate(TODAY)}. This date only changes the list below.
         </p>
       </CardContent>
     </Card>
@@ -115,11 +115,7 @@ export function RetirementTab({ env, onOpen }: { env: DamEnv; onOpen: (id: strin
   const candidates: CandidateRow[] = retirementCandidates(env.scopedAssets, context, clock).map((c) => ({ ...c, id: c.assetId }));
   const nameOf = (id: string) => env.viewOf(id)?.name ?? id;
   /* DAM-007: the action names the person who retires it, not only the role. */
-  const damManagerLine = (brandId: string): string => {
-    const manager = env.db.stakeholders.find((s) => s.role === DAM_MANAGER_ROLE && s.brandIds.includes(brandId))
-      ?? env.db.stakeholders.find((s) => s.role === DAM_MANAGER_ROLE);
-    return manager ? `DAM manager: ${manager.name}` : "DAM manager";
-  };
+  const damManagerLine = env.damManagerLine;
 
   const warned: WarningRow[] = env.db.campaigns
     .filter((c) => !campaignEnded(c) && inBrandScope(c.brandId, env.allowed) && env.myBrandIds.includes(c.brandId))
@@ -161,7 +157,13 @@ export function RetirementTab({ env, onOpen }: { env: DamEnv; onOpen: (id: strin
         const hold = env.holdOf(c.assetId)?.label;
         return asset && env.canRetire(asset)
           ? <Button variant="outline" size="sm" aria-label={`Retire ${c.assetId}`} disabled={Boolean(hold)} title={hold} onClick={() => setPending(c)}>Retire</Button>
-          : <span className="text-xs text-muted-foreground">{damManagerLine(asset?.brandId ?? "")}</span>;
+          : (
+            <div className="space-y-1">
+              {/* DAM-007: the uploader asks the DAM manager rather than retiring. */}
+              {asset && <RequestRetirement env={env} asset={asset} />}
+              <span className="block text-xs text-muted-foreground">{damManagerLine(asset?.brandId ?? "")}</span>
+            </div>
+          );
       },
     },
   ];

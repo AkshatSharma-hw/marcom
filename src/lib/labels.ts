@@ -109,6 +109,26 @@ export function labelOfId(id: string, db: LabelSource = getSeedDB()): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* Running text, names first                                           */
+/* ------------------------------------------------------------------ */
+
+/** A record id in running text ("CS-2026-0412", "CH-001", "BRD-003"); one capture group, for `split`. */
+export const ID_TOKEN = /\b([A-Z]{2,4}-(?:[A-Z]{2,3}-)?\d{3,4}(?:-\d{2,4})?)\b/;
+
+/**
+ * Running text with names first: a bare id the reader holds a record for becomes
+ * "<name> (<id>)"; an id already in brackets after its name is left as it is.
+ */
+export function namesFirst(text: string, db: LabelSource = getSeedDB()): string {
+  const pattern = new RegExp(ID_TOKEN.source, "g");
+  return text.replace(pattern, (id: string, _match: string, at: number) => {
+    if (text[at - 1] === "(" || text[at + id.length] === ")") return id;
+    const name = labelOfId(id, db);
+    return name === id ? id : `${name} (${id})`;
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Segment rules by name                                               */
 /* ------------------------------------------------------------------ */
 
@@ -325,4 +345,10 @@ function recordName(entityType: string, id: string, db: LabelSource): string {
 function joinAnd(parts: readonly string[]): string {
   if (parts.length <= 1) return parts.join("");
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** XC-013. Who proposed a record, as a reader says it: "AI assistant", never the generator's id. */
+export function producerLabel(generator: string | undefined): string | undefined {
+  if (!generator) return generator;
+  return /simulated-ai|deterministic/.test(generator) ? "AI assistant" : generator;
 }

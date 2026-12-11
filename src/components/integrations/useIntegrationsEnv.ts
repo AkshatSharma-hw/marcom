@@ -13,7 +13,7 @@ import {
   DATA_COLLECTIONS, connectorAlertsDue, getCustomerDataSeed, type Connector,
 } from "@/data/enterprise/customerData";
 import {
-  INTEGRATION_COLLECTIONS, approveChange, canConfigure, canRaiseChange, canReviewSecurity, canWithdraw,
+  INTEGRATION_COLLECTIONS, approveChange, canConfigure, changeDecidedNotice, canRaiseChange, canReviewSecurity, canWithdraw,
   connectorAlertView, connectorInScope, coverageBlockers, coverageLabel, decisionBlockers, enableBlockers,
   getIntegrationsSeed, lastErrorOf, markSecurityReviewed, needsRecovery, operateBlockers, ownerBlockers,
   ownerCandidates, raiseChange, rejectChange, retryBlockers, runReplay, runRetry, runsOf, simulateFailedRun,
@@ -30,6 +30,7 @@ import { feedRecoveredNotices } from "@/data/enterprise/retailHandoffs";
 import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
+import type { DecisionEvent } from "@/lib/notify";
 import { useCollection } from "@/store/DataStore";
 
 const hasErrors = (errors: DraftErrors): boolean => Object.values(errors).some(Boolean);
@@ -44,7 +45,12 @@ export function useIntegrationsEnv() {
     [brandId, businessUnitId, regionId],
   );
 
-  const connectors = useConfigHold(useHeldCollection<Connector>(DATA_COLLECTIONS.connectors, getCustomerDataSeed().connectors), DATA_COLLECTIONS.connectors, "Integrations");
+  const connectorRows = useHeldCollection<Connector>(DATA_COLLECTIONS.connectors, getCustomerDataSeed().connectors);
+  const connectors = useConfigHold(connectorRows, DATA_COLLECTIONS.connectors, "Integrations");
+  /* U-67, INTEG-002: a run's outcome (status, last run, last error) is not configuration, so
+     a retry, replay or simulated failure by the specialist lands at once. Owner, enablement
+     and coverage still go through the hold above. */
+  const recordRunState = (id: string, patch: Partial<Connector>) => connectorRows.updateIn(id, patch);
   const mappings = useHeldCollection<ConnectorMapping>(INTEGRATION_COLLECTIONS.mappings, seed.mappings);
   const runs = useHeldCollection<ConnectorRun>(INTEGRATION_COLLECTIONS.runs, seed.runs);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
@@ -74,6 +80,12 @@ export function useIntegrationsEnv() {
   const refuse = (message: string): false => {
     toast.error(message);
     return false;
+  };
+
+  /* XC-001: a decided change tells the person who raised it, never the decider. */
+  const tellRaiser = (change: ChangeRequest, event: DecisionEvent, note: string) => {
+    const notice = changeDecidedNotice({ change, connectorName: connectorName(change.connectorId), event, deciderName: personName(actorId), note, at: DEMO_NOW_ISO });
+    if (notice && !notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
   };
 
   const write = {
@@ -111,7 +123,7 @@ export function useIntegrationsEnv() {
         connector, runs: runs.records, threshold: thresholdOf(connector.id), actorId,
       });
       runs.createIn(run);
-      connectors.updateIn(connector.id, connectorPatch);
+      recordRunState(connector.id, connectorPatch);
       toast.warning(`Simulated a failed run on ${connector.name}.`);
       return true;
     },
@@ -124,7 +136,7 @@ export function useIntegrationsEnv() {
       const result = runRetry({ connector, runs: runs.records, mapping: mappingOf(connector.id), table, actorId });
       runs.createIn(result.run);
       targets.updateIn(table.id, { rows: result.rows });
-      connectors.updateIn(connector.id, result.connectorPatch);
+      recordRunState(connector.id, result.connectorPatch);
       /* CMRC-001, WF-007 step 7: whoever told the owner about the failure hears it is back. */
       for (const n of feedRecoveredNotices(connector, notifications.records, DEMO_NOW_ISO)) notifications.createIn(n);
       toast.success(
@@ -141,7 +153,7 @@ export function useIntegrationsEnv() {
       const result = runReplay({ connector, runs: runs.records, mapping: mappingOf(connector.id), table, actorId, draft });
       runs.createIn(result.run);
       targets.updateIn(table.id, { rows: result.rows });
-      connectors.updateIn(connector.id, result.connectorPatch);
+      recordRunState(connector.id, result.connectorPatch);
       toast.success(`Replay finished. ${result.run.rowsWritten} rows written, ${result.run.rowsSkipped} skipped as duplicates.`);
       return {};
     },
@@ -166,6 +178,7 @@ export function useIntegrationsEnv() {
       changes.updateIn(change.id, outcome.change);
       if (outcome.connector) connectors.updateIn(connector.id, outcome.connector);
       if (outcome.mapping) mappings.updateIn(mapping.id, outcome.mapping);
+      tellRaiser(change, outcome.event, note);
       toast.success(`${change.id} approved and deployed (simulated).`);
       return true;
     },
@@ -174,7 +187,9 @@ export function useIntegrationsEnv() {
       if (blocker) return { note: blocker };
       const errors = validateRejection(note);
       if (hasErrors(errors)) return errors;
-      changes.updateIn(change.id, rejectChange(change, actorId, note));
+      const outcome = rejectChange(change, actorId, note);
+      changes.updateIn(change.id, outcome.change);
+      tellRaiser(change, outcome.event, note);
       toast.success(`${change.id} rejected. The live configuration stays as it was.`);
       return {};
     },

@@ -1,6 +1,7 @@
 /** A task's fields, its dependencies, and what has happened to it. */
 
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { ErrorSummary, Field, PickList } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
-  canUpdateTask, draftFromTask, emptyTaskDraft, isClosedStatus, validateTaskDraft,
+  canReassignTask, canUpdateTask, draftFromTask, emptyTaskDraft, isClosedStatus, validateTaskDraft,
   type ExecutionTask, type TaskDraft,
 } from "@/data/enterprise/execution";
 import type { DraftErrors } from "@/data/enterprise/programs";
@@ -44,12 +45,15 @@ export function TaskDialog(props: { env: ExecutionEnv; campaign: Campaign; task:
   const approvals = env.approvals.records.filter((a) => a.taskId === task?.id);
   const assets = env.db.assets.filter((a) => a.brandId === campaign.brandId && env.canSeeAsset(a.id));
   /* EXEC-004: owners come from the campaign team; a current owner outside it stays readable. */
-  const team = env.teamFor(campaign);
+  /* EXEC-004: a lead who is not an editor hands its reports' tasks only among itself and its reports. */
+  const leadOnly = !env.canEdit && (env.actor.reportIds ?? []).length > 0;
+  const own = new Set([env.actor.stakeholderId, ...(env.actor.reportIds ?? [])]);
+  const team = env.teamFor(campaign).filter((s) => !leadOnly || own.has(s.id));
   const staff = team.some((s) => s.id === draft.ownerStakeholderId)
     ? team
     : [...team, ...env.db.stakeholders.filter((s) => s.id === draft.ownerStakeholderId)];
   /* EXEC-003: Owner, Persona and Asset are plain text to anyone who cannot edit the task. */
-  const ownerEditable = editable && env.canEdit;
+  const ownerEditable = editable && (env.canEdit || (task !== null && canReassignTask(task, env.actor)));
   const personaLabel = draft.personaId ? env.personaName(draft.personaId) : "No one persona";
   const assetLabel = draft.assetId ? (env.canSeeAsset(draft.assetId) ? env.assetOf(draft.assetId)?.filename ?? draft.assetId : "Restricted") : "No asset";
   const pickOwner = (ownerStakeholderId: string) => {
@@ -61,8 +65,16 @@ export function TaskDialog(props: { env: ExecutionEnv; campaign: Campaign; task:
     const found = validateTaskDraft(draft, task?.id ?? null, task?.status ?? "To do", env.tasks.records);
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    if (task) env.updateTask(task.id, draft);
-    else env.createTask(campaign.id, draft);
+    /* XC-005 and U-24: a save says what happened and who the task now sits with. */
+    if (task) {
+      env.updateTask(task.id, draft);
+      const owner = draft.ownerStakeholderId ? env.personName(draft.ownerStakeholderId) : "";
+      toast.success(owner ? `Task saved and assigned to ${owner}` : "Task saved", { description: `${draft.title} · ${campaign.name}` });
+    } else {
+      env.createTask(campaign.id, draft);
+      const owner = !draft.ownerStakeholderId || draft.ownerStakeholderId === env.actor.stakeholderId ? "" : `, ${env.personName(draft.ownerStakeholderId)} is told`;
+      toast.success(`Task ${draft.title.trim()} added to ${campaign.name}${owner}`);
+    }
     onClose();
   };
 

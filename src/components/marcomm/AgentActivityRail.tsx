@@ -42,9 +42,13 @@ import { originOf } from "@/data/selectors/originSelectors";
 import { getSeedDB } from "@/data/seed";
 import { useLiveDBWith, useHeldCollection } from "@/data/useLiveDB";
 import { useAuditTrail } from "@/store/DataStore";
-import { useRole } from "@/lib/rbac";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import type { AgentRun, EntityName, SeedDB } from "@/data/types";
+import { auditActorName } from "@/lib/auditTrail";
+import { everyone } from "@/data/enterprise/accessUsers";
+
+/** Report R10: the trail names who made each change, never the viewer. */
+const personNameOf = (id: string): string | undefined => everyone().find((p) => p.id === id)?.name;
 
 /** A record whose agent work belongs on this rail. */
 export interface RailSubject {
@@ -99,7 +103,6 @@ export function AgentActivityRail({
   const overrides = useMemo(() => ({ agentRuns: runsCol.records }), [runsCol.records]);
   const db = useLiveDBWith(overrides);
   const runtimeAudit = useAuditTrail();
-  const { currentUser } = useRole();
 
   const subjects = useMemo<RailSubject[]>(
     () => [{ entity, id }, ...(related ?? [])],
@@ -156,7 +159,7 @@ export function AgentActivityRail({
         kind: "person" as const,
         key: e.id,
         at: new Date(e.ts).toISOString(),
-        actorName: currentUser.name,
+        actorName: auditActorName(e.actorId, personNameOf),
         action: `${e.collection}.${e.action}`,
         detail: e.label,
         source: "runtime" as const,
@@ -165,7 +168,7 @@ export function AgentActivityRail({
     return [...agentEntries, ...datasetEntries, ...runtimeEntries].sort((a, b) =>
       b.at.localeCompare(a.at, DEFAULT_LOCALE),
     );
-  }, [db, subjects, id, runtimeAudit, currentUser.name]);
+  }, [db, subjects, id, runtimeAudit]);
 
   const agentCount = entries.filter((e) => e.kind === "agent").length;
   const personCount = entries.length - agentCount;

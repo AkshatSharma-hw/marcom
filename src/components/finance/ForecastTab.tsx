@@ -201,7 +201,7 @@ export function ForecastTab({ env }: { env: FinanceEnv }) {
       </Card>
       <ChartCard
         title="Forecast against actual by month"
-        basis={`Monthly forecast and actual spend in ${currency}, ${env.fiscalYear}. Actuals are simulated and stop at the last closed month.`}
+        basis={`Monthly forecast and actual spend in ${currency}, ${env.fiscalYear}. Actuals stop at the last closed month.`}
         action={<CountChip>{closedCount} of {total.cells.length} months closed</CountChip>}
         legend={[
           { label: "Forecast", colour: CHART_MUTED },

@@ -7,12 +7,13 @@ import { fmtMoney, getAccountsSeed, opportunityStatus, type Account, type Accoun
 import { ADTECH_COLLECTIONS, getAdtechSeed, type ConversionRecord } from "@/data/enterprise/adtech";
 import {
   ATTRIBUTION_COLLECTIONS, attributionBrandIds, attributionLens, brandRollupRows, canApproveRun, canEditMmm,
-  canPublishFigures, canSetDefaultModel, canValidateRun, approvalPatch, applySpendFills, changeDefaultModel, channelLabel,
+  adjustmentBound, confirmAdjustmentRefusal, canPublishFigures, canSetDefaultModel, canValidateRun, approvalPatch, applySpendFills, changeDefaultModel, channelLabel,
   currentRun, defaultModelOf, enterpriseRollup, forecast, getAttributionSeed, journeysFor, modelComparison,
   mmmApprovedNotices, mtaCreditByChannel, publishFigure, runMmm, runSignoffNames, runsNewestFirst, validationPatch,
   type AdjustmentDraft, type AttributionRecords, type BrandModelSetting, type FigureAdjustment, type FigurePublication,
   type ForecastScenario, type JourneyRecords, type MmmInputSet, type MmmRun, type MmmRunResult, type MmmSettingsDraft,
   type ModelChange, type ModelChangeDraft, type ModelChangeResult, type PublishableFigure, type PublishContext, type PublishResult,
+  decideRun, runDecisionBlock,
 } from "@/data/enterprise/attribution";
 import { CREATIVE_COLLECTIONS, getChannelCreativeSeed, type ChannelRegisterEntry } from "@/data/enterprise/channelCreative";
 import { CHANNEL_COLLECTIONS, brandsInScope, getChannelsSeed, type ChannelLine, type ChannelScope } from "@/data/enterprise/channels";
@@ -32,9 +33,11 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { activeDemoPackId } from "@/lib/demoPack";
 import { fmtDateShort } from "@/lib/format";
 import { useRole } from "@/lib/rbac";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 import { useScope } from "@/lib/scope";
 import { nextId, useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export const ALL_BRANDS = "all";
 
@@ -45,7 +48,7 @@ export function useAttributionEnv(pickedBrand: string | null, periodId: string) 
   const commerce = getCommerceSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   /* PERF-002: media spend is media money, which the Performance Marketing Analyst reads. */
   const spendHidden = !canSeeMediaMoney(role);
   const { brandId: scopeBrandId, businessUnitId, regionId } = useScope();
@@ -77,7 +80,7 @@ export function useAttributionEnv(pickedBrand: string | null, periodId: string) 
   const opportunities = useHeldCollection<Opportunity>("accounts.opportunities", accountsSeed.opportunities).records;
   const touches = useHeldCollection<AccountTouch>("accounts.touches", accountsSeed.touches).records;
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? "";
 
   /* SC-04 first, then the scope switcher. */
@@ -195,12 +198,25 @@ export function useAttributionEnv(pickedBrand: string | null, periodId: string) 
     return result;
   };
 
+  /* Report R33: whoever edits a figure enters it, and it needs a second person again. */
   const saveAdjustment = (draft: AdjustmentDraft, base: FigureAdjustment) => adjustments.updateIn(base.id, {
     title: draft.title.trim(),
     value: Number(draft.value),
     label: draft.label === "" ? null : draft.label,
     rationale: draft.rationale.trim(),
+    enteredBy: actorId,
+    confirmedBy: undefined,
+    confirmedOn: undefined,
   });
+
+  /** Report R33: a second person with publishing rights confirms a manual figure. */
+  const confirmAdjustment = (adjustment: FigureAdjustment): string | null => {
+    const refused = confirmAdjustmentRefusal(adjustment, role, actorId);
+    if (refused) return refused;
+    adjustments.updateIn(adjustment.id, { confirmedBy: actorId, confirmedOn: TODAY });
+    return null;
+  };
+  const boundOf = (brandId: string) => adjustmentBound(brandId, runs.records);
 
   return {
     edb, db, role, scope, regionId, actorId, periodId, tests, dictionary, channels, lines,
@@ -223,11 +239,26 @@ export function useAttributionEnv(pickedBrand: string | null, periodId: string) 
     /* Media spend, as against the sales and pipeline the page also prints. */
     spendHidden,
     spendMoney: (value: number, currency: string) => (spendHidden ? MASK : fmtMoney(value, currency)),
-    setDefaultModel, runModel, saveMmmSettings, saveSpendFills, publish, saveAdjustment,
+    setDefaultModel, runModel, saveMmmSettings, saveSpendFills, publish, saveAdjustment, confirmAdjustment, boundOf,
     /* ATTR-005: the steps name the people who hold the roles. */
     signoffNames: runSignoffNames(people),
     /* WF-010 step 9: the run's author and the brand's Performance Marketing Analysts hear of the approval. */
+    /** Report R38, R39. Who may decide this run (never the person who ran it). */
+    mayDecideRun: (run: MmmRun) => runDecisionBlock(run, { id: actorId, role }) === null,
+    /** Report R39. Send a run back for changes or reject it, with the reason. Returns the refusal, or null. */
+    decideRun: (run: MmmRun, verdict: ReviewVerdict, note: string): string | null => {
+      const result = decideRun(run, verdict, { id: actorId, role }, note);
+      if (result.ok === false) return result.error;
+      runs.updateIn(run.id, result.patch);
+      if (verdict === "Approved") {
+        for (const notice of mmmApprovedNotices({
+          run, actorId, people, brandName: brandName(run.brandId), existingIds: notifications.records.map((n) => n.id), at: DEMO_NOW_ISO,
+        })) notifications.createIn(notice);
+      }
+      return null;
+    },
     approveRun: (run: MmmRun) => {
+      if (runDecisionBlock(run, { id: actorId, role })) return;
       runs.updateIn(run.id, approvalPatch(actorId, TODAY));
       for (const notice of mmmApprovedNotices({
         run, actorId, people, brandName: brandName(run.brandId), existingIds: notifications.records.map((n) => n.id), at: DEMO_NOW_ISO,

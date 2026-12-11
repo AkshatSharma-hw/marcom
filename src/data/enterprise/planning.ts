@@ -11,6 +11,7 @@
  * No randomness and no wall clock.
  */
 
+import type { DecisionEvent } from "@/lib/notify";
 import { getPackDB } from '@/data/seed';
 import { campaignCommittedSpend, campaignSpend } from '@/data/selectors/budgetSelectors';
 import { DEMO_NOW_ISO, TODAY } from '@/data/selectors/campaignSelectors';
@@ -20,10 +21,11 @@ import type { Claim } from './brandMarket';
 import { fmtDate, fmtDateShort } from '@/lib/format';
 import { HELD_CURRENCY, fmtMoneyIn } from '@/lib/money';
 import { reasonProblem } from '@/lib/decisionConfirm';
+import { CMO_APPROVAL_THRESHOLD_USD, REAPPROVAL_STATUS, amountProblem, heldText, isRealIsoDate, needsCmoApproval } from '@/lib/approvalLimits';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { withOrgRights } from '@/lib/orgRoles';
-import { OWN_DECISION_REFUSAL, isOwnDecision, type LeadReview } from './orgApproval';
+import { OWN_DECISION_REFUSAL, isOwnDecision, scopedApproverFor, type LeadReview } from './orgApproval';
 import type { AppRole } from '@/lib/rbac';
 import { getEnterpriseDB } from './index';
 import { routablePeople } from './access';
@@ -351,8 +353,30 @@ export interface SapSync {
 
 export interface PlanningSettings {
   id: string;
-  /** Set by finance (FR-1.2.05). */
+  /** Set by finance (FR-1.2.05). The tolerance in force from the open month on. */
   tolerancePct: number;
+  /**
+   * Report R27. Every change to the tolerance: proposed with a reason by one finance person,
+   * decided by another, and in force only from the month it is approved in, never backwards.
+   */
+  toleranceChanges?: ToleranceChange[];
+}
+
+export type ToleranceChangeStatus = 'Pending' | 'Approved' | 'Rejected';
+
+export interface ToleranceChange {
+  id: string;
+  pct: number;
+  previousPct: number;
+  reason: string;
+  requestedBy: string;
+  requestedAt: string;
+  /** YYYY-MM. The first period it reconciles; closed periods keep the tolerance they closed on. */
+  effectiveFrom: string;
+  status: ToleranceChangeStatus;
+  decidedBy?: string;
+  decidedAt?: string;
+  note?: string;
 }
 
 /** The seed for M9.3: `learning.reviews` extends these records and owns them at runtime. */
@@ -613,10 +637,17 @@ export function validateIntakeSubmission(form: IntakeForm, context: IntakeContex
     errors.channelKind = 'This channel does not apply to the brand.';
   }
 
+  /* Report R25: a request is a finite amount above zero, within the single-amount ceiling. */
   if (!(form.requestedBudget > 0)) errors.requestedBudget = 'Enter a budget above zero.';
+  else {
+    const tooMuch = amountProblem(form.requestedBudget);
+    if (tooMuch) errors.requestedBudget = tooMuch;
+  }
   if (!form.ownerStakeholderId) errors.ownerStakeholderId = 'A request needs an owner.';
   if (!form.requiredBy) {
     errors.requiredBy = 'Choose a required-by date.';
+  } else if (!isRealIsoDate(form.requiredBy)) {
+    errors.requiredBy = 'Choose a date that exists.';
   } else if (form.requiredBy < today) {
     errors.requiredBy = 'The required-by date is in the past.';
   }
@@ -906,7 +937,7 @@ export function lineFromRequest(request: PlanRequest, businessUnitId?: string): 
 
 export type DecisionResult =
   | { ok: false; error: string }
-  | { ok: true; patch: Partial<PlanRequest>; planLine?: PlanLine };
+  | { ok: true; patch: Partial<PlanRequest>; planLine?: PlanLine; event: DecisionEvent };
 
 /**
  * WF-001 (XC-015). The CMO's three outcomes on a request: Approve enters the annual plan,
@@ -917,6 +948,28 @@ export type RequestDecision = 'Approved' | 'Changes requested' | 'Declined';
 
 /** XC-004: the shortest reason a rejection or a send-back is given with. */
 const MIN_DECISION_NOTE = 10;
+
+/** Report R25. What an approval of a request is checked against, held. */
+export interface RequestLimits {
+  /** What the brand can still approve: its allocation less its approved lines. */
+  headroom?: number;
+  /** The brand's name, for the refusal. */
+  brandName?: string;
+}
+
+/**
+ * Report R25. Why a request cannot be approved into the plan at its amount, or null: above
+ * the single-amount ceiling, or more than the brand has left to approve.
+ */
+export function requestApprovalLimit(request: Pick<PlanRequest, 'requestedBudget'>, limits: RequestLimits = {}): string | null {
+  const problem = amountProblem(request.requestedBudget);
+  if (problem) return problem;
+  if (limits.headroom !== undefined && request.requestedBudget > limits.headroom) {
+    const left = Math.max(0, limits.headroom);
+    return `${limits.brandName ?? 'This brand'} has ${heldText(left)} left to approve, so ${heldText(request.requestedBudget)} cannot be approved. Move budget to it or reduce the request first.`;
+  }
+  return null;
+}
 
 /**
  * Approve, send back or reject a submitted request. An approved one enters the annual
@@ -929,6 +982,7 @@ export function decideRequest(
   actorStakeholderId: string,
   businessUnitId?: string,
   note = '',
+  limits: RequestLimits = {},
 ): DecisionResult {
   if (request.status !== 'Submitted') {
     return { ok: false, error: 'Only a submitted request can be decided.' };
@@ -948,7 +1002,12 @@ export function decideRequest(
     return {
       ok: true,
       patch: { status: 'Draft', changesRequested: { note: reason, by: actorStakeholderId, at: DEMO_NOW_ISO }, savedAt: DEMO_NOW_ISO },
+      event: { notice: REQUEST_DECIDED_PREFIX, kind: 'decided', subjectId: request.id, actorId: actorStakeholderId, outcome: decision },
     };
+  }
+  if (decision === 'Approved') {
+    const refused = requestApprovalLimit(request, limits);
+    if (refused) return { ok: false, error: refused };
   }
   const patch: Partial<PlanRequest> = {
     status: decision,
@@ -957,9 +1016,11 @@ export function decideRequest(
     decidedAt: DEMO_NOW_ISO,
     ...(decision === 'Declined' ? { decisionNote: reason } : {}),
   };
+  /* XC-001: the requester is told (REQUEST_DECIDED_PREFIX's row); an approval also asks finance. */
+  const event: DecisionEvent = { notice: REQUEST_DECIDED_PREFIX, kind: 'decided', subjectId: request.id, actorId: actorStakeholderId, outcome: decision };
   return decision === 'Approved'
-    ? { ok: true, patch, planLine: lineFromRequest(request, businessUnitId) }
-    : { ok: true, patch };
+    ? { ok: true, patch, planLine: lineFromRequest(request, businessUnitId), event }
+    : { ok: true, patch, event };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1151,15 +1212,33 @@ function samePatch(a: PlanPatch, b: PlanPatch): boolean {
 export type EditVerdict = { ok: true; changeRequestId?: string } | { ok: false; error: string };
 
 /**
+ * Report R01. The fields whose change on an approved request or a funded plan line goes back
+ * for approval: its money, its date and what it is for. A name, an attachment or a persona
+ * saves as before.
+ */
+export const REAPPROVAL_FIELDS: readonly string[] = [
+  'requestedBudget', 'planned', 'requiredBy', 'brandId', 'regionId', 'regionIds', 'goalId', 'focusAreaId', 'outputType', 'channelKind',
+];
+
+/** Report R01. Whether a patch changes anything an approval was given on. */
+export const touchesApproval = (patch: PlanPatch): boolean => Object.keys(patch).some((key) => REAPPROVAL_FIELDS.includes(key));
+
+export const REAPPROVAL_REFUSAL =
+  'This item is approved, so a change to its budget, date or scope goes back for approval. Raise a change request: the approved figure stands until the change is approved.';
+
+/**
  * FR-1.2.04. Every edit to a plan item passes through here. A locked item takes
  * an edit only under an approved, unspent change request for those exact values.
+ * Report R01: so does an approved request or a funded line, for its budget, date or scope.
  */
 export function guardPlanEdit(
-  target: { id: string; locked: boolean },
+  target: { id: string; locked: boolean; approved?: boolean },
   patch: PlanPatch,
   changeRequests: ChangeRequest[],
 ): EditVerdict {
-  if (!target.locked || Object.keys(patch).length === 0) return { ok: true };
+  if (Object.keys(patch).length === 0) return { ok: true };
+  const reapproval = Boolean(target.approved) && touchesApproval(patch);
+  if (!target.locked && !reapproval) return { ok: true };
   const forTarget = changeRequests.filter((c) => c.targetId === target.id);
   const approved = forTarget.filter((c) => c.status === 'Approved');
   const match = approved.find((c) => samePatch(c.patch, patch));
@@ -1168,9 +1247,24 @@ export function guardPlanEdit(
     ok: false,
     error:
       approved.length > 0
-        ? 'This item is locked, and its approved change request covers different values.'
-        : 'This item is locked. The edit needs an approved change request.',
+        ? `This item is ${target.locked ? 'locked' : 'approved'}, and its approved change request covers different values.`
+        : target.locked
+          ? 'This item is locked. The edit needs an approved change request.'
+          : REAPPROVAL_REFUSAL,
   };
+}
+
+/** Report R01. Whether a request has been approved into the plan, so its money is re-approved on change. */
+export const isApprovedRequest = (request: Pick<PlanRequest, 'status'> | undefined): boolean => request?.status === 'Approved';
+
+/**
+ * Report R01. "Re-approval needed" while a change to this item waits for its decision or to be
+ * applied; null otherwise. The item keeps its approved figure meanwhile.
+ */
+export function reapprovalOf(targetId: string, changeRequests: readonly Pick<ChangeRequest, 'targetId' | 'status' | 'patch'>[]): string | null {
+  return changeRequests.some((c) => c.targetId === targetId && (c.status === 'Requested' || c.status === 'Approved') && touchesApproval(c.patch))
+    ? REAPPROVAL_STATUS
+    : null;
 }
 
 /** A request-backed line is edited on its request, so there is one source. */
@@ -1178,10 +1272,23 @@ export function planEditTarget(line: PlanLine): {
   kind: ChangeRequest['targetKind'];
   id: string;
   locked: boolean;
+  approved: boolean;
 } {
+  /* Report R01: a request-backed line is in the plan only once its request is approved. */
   return line.requestId
-    ? { kind: 'request', id: line.requestId, locked: line.locked }
-    : { kind: 'line', id: line.id, locked: line.locked };
+    ? { kind: 'request', id: line.requestId, locked: line.locked, approved: true }
+    : { kind: 'line', id: line.id, locked: line.locked, approved: line.budgetApproved };
+}
+
+/** Report R01. What a line cannot be cut below: money already spent on it or promised to a supplier. */
+export function spentOnLine(line: Pick<PlanLine, 'id' | 'actuals'>, commitments: readonly Pick<Commitment, 'planLineId' | 'amount'>[]): number {
+  const committed = sum(commitments.filter((c) => c.planLineId === line.id).map((c) => c.amount));
+  return Math.max(actualForPeriod(line, YEAR_TO_DATE), committed);
+}
+
+/** Report R01 and R25. Why a new planned amount cannot be taken, or null: bounds, and never below spend. */
+export function plannedAmountProblem(held: number, spent = 0): string | null {
+  return amountProblem(held, { floor: spent, floorWhat: 'already spent or committed on this line' });
 }
 
 /** The fields a plan line edit really changes, keyed for its edit target. */
@@ -1229,12 +1336,52 @@ export function describePatch(
 
 const PLAN_CHANGE_APPROVER_ROLES: readonly AppRole[] = withOrgRights<AppRole>([PLAN_APPROVER_ROLE, FINANCE_ROLE], 'planning', 'A');
 
-/** The people who may approve a change: never the person asking for it. */
+/** Report R01. The amount a change brings an item to, held, or null when it changes no money. */
+export function changeAmount(change: Pick<ChangeRequest, 'patch'>): number | null {
+  const value = change.patch.requestedBudget ?? change.patch.planned;
+  return typeof value === 'number' ? value : null;
+}
+
+export const cmoChangeRefusal = (): string =>
+  `Above ${heldText(CMO_APPROVAL_THRESHOLD_USD)} a change to an approved budget is the ${PLAN_APPROVER_ROLE}'s to approve.`;
+
+/**
+ * Which roles may approve a change of this amount. Report R01: a change that brings a budget
+ * above the CMO threshold is the CMO's alone (FR-PP-10), and the CMO's own such change goes
+ * to the Chief Executive.
+ */
+function changeApproverRoles(requesterIsCmo: boolean, amount: number | null): readonly AppRole[] {
+  if (amount !== null && needsCmoApproval(amount)) return requesterIsCmo ? [FINANCE_ROLE] : [PLAN_APPROVER_ROLE];
+  return PLAN_CHANGE_APPROVER_ROLES;
+}
+
+/**
+ * Report R29. Who approves a change to a plan item, set by the rules and never picked by
+ * the person asking: of the people who approve plan changes (Report R01: only the CMO above
+ * the threshold), the narrowest holder of the item's brand who works its market. The India
+ * Regional Retail Manager never approves a Brazil line, and nobody approves their own change.
+ */
+export function changeApproverFor<T extends Pick<Stakeholder, 'id' | 'role' | 'brandIds'>>(
+  target: { brandId: string; regionIds: readonly string[] },
+  requesterStakeholderId: string,
+  people: readonly T[],
+  marketsOf: (person: T) => readonly string[] | null,
+  amount: number | null = null,
+): T | undefined {
+  const requesterIsCmo = people.some((p) => p.id === requesterStakeholderId && p.role === PLAN_APPROVER_ROLE);
+  return scopedApproverFor(people, changeApproverRoles(requesterIsCmo, amount), target, marketsOf, requesterStakeholderId);
+}
+
+/** The people who may approve a change: never the person asking for it (Report R01 roles by amount). */
 export function approverCandidates(
   stakeholders: Stakeholder[],
   requesterStakeholderId: string,
+  amount: number | null = null,
 ): Stakeholder[] {
-  return stakeholders.filter((s) => PLAN_CHANGE_APPROVER_ROLES.includes(s.role) && s.id !== requesterStakeholderId);
+  const requesterIsCmo = stakeholders.some((s) => s.id === requesterStakeholderId && s.role === PLAN_APPROVER_ROLE);
+  /* The CMO never approves their own change: above the threshold theirs goes to the Chief Executive. */
+  const roles = changeApproverRoles(requesterIsCmo, amount);
+  return stakeholders.filter((s) => roles.includes(s.role) && s.id !== requesterStakeholderId);
 }
 
 /** What the launch behind a request is waiting on, read from the live records. */
@@ -1637,6 +1784,9 @@ export function planLineCampaignNotice(input: {
   );
 }
 
+/** Report R29. What the change dialog says when the rules find nobody to approve it. */
+export const NO_CHANGE_APPROVER = 'No one who approves plan changes holds this brand and market, so the change cannot be routed.';
+
 export function validateChangeRequest(
   draft: Pick<ChangeRequest, 'reason' | 'approverStakeholderId' | 'requesterStakeholderId' | 'patch'>,
   candidates: Stakeholder[],
@@ -1644,7 +1794,7 @@ export function validateChangeRequest(
   const errors: { reason?: string; approverStakeholderId?: string; patch?: string } = {};
   if (!draft.reason.trim()) errors.reason = 'Give a reason for the change.';
   if (!draft.approverStakeholderId) {
-    errors.approverStakeholderId = 'Name an approver.';
+    errors.approverStakeholderId = candidates.length === 0 ? NO_CHANGE_APPROVER : 'Name an approver.';
   } else if (draft.approverStakeholderId === draft.requesterStakeholderId) {
     errors.approverStakeholderId = 'You cannot approve your own change request.';
   } else if (!candidates.some((s) => s.id === draft.approverStakeholderId)) {
@@ -1656,7 +1806,7 @@ export function validateChangeRequest(
 
 export type ChangeDecision =
   | { ok: false; error: string }
-  | { ok: true; patch: Partial<Pick<ChangeRequest, 'status' | 'decidedAt' | 'decisionNote' | 'reviewedAt' | 'reviewNote'>> };
+  | { ok: true; patch: Partial<Pick<ChangeRequest, 'status' | 'decidedAt' | 'decisionNote' | 'reviewedAt' | 'reviewNote'>>; event?: DecisionEvent };
 
 /** Only the named approver decides, and only while the request is open. */
 export function decideChangeRequest(
@@ -1664,6 +1814,7 @@ export function decideChangeRequest(
   decision: 'Approved' | 'Rejected',
   actorStakeholderId: string,
   note = '',
+  actorRole?: AppRole,
 ): ChangeDecision {
   if (change.status !== 'Requested') {
     return { ok: false, error: 'This change request has already been decided.' };
@@ -1677,7 +1828,20 @@ export function decideChangeRequest(
   if (changeAwaitsReview(change)) {
     return { ok: false, error: 'Waiting on the media review first.' };
   }
-  return { ok: true, patch: { status: decision, decidedAt: DEMO_NOW_ISO, decisionNote: note } };
+  /* Report R01: above the CMO threshold only the CMO approves, whoever was named. */
+  const amount = changeAmount(change);
+  if (decision === 'Approved' && actorRole && amount !== null && needsCmoApproval(amount) && actorRole !== PLAN_APPROVER_ROLE && actorRole !== FINANCE_ROLE) {
+    return { ok: false, error: cmoChangeRefusal() };
+  }
+  if (decision === 'Approved' && amount !== null) {
+    const problem = amountProblem(amount);
+    if (problem) return { ok: false, error: problem };
+  }
+  return {
+    ok: true,
+    patch: { status: decision, decidedAt: DEMO_NOW_ISO, decisionNote: note },
+    event: { notice: CHANGE_NOTICE_PREFIX, kind: 'decided', subjectId: change.id, actorId: actorStakeholderId, outcome: decision },
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1834,6 +1998,111 @@ export function validateTolerance(value: number): string | undefined {
   return Number.isFinite(value) && value >= 0 && value <= 25
     ? undefined
     : 'Enter a percentage from 0 to 25.';
+}
+
+/* ------------------------------------------------------------------ */
+/* Report R27: a tolerance change is proposed, decided, and not applied */
+/* backwards                                                           */
+/* ------------------------------------------------------------------ */
+
+export type ToleranceResult = { ok: false; error: string } | { ok: true; patch: Partial<PlanningSettings>; toast: string };
+
+const changesOf = (settings: Pick<PlanningSettings, 'toleranceChanges'>): ToleranceChange[] => settings.toleranceChanges ?? [];
+
+/** The change to the tolerance waiting for its second person, if any. */
+export const pendingToleranceChange = (settings: Pick<PlanningSettings, 'toleranceChanges'>): ToleranceChange | undefined =>
+  changesOf(settings).find((c) => c.status === 'Pending');
+
+/**
+ * Report R27. One finance person proposes a tolerance with a reason; nothing changes until a
+ * second one approves it, and then only from the open month on.
+ */
+export function proposeToleranceChange(
+  settings: PlanningSettings,
+  value: number,
+  reason: string,
+  actorId: string,
+  today: string = TODAY,
+): ToleranceResult {
+  const invalid = validateTolerance(value);
+  if (invalid) return { ok: false, error: invalid };
+  if (value === settings.tolerancePct) return { ok: false, error: `The tolerance is ${value.toFixed(1)}% already.` };
+  if (pendingToleranceChange(settings)) return { ok: false, error: 'A tolerance change is already waiting for approval.' };
+  const why = reasonProblem(reason, true);
+  if (why) return { ok: false, error: why };
+  const change: ToleranceChange = {
+    id: `TOL-${String(changesOf(settings).length + 1).padStart(3, '0')}`,
+    pct: value,
+    previousPct: settings.tolerancePct,
+    reason: reason.trim(),
+    requestedBy: actorId,
+    requestedAt: DEMO_NOW_ISO,
+    effectiveFrom: today.slice(0, 7),
+    status: 'Pending',
+  };
+  return {
+    ok: true,
+    patch: { toleranceChanges: [...changesOf(settings), change] },
+    toast: `Tolerance ${value.toFixed(1)}% sent for approval. ${settings.tolerancePct.toFixed(1)}% stands until a second finance approver decides.`,
+  };
+}
+
+/** Report R27. The second person decides; never the one who proposed it. */
+export function decideToleranceChange(
+  settings: PlanningSettings,
+  decision: 'Approved' | 'Rejected',
+  actorId: string,
+  note = '',
+  today: string = TODAY,
+): ToleranceResult {
+  const pending = pendingToleranceChange(settings);
+  if (!pending) return { ok: false, error: 'No tolerance change is waiting.' };
+  if (isOwnDecision(actorId, pending.requestedBy)) return { ok: false, error: OWN_DECISION_REFUSAL };
+  if (decision === 'Rejected') {
+    const why = reasonProblem(note, true);
+    if (why) return { ok: false, error: why };
+  }
+  const decided: ToleranceChange = {
+    ...pending,
+    status: decision,
+    decidedBy: actorId,
+    decidedAt: DEMO_NOW_ISO,
+    ...(note.trim() ? { note: note.trim() } : {}),
+    /* In force from the month it is approved in, so a closed month keeps the tolerance it closed on. */
+    ...(decision === 'Approved' ? { effectiveFrom: today.slice(0, 7) } : {}),
+  };
+  return {
+    ok: true,
+    patch: {
+      toleranceChanges: changesOf(settings).map((c) => (c.id === pending.id ? decided : c)),
+      ...(decision === 'Approved' ? { tolerancePct: pending.pct } : {}),
+    },
+    toast: decision === 'Approved'
+      ? `Tolerance ${pending.pct.toFixed(1)}% approved, in force from ${decided.effectiveFrom}. Closed months keep ${pending.previousPct.toFixed(1)}%.`
+      : `Tolerance change rejected: ${pending.previousPct.toFixed(1)}% stands.`,
+  };
+}
+
+/**
+ * Report R27. The tolerance a period is reconciled at. A closed month reads the tolerance in
+ * force when it closed; the year to date reads the strictest of its closed months, so a
+ * tolerance widened today never clears a gap already on the books.
+ */
+export function toleranceFor(settings: Pick<PlanningSettings, 'tolerancePct' | 'toleranceChanges'> | undefined, period: string, today: string = TODAY): number {
+  if (!settings) return DEFAULT_TOLERANCE_PCT;
+  const approved = changesOf(settings)
+    .filter((c) => c.status === 'Approved')
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom, DEFAULT_LOCALE) || a.id.localeCompare(b.id, DEFAULT_LOCALE));
+  const base = approved[0]?.previousPct ?? settings.tolerancePct;
+  const inForce = (month: string): number => {
+    const applying = approved.filter((c) => c.effectiveFrom <= month);
+    return applying[applying.length - 1]?.pct ?? base;
+  };
+  if (period === YEAR_TO_DATE) {
+    const closed = closedPeriods(today);
+    return closed.length === 0 ? settings.tolerancePct : Math.min(...closed.map(inForce));
+  }
+  return inForce(period);
 }
 
 /** Actuals loaded on the line for a month, or for the closed year to date. */

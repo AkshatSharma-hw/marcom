@@ -75,6 +75,7 @@ import type { GovernedTileView } from './scorecard';
 import { stableFraction } from './strategy';
 import type { BusinessModel, EnterpriseDB, MeasureUnit } from './types';
 import { brandLabel } from '@/data/enterprise/accessUsers';
+import { freezeRefusal, type FreezeIncident } from '@/lib/crisisFreeze';
 
 /* ------------------------------------------------------------------ */
 /* Collections, roles and constants                                    */
@@ -499,6 +500,8 @@ export interface OrchestrationContext extends AudienceContext {
   accountEvents: readonly AccountEvent[];
   capPolicies: readonly CapPolicy[];
   ledger: readonly LedgerEntry[];
+  /** Report R42: the live incidents, whose freeze holds a journey of their brand and market. */
+  incidents?: readonly FreezeIncident[];
 }
 
 export type ContextParts = Omit<OrchestrationContext, 'consent'> & { consent: readonly ConsentRecord[] };
@@ -960,6 +963,8 @@ export interface ActivationReport {
   stepProblems: StepProblem[];
   shapeProblems: string[];
   entryProblems: string[];
+  /** Report R42: a crisis freeze on the journey's brand and market. */
+  freezeProblems: string[];
   volume: VolumeCheck;
   blocked: boolean;
   /** The rule goes over its daily limit, so activation asks first. */
@@ -971,12 +976,15 @@ export function activationReport(journey: OrchestrationJourney, ctx: Orchestrati
   const shapeProblems = journeyShapeProblems(journey.steps);
   const entry = entryProblems(journey, ctx);
   const volume = volumeCheck(journey, ctx);
+  const frozen = journeyFreezeRefusal(journey, ctx);
+  const freezeProblems = frozen ? [frozen] : [];
   return {
     stepProblems,
     shapeProblems,
     entryProblems: entry,
+    freezeProblems,
     volume,
-    blocked: stepProblems.length + shapeProblems.length + entry.length > 0,
+    blocked: stepProblems.length + shapeProblems.length + entry.length + freezeProblems.length > 0,
     needsConfirmation: volume.overLimit,
   };
 }
@@ -1018,6 +1026,21 @@ export function planActivation(
     },
     run: newRun(journey, stamp.day),
   };
+}
+
+/**
+ * Report R42. Why a crisis freeze holds this journey (no activate, no resume), or null: the
+ * one rule in src/lib/crisisFreeze.ts, read against the journey's brand, markets, name and steps.
+ */
+export function journeyFreezeRefusal(
+  journey: Pick<OrchestrationJourney, 'name' | 'brandId' | 'regionIds' | 'steps'>,
+  ctx: Pick<OrchestrationContext, 'incidents'>,
+): string | null {
+  return freezeRefusal(
+    ctx.incidents ?? [],
+    { brandId: journey.brandId, regionIds: journey.regionIds, texts: [journey.name, ...journey.steps.map((s) => s.label)] },
+    journey.name,
+  );
 }
 
 /** A paused journey meets the same step check again: an asset may have expired meanwhile. */

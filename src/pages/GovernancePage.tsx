@@ -33,6 +33,7 @@
  * CMO, Executive, Legal/Compliance Reviewer, or Platform Admin.
  */
 
+import { NamedText } from "@/components/platform/NamedText";
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -59,7 +60,6 @@ import type { OpenApproval } from "@/data/selectors/approvalCounts";
 import { useOpenApprovals } from "@/components/approvals/useOpenApprovals";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import {
-  brandIdForCommunication,
   canMoveIncident,
   canOfferDeclare,
   clearanceFor,
@@ -72,12 +72,24 @@ import {
   resolvedNotices,
   type IncidentStep,
   freezePatches,
+  freezeSubjectOfCommunication,
   freezeSummary,
   sendsToFreeze,
   warRoomFor,
   warRoomIncidentsOf,
   warRoomNotices,
 } from "@/data/enterprise/crisis";
+import { BRAND_COLLECTIONS, getBrandMarketSeed } from "@/data/enterprise/brandMarket";
+import { claimsForBrand, type ClaimRecord } from "@/data/enterprise/guardrails";
+import {
+  declaredBy,
+  freezeCovers,
+  freezeInForce,
+  freezeLiftPatch,
+  freezesByDefault,
+  incidentLiftRefusal,
+  FREEZE_LIFT_ROLES,
+} from "@/lib/crisisFreeze";
 import { useLiveDB, useHeldCollection, useAccessView } from "@/data/useLiveDB";
 import type {
   AIReview,
@@ -154,6 +166,8 @@ import {
   waiverNotice,
   waitingOnId,
 } from "@/data/enterprise/governanceChase";
+import { auditActorName } from "@/lib/auditTrail";
+import { everyone, signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /* ------------------------------------------------------------------ */
 /* ABAC — restricted-title masking (blueprint rule)                    */
@@ -568,7 +582,7 @@ function IncidentDetail({
           className="pb-2"
         />
         <CardContent className="space-y-5">
-          <p className="text-sm text-muted-foreground">{incident.summary}</p>
+          <p className="text-sm text-muted-foreground"><NamedText text={incident.summary} /></p>
 
           <div>
             <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -731,9 +745,14 @@ interface DeclareDraft {
   severity: CrisisSeverity;
   brandId: string;
   regionId: string;
+  /** Report R43. The claim under complaint; empty freezes the brand's sends in the market. */
+  claimId: string;
   summary: string;
   freezeSends: boolean;
 }
+
+/** The value the claim picker uses for "no claim named". */
+const WHOLE_BRAND = "__whole-brand__";
 
 /** GOV-006. Incident titles are reused in alerts and notices, so they stay short. */
 const INCIDENT_TITLE_MAX = 120;
@@ -745,16 +764,19 @@ function DeclareIncidentDialog({
   declarerName,
   refusalFor,
   freezeFor,
+  claimsFor,
   onDeclare,
 }: {
   db: SeedDB;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   declarerName: string;
-  /** GOV-001. Why the signed-in person may not declare for this brand and region, or null. */
-  refusalFor: (brandId: string, regionId: string) => string | null;
-  /** GOV-001. The sends a freeze would pause for the brand, as the confirm lists them. */
-  freezeFor: (brandId: string) => { count: number; summary: string; title: (incident: string) => string };
+  /** GOV-001. Why the signed-in person may not declare this incident, or null. */
+  refusalFor: (draft: Pick<DeclareDraft, "brandId" | "regionId" | "title" | "claimId">) => string | null;
+  /** GOV-001, R43. The sends a freeze would pause for the brand, market and claim, as the confirm lists them. */
+  freezeFor: (brandId: string, regionId: string, claimId: string) => { count: number; summary: string; title: (incident: string) => string };
+  /** R43. The claims of a brand the incident can name. */
+  claimsFor: (brandId: string) => readonly Pick<ClaimRecord, "id" | "wording">[];
   onDeclare: (draft: DeclareDraft, note: string) => void;
 }) {
   const [title, setTitle] = useState("");
@@ -764,15 +786,23 @@ function DeclareIncidentDialog({
   // GOV-001: no default brand or region. Both are chosen, never assumed.
   const [brandId, setBrandId] = useState<string>("");
   const [regionId, setRegionId] = useState<string>("");
+  const [claimId, setClaimId] = useState<string>("");
   const [summary, setSummary] = useState("");
-  const [freezeSends, setFreezeSends] = useState(true);
+  /* V-G01: a Low or Medium incident does not freeze sends unless the declarer ticks it. */
+  const [freezeSends, setFreezeSends] = useState(freezesByDefault("High"));
+  const [freezeTouched, setFreezeTouched] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   const filled =
     title.trim().length > 0 && summary.trim().length > 0 && brandId !== "" && regionId !== "";
-  const refusal = brandId && regionId ? refusalFor(brandId, regionId) : null;
+  const refusal = brandId && regionId ? refusalFor({ brandId, regionId, title, claimId }) : null;
   const canSubmit = filled && refusal === null;
-  const freeze = freezeFor(brandId);
+  const freeze = freezeFor(brandId, regionId, claimId);
+  const claims = brandId ? claimsFor(brandId) : [];
+  const changeSeverity = (next: CrisisSeverity): void => {
+    setSeverity(next);
+    if (!freezeTouched) setFreezeSends(freezesByDefault(next));
+  };
 
   /**
    * The dialog stays mounted between opens, so closing it must clear the draft —
@@ -786,7 +816,9 @@ function DeclareIncidentDialog({
     setSeverity("High");
     setBrandId("");
     setRegionId("");
-    setFreezeSends(true);
+    setClaimId("");
+    setFreezeSends(freezesByDefault("High"));
+    setFreezeTouched(false);
     setConfirming(false);
   };
 
@@ -797,17 +829,16 @@ function DeclareIncidentDialog({
 
   const declare = (note: string): void => {
     onDeclare(
-      { title: title.trim(), severity, brandId, regionId, summary: summary.trim(), freezeSends },
+      { title: title.trim(), severity, brandId, regionId, claimId, summary: summary.trim(), freezeSends },
       note,
     );
     changeOpen(false);
   };
 
-  /* A declaration that pauses sends is confirmed first, with the sends named. */
+  /* R43: every declaration is confirmed first; one that pauses sends names them. */
   const submit = (): void => {
     if (!canSubmit) return;
-    if (freezeSends && freeze.count > 0) setConfirming(true);
-    else declare("");
+    setConfirming(true);
   };
 
   const brandName = db.brands.find((b) => b.id === brandId)?.name ?? "";
@@ -857,7 +888,7 @@ function DeclareIncidentDialog({
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="cri-severity">Severity</Label>
-                <Select value={severity} onValueChange={(v) => setSeverity(v as CrisisSeverity)}>
+                <Select value={severity} onValueChange={(v) => changeSeverity(v as CrisisSeverity)}>
                   <SelectTrigger id="cri-severity">
                     <SelectValue placeholder="Severity" />
                   </SelectTrigger>
@@ -875,7 +906,13 @@ function DeclareIncidentDialog({
                 <Label htmlFor="cri-brand">
                   Brand<RequiredMark />
                 </Label>
-                <Select value={brandId} onValueChange={setBrandId}>
+                <Select
+                  value={brandId}
+                  onValueChange={(v) => {
+                    setBrandId(v);
+                    setClaimId("");
+                  }}
+                >
                   <SelectTrigger id="cri-brand" aria-required="true">
                     <SelectValue placeholder="Choose" />
                   </SelectTrigger>
@@ -909,6 +946,27 @@ function DeclareIncidentDialog({
             </div>
 
             <div className="space-y-1.5">
+              <Label htmlFor="cri-claim">Claim under complaint</Label>
+              <Select
+                value={claimId === "" ? WHOLE_BRAND : claimId}
+                onValueChange={(v) => setClaimId(v === WHOLE_BRAND ? "" : v)}
+                disabled={brandId === ""}
+              >
+                <SelectTrigger id="cri-claim">
+                  <SelectValue placeholder="Choose a brand first" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={WHOLE_BRAND}>None: every send of the brand in the region</SelectItem>
+                  {claims.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.wording}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
               <Label htmlFor="cri-summary">
                 Summary<RequiredMark />
               </Label>
@@ -927,17 +985,21 @@ function DeclareIncidentDialog({
                 <Checkbox
                   id="cri-freeze"
                   checked={freezeSends}
-                  onCheckedChange={(v) => setFreezeSends(v === true)}
+                  onCheckedChange={(v) => {
+                    setFreezeTouched(true);
+                    setFreezeSends(v === true);
+                  }}
                 />
                 <Label htmlFor="cri-freeze" className="text-sm font-normal">
-                  Freeze this brand&apos;s in-flight sends (recommended)
+                  Freeze sends in this brand, region and claim{freezesByDefault(severity) ? " (recommended)" : ""}
                 </Label>
               </div>
-              {freezeSends && brandId !== "" && (
+              {freezeSends && brandId !== "" && regionId !== "" && (
                 <p className="pl-6 text-xs text-muted-foreground">
                   {freeze.count === 0
-                    ? `${brandName} has no in-flight sends to pause.`
+                    ? `${brandName} has no in-flight sends to pause here.`
                     : `${freeze.count} in-flight ${freeze.count === 1 ? "send" : "sends"} for ${brandName} will be paused. You confirm the list next.`}
+                  {" "}Campaigns, media lines, social posts and journeys in scope cannot resume until the freeze is lifted.
                 </p>
               )}
             </div>
@@ -970,8 +1032,12 @@ function DeclareIncidentDialog({
         open={open && confirming}
         verb="Declare"
         object={title.trim() || "incident"}
-        title={freeze.title(title.trim() || "incident")}
-        consequence={`${freeze.summary}. The war room is notified.`}
+        title={freezeSends ? freeze.title(title.trim() || "incident") : `Declare ${title.trim() || "incident"}?`}
+        consequence={
+          freezeSends
+            ? `${freeze.summary}. The war room is notified.`
+            : "No send is frozen. The war room is notified."
+        }
         reasonRequired={false}
         destructive
         onConfirm={declare}
@@ -1976,11 +2042,12 @@ export default function GovernancePage() {
   const [declareOpen, setDeclareOpen] = useState(false);
   const [waiverOpen, setWaiverOpen] = useState(false);
   const [stepping, setStepping] = useState<{ incident: CrisisIncident; step: IncidentStep } | null>(null);
+  const [lifting, setLifting] = useState<CrisisIncident | null>(null);
+  /* R43: the claim library, so a declaration can name the claim under complaint. */
+  const claimRecords = useHeldCollection<ClaimRecord>(BRAND_COLLECTIONS.claims, getBrandMarketSeed().claims);
 
   // Signed-in demo identity → stakeholder: the signed-in person, else their role's first.
-  const stakeholder =
-    db.stakeholders.find((s) => s.id === userId && s.role === role) ??
-    db.stakeholders.find((s) => s.role === role);
+  const stakeholder = signedInPersonIn(db.stakeholders, role, userId);
 
   const canReadRestricted = (RESTRICTED_READ_ROLES as readonly string[]).includes(role);
   /* GOV-001, XC-RESTRICT: someone outside the governance roles reaches this page only
@@ -1999,8 +2066,9 @@ export default function GovernancePage() {
   const runtimeActorOf = (e: AuditEntry): string => {
     const system = systemActorOf(e);
     if (system) return system;
-    const id = actorIds.get(e.id);
-    return db.stakeholders.find((s) => s.id === id)?.name ?? currentUser.name;
+    /* Report R10: the actor the trail recorded, "System" for an automatic change, never the viewer. */
+    const id = actorIds.get(e.id) ?? e.actorId;
+    return auditActorName(id, (person) => everyone().find((p) => p.id === person)?.name);
   };
 
   // WF-004 routing — WFS-014 waivers go to the Brand Manager stakeholder.
@@ -2189,22 +2257,27 @@ export default function GovernancePage() {
   // Frozen sends for an incident — paused communications whose brand lineage
   // matches an affected brand, derived live from the (possibly mutated) store.
   const frozenSendsFor = (incident: CrisisIncident): Communication[] =>
-    communications.records.filter((c) => {
-      if (c.status !== "Paused") return false;
-      const brand = brandIdForCommunication(db, c, channelExecutions.records);
-      return brand !== undefined && incident.affectedBrandIds.includes(brand);
-    });
+    communications.records.filter(
+      (c) =>
+        c.status === "Paused" &&
+        freezeCovers(incident, freezeSubjectOfCommunication(db, c, channelExecutions.records)),
+    );
 
   /* GOV-001. The rules are in crisis.ts; the page supplies the live people and records. */
   const declarer = { id: stakeholder?.id ?? userId, role };
-  const refusalFor = (brandId: string, regionId: string): string | null =>
-    declareRefusal(declarer, { brandId, regionId }, db.stakeholders, db.regions);
-  const inFlightFor = (brandId: string): Communication[] =>
-    sendsToFreeze(db, communications.records, channelExecutions.records, brandId);
+  const refusalFor = (draft: Pick<DeclareDraft, "brandId" | "regionId" | "title" | "claimId">): string | null =>
+    declareRefusal(declarer, draft, db.stakeholders, db.regions, incidents.records);
+  /* R43: the claims a declaration can name, and what each one covers. */
+  const claimsFor = (brandId: string) =>
+    claimsForBrand(claimRecords.records, brandId).filter((c) => c.brandId === brandId);
+  const claimScope = (claimId: string) =>
+    claimRecords.records.filter((c) => c.id === claimId).map((c) => ({ id: c.id, wording: c.wording }));
+  const inFlightFor = (brandId: string, regionId: string, claimId: string): Communication[] =>
+    sendsToFreeze(db, communications.records, channelExecutions.records, { brandId, regionId, claims: claimScope(claimId) });
   const subjectOf = (c: Pick<Communication, "id" | "subject" | "status">): string =>
     subjectFor(communications.records.find((r) => r.id === c.id) ?? { classification: "Internal", subject: c.subject }, role);
-  const freezeFor = (brandId: string) => {
-    const sends = inFlightFor(brandId);
+  const freezeFor = (brandId: string, regionId: string, claimId: string) => {
+    const sends = inFlightFor(brandId, regionId, claimId);
     return {
       count: sends.length,
       summary: freezeSummary(sends, subjectOf),
@@ -2214,7 +2287,7 @@ export default function GovernancePage() {
 
   const declareIncident = (draft: DeclareDraft, note: string): void => {
     // Enforced here as well as on the disabled button, however the submit is reached.
-    const refusal = refusalFor(draft.brandId, draft.regionId);
+    const refusal = refusalFor(draft);
     if (refusal) {
       toast.error("Incident not declared", { description: refusal });
       return;
@@ -2228,7 +2301,7 @@ export default function GovernancePage() {
       regions: db.regions,
     });
     const lead = db.stakeholders.find((s) => s.id === room.leadId);
-    const sends = draft.freezeSends ? inFlightFor(draft.brandId) : [];
+    const sends = draft.freezeSends ? inFlightFor(draft.brandId, draft.regionId, draft.claimId) : [];
     const id = incidents.createIn(
       {
         title: draft.title,
@@ -2240,6 +2313,10 @@ export default function GovernancePage() {
         leadStakeholderId: room.leadId,
         affectedBrandIds: [draft.brandId],
         affectedRegionIds: [draft.regionId],
+        /* R43, R60: who declared it, whether it froze sends, and on which claim. */
+        declaredByStakeholderId: declarer.id,
+        freezesSends: draft.freezeSends,
+        ...(draft.claimId ? { affectedClaims: claimScope(draft.claimId) } : {}),
         declaredAt: now,
         createdAt: now,
         updatedAt: now,
@@ -2311,23 +2388,79 @@ export default function GovernancePage() {
     setStepping(null);
     toast.success(step === "resolve" ? `${incident.id} resolved` : `${incident.id} post-mortem started`);
   };
+  /* R07, R60. The incident's freeze is lifted by its lead or the CMO, never by the person who
+     declared it, and only once Claims Counsel has cleared every send still frozen under it. */
+  const unclearedFor = (incident: CrisisIncident): string[] =>
+    frozenSendsFor(incident)
+      .filter((c) => clearanceState(clearanceFor(approvals.records, c.id, incident)) !== "Cleared")
+      .map((c) => c.id);
+  const liftIncidentFreeze = (incident: CrisisIncident, reason: string): void => {
+    const refusal = incidentLiftRefusal(declarer, incident, unclearedFor(incident));
+    if (refusal) {
+      toast.error("Freeze not lifted", { description: refusal });
+      return;
+    }
+    const now = DEMO_NOW_ISO;
+    incidents.updateIn(incident.id, freezeLiftPatch(declarer.id, reason, now));
+    for (const m of incident.warRoomStakeholderIds) {
+      if (m === declarer.id) continue;
+      notifications.createIn({
+        id: `NTF-CRI-LFT-${incident.id}-${m}`,
+        recipientStakeholderId: m,
+        notifKind: "crisis",
+        subjectEntity: "CrisisIncident",
+        subjectId: incident.id,
+        message: `${incident.id} freeze lifted by ${currentUser.name}: ${reason.trim()}`,
+        read: false,
+        at: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    setLifting(null);
+    toast.success(`${incident.id} freeze lifted`, {
+      description: "Campaigns, media lines, posts and journeys in scope can resume. Each frozen send is still released on its own record.",
+    });
+  };
+  const liftActionFor = (incident: CrisisIncident): ReactNode => {
+    if (!freezeInForce(incident) || !(FREEZE_LIFT_ROLES as readonly string[]).includes(role)) return null;
+    const blocked = incidentLiftRefusal(declarer, incident, unclearedFor(incident));
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => setLifting(incident)}
+        title={blocked ?? undefined}
+        data-own-freeze={declaredBy(incident, declarer.id) ? "true" : undefined}
+      >
+        Lift incident freeze
+      </Button>
+    );
+  };
   const stepActionsFor = (incident: CrisisIncident): ReactNode => {
-    if (!canMoveIncident(declarer, incident)) return undefined;
+    const lift = liftActionFor(incident);
+    if (!canMoveIncident(declarer, incident)) return lift ?? undefined;
     if (incident.status === "Active" || incident.status === "Monitoring") {
       return (
-        <Button size="sm" variant="outline" onClick={() => setStepping({ incident, step: "resolve" })}>
-          Move to Resolved
-        </Button>
+        <>
+          <Button size="sm" variant="outline" onClick={() => setStepping({ incident, step: "resolve" })}>
+            Move to Resolved
+          </Button>
+          {lift}
+        </>
       );
     }
     if (incident.status === "Resolved") {
       return (
-        <Button size="sm" variant="outline" onClick={() => setStepping({ incident, step: "post-mortem" })}>
-          Start post-mortem
-        </Button>
+        <>
+          <Button size="sm" variant="outline" onClick={() => setStepping({ incident, step: "post-mortem" })}>
+            Start post-mortem
+          </Button>
+          {lift}
+        </>
       );
     }
-    return undefined;
+    return lift ?? undefined;
   };
 
   /* Headline figures. Each is a count of records this page already lists, so a
@@ -2558,8 +2691,23 @@ export default function GovernancePage() {
         declarerName={currentUser.name}
         refusalFor={refusalFor}
         freezeFor={freezeFor}
+        claimsFor={claimsFor}
         onDeclare={declareIncident}
       />
+
+      {lifting && (
+        <DecisionConfirm
+          open
+          verb="Lift freeze"
+          object={lifting.id}
+          title={`Lift the ${lifting.id} freeze?`}
+          consequence="Campaigns, media lines, social posts and journeys in its scope can resume. Each frozen send is still released on its own record after legal clearance."
+          reasonRequired
+          blocked={incidentLiftRefusal(declarer, lifting, unclearedFor(lifting))}
+          onConfirm={(reason) => liftIncidentFreeze(lifting, reason)}
+          onCancel={() => setLifting(null)}
+        />
+      )}
 
       {stepping && (
         <DecisionConfirm

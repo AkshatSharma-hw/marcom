@@ -34,23 +34,6 @@ import type { DxpEnv } from "./useDxpEnv";
 /** Publish and Schedule have their own controls below the plain moves. */
 const OWN_CONTROL: readonly EntryState[] = ["Published", "Scheduled"];
 
-export function FailNextSwitch({ env }: { env: DxpEnv }) {
-  return (
-    <div className="flex items-center gap-2">
-      {/* Off is the healthy state here, so it does not take the shared red-off look. */}
-      <Switch
-        id="dxp-fail-next"
-        className="data-[state=checked]:bg-destructive data-[state=unchecked]:bg-input"
-        checked={env.failNext}
-        onCheckedChange={env.setFailNext}
-        aria-label="Make the next delivery fail"
-      />
-      <Label htmlFor="dxp-fail-next" className="text-xs font-normal">Make the next delivery fail</Label>
-      <SimulatedChip />
-    </div>
-  );
-}
-
 export function WorkflowPanel(props: {
   env: DxpEnv;
   entry: ContentEntry;
@@ -205,7 +188,6 @@ export function WorkflowPanel(props: {
             <Button size="sm" disabled={!mayPublish} onClick={publish}>
               <Send className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> {moveLabel(entry.state, "Published")}
             </Button>
-            <FailNextSwitch env={env} />
           </div>
         )}
 

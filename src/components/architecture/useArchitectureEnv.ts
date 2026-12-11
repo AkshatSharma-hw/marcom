@@ -17,13 +17,14 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useArchitectureEnv() {
   const market = getBrandMarketSeed();
   const seed = getArchitectureSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
 
   const cards = useHeldCollection<BrandCard>(BRAND_COLLECTIONS.brandCards, market.brandCards);
@@ -35,7 +36,7 @@ export function useArchitectureEnv() {
   const modelChanges = useHeldCollection<ModelChange>(ARCHITECTURE_COLLECTIONS.modelChanges, seed.modelChanges);
   const naming = useHeldCollection<NamingRequest>(ARCHITECTURE_COLLECTIONS.naming, seed.naming);
 
-  const actorId = (db.stakeholders.find((s) => s.role === role) ?? db.stakeholders[0]).id;
+  const actorId = (signedInPersonIn(db.stakeholders, role, userId) ?? db.stakeholders[0]).id;
   const working = workingVersion(versions.records);
   const published = publishedVersion(versions.records);
   const portfolios = (working ?? published)?.portfolios ?? [];

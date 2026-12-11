@@ -18,10 +18,12 @@ import { getPackDB } from '@/data/seed';
 import type { AppRole, SeedDB, Stakeholder } from '@/data/types';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
+import { identityChecksEnforced } from '@/lib/signInSession';
 import { NEW_ORG_ROLES, orgRoleOf, type NewOrgRole, type OrgScopePlan } from '@/lib/orgRoles';
 import { businessModelOf, getEnterpriseDB } from '@/data/enterprise';
 import { getAccountsSeed } from '@/data/enterprise/accounts';
 import { everyone, orgPersonIdOf, overlayIdOf, overlayStakeholders } from '@/data/enterprise/accessUsers';
+import { claimLibrary as cpgClaimLibrary, claimRequests as cpgClaimRequests } from '@/data/seed/packs/cpg/claims';
 
 /**
  * Prefix every X4 collection, per the module rule. Grants and review lines were renamed
@@ -158,12 +160,38 @@ export function routablePeople(pack: DemoPackId = activeDemoPackId()): Stakehold
 }
 
 /** FR-X4.03. Grants to what a person may select and see. */
+/**
+ * Testing report R16. Whether a stored grant is one the app could have written for this
+ * person: a seeded grant exactly as seeded, a grant from an access request that names
+ * its request, or an HR sync. A row typed into browser storage (an enterprise grant
+ * labelled as the person's record, say) is not, and where sign-in is enforced (the
+ * production build) it widens nothing. The test runner writes such rows to name a
+ * test's scope, so it is not enforced there.
+ */
+export function grantOnRecord(grant: AccessGrant, pack: DemoPackId = activeDemoPackId()): boolean {
+  switch (grant.source) {
+    case 'Stakeholder record':
+    case 'Demo overlay':
+      return seedGrants(pack).some(
+        (g) => g.userId === grant.userId && g.level === grant.level && g.scopeId === grant.scopeId && g.source === grant.source,
+      );
+    case 'Access request':
+    case 'Re-grant':
+      return typeof grant.requestId === 'string' && grant.requestId !== '';
+    case 'Workday sync':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function heldScope(
   userId: string,
   grants: readonly AccessGrant[],
   pack: DemoPackId = activeDemoPackId(),
 ): HeldScope {
-  const active = grants.filter((g) => g.userId === userId && g.status === 'Active');
+  const enforced = identityChecksEnforced();
+  const active = grants.filter((g) => g.userId === userId && g.status === 'Active' && (!enforced || grantOnRecord(g, pack)));
   if (active.length === 0) return NO_SCOPE;
   if (active.some((g) => g.level === 'Enterprise')) return FULL_SCOPE;
 
@@ -318,10 +346,43 @@ export function planGrants(plan: OrgScopePlan, pack: DemoPackId = activeDemoPack
 const planBrandOf = (role: NewOrgRole, pack: DemoPackId): string =>
   role === 'Distributor Account Lead' ? accountsBrandId(pack) : focusBrandId(pack);
 
+/**
+ * Testing report R19. The brands a scenario needs a person to hold beyond the plan's
+ * focus brand, named so a reader can check them against the scenario book. Meridian's
+ * scenarios run Glow Pure end to end (creative, research, media and social work on it,
+ * Scenarios 1, 7 and 13) and take Brightwash claims and UK artwork through brand and
+ * legal (Scenarios 5, 12 and 14), so the people those steps name hold those brands.
+ * `otherBrand` is the overlay's "Brand Manager, Home Care", who holds Brightwash
+ * (laundry, Home Care) beside Sparkle Dish.
+ */
+const SCENARIO_BRANDS: Partial<Record<DemoPackId, Partial<Record<NewOrgRole | 'otherBrand', readonly string[]>>>> = {
+  cpg: {
+    /* A claim signer (orgApproval CLAIM_SIGNERS) and the creative owner on Glow Pure. */
+    'Creative Lead': ['Glow Pure', 'Brightwash'],
+    'Market Research Analyst': ['Glow Pure'],
+    'Paid Media Manager': ['Glow Pure'],
+    'Media Buyer': ['Glow Pure'],
+    'Social Media Manager': ['Glow Pure'],
+    otherBrand: ['Brightwash'],
+  },
+};
+
+/** R19. The extra brand ids a pack's scenarios seat on this person, by brand name. */
+export function scenarioBrandIds(key: NewOrgRole | 'otherBrand', pack: DemoPackId = activeDemoPackId()): string[] {
+  const names = SCENARIO_BRANDS[pack]?.[key] ?? [];
+  const brands = getPackDB(pack).brands;
+  return names.flatMap((name) => brands.filter((b) => b.name === name).map((b) => b.id));
+}
+
 function orgGrants(pack: DemoPackId): Omit<AccessGrant, 'id' | 'status' | 'source'>[] {
   return NEW_ORG_ROLES.flatMap((role) => {
     const plan = orgRoleOf(role)?.plan ?? 'oneBrand';
-    return planGrants(plan, pack, planBrandOf(role, pack)).map((grant) => ({ ...grant, userId: orgPersonIdOf(role) }));
+    const planned = planGrants(plan, pack, planBrandOf(role, pack));
+    /* A plan already covering every brand (enterprise, allBrands) needs nothing added. */
+    const wide = planned.some((g) => g.level === 'Enterprise');
+    const held = new Set(planned.filter((g) => g.level === 'Brand').map((g) => g.scopeId));
+    const extra = wide ? [] : brandGrants(scenarioBrandIds(role, pack).filter((id) => !held.has(id)));
+    return [...planned, ...extra].map((grant) => ({ ...grant, userId: orgPersonIdOf(role) }));
   });
 }
 
@@ -345,11 +406,47 @@ function overlayGrants(pack: DemoPackId): Omit<AccessGrant, 'id' | 'status' | 's
     at('finance', 'Enterprise', ''),
     at('success', 'Brand', salesBrand),
     at('oneBrand', 'Brand', brand),
-    ...(overlayStakeholders(pack).some((s) => s.id === overlayIdOf('otherBrand')) ? [at('otherBrand', 'Brand', secondBrandId(pack))] : []),
+    ...(overlayStakeholders(pack).some((s) => s.id === overlayIdOf('otherBrand'))
+      ? [secondBrandId(pack), ...scenarioBrandIds('otherBrand', pack).filter((id) => id !== secondBrandId(pack))].map((id) =>
+          at('otherBrand', 'Brand', id),
+        )
+      : []),
     ...orgGrants(pack),
   ];
   const held = new Set(rows.map((g) => `${g.userId}|${g.level}|${g.scopeId}`));
-  return [...rows, ...watchGrants(pack).filter((g) => !held.has(`${g.userId}|${g.level}|${g.scopeId}`))];
+  const extra = [...watchGrants(pack), ...claimSignerGrants(pack, rows)];
+  return [...rows, ...extra.filter((g) => {
+    const key = `${g.userId}|${g.level}|${g.scopeId}`;
+    if (held.has(key)) return false;
+    held.add(key);
+    return true;
+  })];
+}
+
+/** The claims and claim requests a pack's data set holds itself, read here as data only. */
+const SEEDED_CLAIM_BRANDS: Partial<Record<DemoPackId, readonly { brandId: string }[]>> = {
+  cpg: [...cpgClaimLibrary, ...cpgClaimRequests.filter((r) => r.status === 'In review')],
+};
+
+/**
+ * N3 (WF-003). A claim request, an applicability change or a renewal is signed first by a
+ * Creative Lead who holds its brand. Where the structure's Creative Lead holds none of a brand
+ * with claims (Meridian's Glow Pure, Hearth Tea and Brightwash), that Creative Lead holds the
+ * brand, so the request is in front of them and they can sign it, rather than the route
+ * waiting on nobody. **Assumption**: the
+ * scope is widened rather than the Creative Lead's step skipped, which would leave a claim
+ * with one brand signature.
+ */
+function claimSignerGrants(
+  pack: DemoPackId,
+  rows: readonly Omit<AccessGrant, 'id' | 'status' | 'source'>[],
+): Omit<AccessGrant, 'id' | 'status' | 'source'>[] {
+  const claimed = SEEDED_CLAIM_BRANDS[pack] ?? [];
+  const lead = orgPersonIdOf('Creative Lead');
+  if (!lead || rows.some((g) => g.userId === lead && g.level === 'Enterprise')) return [];
+  const holds = new Set(rows.filter((g) => g.userId === lead && g.level === 'Brand').map((g) => g.scopeId));
+  const wanted = [...new Set(claimed.filter((r) => r.brandId).map((r) => r.brandId))];
+  return wanted.filter((brandId) => !holds.has(brandId)).map((scopeId) => ({ userId: lead, level: 'Brand' as const, scopeId }));
 }
 
 /**

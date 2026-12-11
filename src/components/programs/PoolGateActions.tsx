@@ -11,37 +11,20 @@ import { toast } from "sonner";
 import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { Button } from "@/components/ui/button";
 import { routablePeople } from "@/data/enterprise/access";
-import { LOOP_COLLECTIONS, getLoopSeed, type Program, type ProgramDecision } from "@/data/enterprise/loop";
 import {
-  CFO_ROLE, POOL_COLLECTION, allocationNotices, canDecideGate, cfoHolderName, decideGate, getProgramsSeed,
-  type PoolAllocation, type PoolEntry,
+  CFO_ROLE, allocationNotices, canDecideGate, cfoHolderName, decideGate, getProgramsSeed,
+  type PoolAllocation,
 } from "@/data/enterprise/programs";
 import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
-import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
 import { fmtCurrency } from "@/lib/format";
-import { brandLabel } from "@/data/enterprise/accessUsers";
 import { useRole } from "@/lib/rbac";
 import { useCollection } from "@/store/DataStore";
+import { usePoolLedger } from "@/components/programs/usePoolLedger";
 
 type Verdict = "Approved" | "Changes requested" | "Rejected";
 const VERB: Record<Verdict, string> = { Approved: "Approve as CFO", "Changes requested": "Request changes", Rejected: "Reject" };
-
-/** The pool, the programs the scaling check reads, and the target's name: one read for both pages. */
-export function usePoolLedger() {
-  const loop = getLoopSeed();
-  const db = useLiveDB();
-  const programs = useHeldCollection<Program>(LOOP_COLLECTIONS.programs, loop.programs);
-  const decisions = useHeldCollection<ProgramDecision>(LOOP_COLLECTIONS.decisions, loop.decisions);
-  const pool = useHeldCollection<PoolEntry>(POOL_COLLECTION, getProgramsSeed().pool);
-  const brandName = (id: string) => brandLabel(db.brands, id);
-  const targetLabel = (a: PoolAllocation): string =>
-    a.target === "Test reserve"
-      ? `Test reserve, ${brandName(a.targetBrandId)}`
-      : programs.records.find((p) => p.id === a.targetProgramId)?.name ?? a.targetProgramId ?? "";
-  return { programs, decisions, pool, brandName, targetLabel };
-}
 
 export function PoolGateActions({ allocation, actorId, onResubmit }: { allocation: PoolAllocation; actorId: string; onResubmit?: () => void }) {
   const { role } = useRole();

@@ -37,7 +37,8 @@ const BASE_NAV_LABELS: Record<NavKey, string> = {
   content: "Content studio",
   dxp: "Headless content",
   assets: "Asset library",
-  dam: "Asset operations",
+  /* SHELL-003: the one sidebar item over the one asset register. */
+  dam: "Assets",
   localization: "Localization",
   approvals: "Approvals",
   communications: "Communications",

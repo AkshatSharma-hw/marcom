@@ -10,7 +10,7 @@ import { CREATIVE_COLLECTIONS, getChannelCreativeSeed } from "@/data/enterprise/
 import { assetCheckInput, type DamAsset } from "@/data/enterprise/dam";
 import {
   EXECUTION_COLLECTIONS, activityStatusOf, approvalOverdue, assessAsset, blankRecord, budgetVisibleTo, campaignHealthOf, campaignInScope,
-  campaignTeam, campaignVisibleTo, canEditExecution, canSubmitTask, canUpdateTask, closeOutState, decideApproval, getExecutionSeed, incompleteDependencies,
+  campaignTeam, campaignVisibleTo, canEditExecution, canReassignTask, reportsOf, canSubmitTask, canUpdateTask, closeOutState, decideApproval, getExecutionSeed, incompleteDependencies,
   moveBlockReason, moveTask, recordOf, submitForApproval, taskBlockedNotices, taskFieldsFromDraft, taskOverdueDays, taskOwnerNotice,
   type ApprovalDecision, type DecideResult, type ExecutionActor, type ExecutionApproval, type ExecutionRecord,
   type ExecutionScope, type ExecutionTask, type HealthLogEntry, type MoveResult, type MoveVia, type RiskContext,
@@ -21,7 +21,7 @@ import {
   type AssetClaimsRecord, type ClaimRecord, type RuleRecord,
 } from "@/data/enterprise/guardrails";
 import { LEARNING_COLLECTIONS, getLearningSeed, type LearningReview } from "@/data/enterprise/learning";
-import { getPlanningSeed, type PlanLine, type PlanningSettings } from "@/data/enterprise/planning";
+import { YEAR_TO_DATE, getPlanningSeed, toleranceFor, type PlanLine, type PlanningSettings } from "@/data/enterprise/planning";
 import { scopeText } from "@/data/enterprise/programs";
 import { getSeedDB } from "@/data/seed";
 import type { Campaign, CampaignActivity, Notification } from "@/data/types";
@@ -32,6 +32,7 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useExecutionEnv() {
   const seed = getExecutionSeed();
@@ -41,7 +42,7 @@ export function useExecutionEnv() {
   /* PLAN-008: a store role works its stores only. */
   const db = useStoreScopedDB(useLiveDB());
   const { storeNames } = useStoreScope();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<ExecutionScope>(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
 
@@ -70,8 +71,9 @@ export function useExecutionEnv() {
   const claimOf = (claimId: string) => claims.find((c) => c.id === claimId);
 
   const agency = agencyScopeForRole(db, role);
-  const me = db.stakeholders.find((s) => s.role === role);
-  const actor: ExecutionActor = { role, stakeholderId: me?.id ?? "", brandIds: me?.brandIds ?? [], agency };
+  const me = signedInPersonIn(db.stakeholders, role, userId);
+  /* EXEC-004: a lead (the Creative Lead) follows its reports' tasks. */
+  const actor: ExecutionActor = { role, stakeholderId: me?.id ?? "", brandIds: me?.brandIds ?? [], agency, reportIds: reportsOf(me?.id ?? "", db.stakeholders) };
   const canEdit = canEditExecution(actor);
 
   const personName = (id: string) => db.stakeholders.find((s) => s.id === id)?.name ?? id;
@@ -130,7 +132,7 @@ export function useExecutionEnv() {
   };
 
   const closeOutOf = (campaignId: string) =>
-    closeOutState(campaignId, { reviews, lines, extract: planning.sapExtract, tolerancePct: settings[0]?.tolerancePct ?? 0 });
+    closeOutState(campaignId, { reviews, lines, extract: planning.sapExtract, tolerancePct: toleranceFor(settings[0], YEAR_TO_DATE) });
 
   const saveRecord = (campaignId: string, patch: Partial<ExecutionRecord>) => {
     if (records.records.some((r) => r.id === campaignId)) records.updateIn(campaignId, patch);
@@ -226,7 +228,7 @@ export function useExecutionEnv() {
   /** EXEC-003: an editor's owner change saves at once, and the new owner is told. */
   const reassign = (task: ExecutionTask, ownerStakeholderId: string): boolean => {
     const campaign = campaignOf(task.campaignId);
-    if (!canEdit || !campaign || ownerStakeholderId === task.ownerStakeholderId) return false;
+    if (!canReassignTask(task, actor, ownerStakeholderId) || !campaign || ownerStakeholderId === task.ownerStakeholderId) return false;
     tasks.updateIn(task.id, { ownerStakeholderId });
     const notice = taskOwnerNotice({
       task, campaign, ownerStakeholderId, actorName: personName(actor.stakeholderId), actorStakeholderId: actor.stakeholderId, at: DEMO_NOW_ISO,

@@ -66,7 +66,8 @@ describe('PLAN-004: first review on the Intake row, read-only for everyone else'
   const base = seedRequests[0];
   const review = leadReviewFor(coordinator, base.brandId, people, DEMO_NOW_ISO);
   const india: PlanRequest = {
-    ...base, id: 'REQ-091', name: 'India festive display', status: 'Submitted', locked: false,
+    /* Report R59: requests carry a market; this one is India's. */
+    ...base, id: 'REQ-091', name: 'India festive display', status: 'Submitted', locked: false, regionIds: ['REG-IN'],
     ownerStakeholderId: coordinator.id, requesterStakeholderId: coordinator.id, leadReview: review ?? undefined,
   };
 
@@ -104,6 +105,8 @@ describe('PLAN-004: first review on the Intake row, read-only for everyone else'
     expect(canEditRequest(other, planningRights('Regional Retail Manager'), rrm.id)).toBe(false);
     expect(canEditRequest(other, planningRights('Campaign Manager'), 'STK-NOBODY')).toBe(false);
     expect(canEditRequest(other, planningRights('CMO'), cmo.id)).toBe(true);
+    /* Report R59: requests carry their market, so the one opened here is an India request the regional lead can see. */
+    storeRows('intakeRequests', seedRequests.map((r) => (r.id === other.id ? { ...r, regionIds: ['REG-IN'] } : r)));
     mountPage(PlanningPage, '/planning', 'Regional Retail Manager');
     fireEvent.click(screen.getByRole('button', { name: other.name }));
     const dialog = within(screen.getByRole('dialog'));

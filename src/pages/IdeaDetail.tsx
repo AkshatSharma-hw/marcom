@@ -15,6 +15,7 @@
  * Every figure is read off the live DB or a selector. Nothing is seeded here.
  */
 
+import { NamedText } from "@/components/platform/NamedText";
 import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Gauge, Lightbulb, Rocket, Scale, Sparkles, Target } from "lucide-react";
@@ -41,6 +42,7 @@ import { RecordAuditTrail } from "@/components/marcomm/RecordAuditTrail";
 import { KpiTile } from "@/components/marcomm/KpiTile";
 import { CardHead } from "@/components/campaigns/CardHead";
 import { CriteriaTable } from "@/components/ideas/CriteriaTable";
+import { StageGateCard } from "@/components/ideas/StageGateCard";
 import { contentFormat } from "@/components/content/contentFormats";
 import { CountChip } from "@/components/platform/CountChip";
 import { DesignThumb } from "@/components/platform/DesignPreview";
@@ -189,6 +191,9 @@ export default function IdeaDetail() {
         </CardContent>
       </Card>
 
+      {/* Report R41: the idea's stage gate, which promotion and a launch's Planned status read. */}
+      <StageGateCard idea={idea} />
+
       {/* The score, and the rubric's reading of the same idea */}
       <section className="space-y-3">
         <SectionHeading
@@ -239,7 +244,7 @@ export default function IdeaDetail() {
       <Card>
         <CardHead title="Description" description="What the idea is, in the words it was captured in." />
         <CardContent className="pb-4">
-          <p className="text-sm text-muted-foreground">{idea.description}</p>
+          <p className="text-sm text-muted-foreground"><NamedText text={idea.description} /></p>
           {!submitter && (
             <p className="mt-3 border-t pt-3 text-xs text-muted-foreground">
               &ldquo;Submitted by&rdquo; is not a stored field — it is read from an

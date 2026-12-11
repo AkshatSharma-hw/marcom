@@ -38,9 +38,11 @@ import { TODAY } from '@/data/selectors/campaignSelectors';
 import type { Campaign, Stakeholder } from '@/data/types';
 import { fmtDate } from '@/lib/format';
 import { RoleProvider, canReachPath, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import DamPage from '@/pages/DamPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -1234,8 +1236,13 @@ describe('the mounted page', () => {
       remount('/dam?tab=picker', DAM_MANAGER_ROLE, brandScope);
       expect(picker()).not.toContain(heldId);
 
+      /* Report R06/N4 (merged): a conflict signs in order, Creative Lead, VP of Brand, then the
+         legal reviewer (Claims Counsel), who releases it. The legal reviewer cannot go first. */
       remount('/dam?tab=approval', FULL_REVIEWER_ROLE);
       expect(row('dam-reviews', view.reviews[0].id)).toHaveTextContent('Full review');
+      expect(screen.queryByRole('button', { name: `Decide ${heldId}` })).not.toBeInTheDocument();
+
+      remount('/dam?tab=approval', 'Creative Lead' as AppRole);
       click(`Decide ${heldId}`);
       expect(screen.getByTestId('dam-review-conflicts').children.length).toBeGreaterThan(0);
       /* DAM-002: with an open conflict, Approve first asks why and signs nothing without a reason. */
@@ -1247,7 +1254,19 @@ describe('the mounted page', () => {
       fireEvent.change(within(confirm).getByLabelText(/Reason/), { target: { value: 'Conflict weighed and accepted' } });
       fireEvent.click(within(confirm).getByRole('button', { name: 'Approve' }));
       expect(assetNow(heldId).status).toBe('Intake');
-      releaseBySigners(heldId);
+
+      remount('/dam?tab=approval', 'VP of Brand' as AppRole);
+      click(`Decide ${heldId}`);
+      approve();
+      /* Both signers in, still out of channels until the legal reviewer approves. */
+      expect(assetNow(heldId).status).toBe('Intake');
+      remount('/dam?tab=picker', DAM_MANAGER_ROLE, brandScope);
+      expect(picker()).not.toContain(heldId);
+
+      remount('/dam?tab=approval', FULL_REVIEWER_ROLE);
+      click(`Decide ${heldId}`);
+      approve();
+      expect(assetNow(heldId).status).toBe('Approved');
       expect(view.reviews[0]).toMatchObject({ state: 'Approved', decidedByStakeholderId: expect.any(String) });
     });
 
@@ -1259,21 +1278,28 @@ describe('the mounted page', () => {
       click('Submit for approval');
       expect(assetNow(heldId).claimIds.length).toBeGreaterThan(0);
 
+      /* Report R06/N4 (merged): this version has a conflict, so the legal reviewer signs last,
+         as Claims Counsel, after the Creative Lead and the VP of Brand; each Approve before that
+         is a signature that leaves the asset in review. */
       remount('/dam?tab=approval', FULL_REVIEWER_ROLE);
-      click(`Decide ${heldId}`);
-      approve();
-      expect(assetNow(heldId).status).toBe('Intake');
-      expect(view.reviews[0]).toMatchObject({ state: 'In review', decidedByStakeholderId: '', signOffs: [{ role: FULL_REVIEWER_ROLE }] });
-      /* DAM-002: the row names the signer and who it still waits on. */
-      expect(row('dam-reviews', view.reviews[0].id)).toHaveTextContent(/Signed by .+ · waiting on Creative Lead and VP of Brand/);
       expect(screen.queryByRole('button', { name: `Decide ${heldId}` })).not.toBeInTheDocument();
 
       remount('/dam?tab=approval', 'Creative Lead' as AppRole);
       click(`Decide ${heldId}`);
       approve();
       expect(assetNow(heldId).status).toBe('Intake');
+      expect(view.reviews[0]).toMatchObject({ state: 'In review', decidedByStakeholderId: '', signOffs: [{ role: 'Creative Lead' }] });
+      /* DAM-002: the row names the signer and who it still waits on. */
+      expect(row('dam-reviews', view.reviews[0].id)).toHaveTextContent(/Signed by .+ · waiting on VP of Brand and Claims Counsel/);
+      expect(screen.queryByRole('button', { name: `Decide ${heldId}` })).not.toBeInTheDocument();
+
+      remount('/dam?tab=approval', 'VP of Brand' as AppRole);
+      click(`Decide ${heldId}`);
+      approve();
+      expect(assetNow(heldId).status).toBe('Intake');
       expect(view.reviews[0].state).toBe('In review');
-      expect(view.reviews[0].signOffs?.map((x) => x.role)).toEqual([FULL_REVIEWER_ROLE, 'Creative Lead']);
+      expect(view.reviews[0].signOffs?.map((x) => x.role)).toEqual(['Creative Lead', 'VP of Brand']);
+      expect(row('dam-reviews', view.reviews[0].id)).toHaveTextContent(/Signed by .+ · waiting on Claims Counsel/);
     });
 
     it('routes prohibited wording typed in the form to full review', () => {
@@ -1298,7 +1324,8 @@ describe('the mounted page', () => {
       openTab('Approval');
       click('Submit for approval');
 
-      remount('/dam?tab=approval', FULL_REVIEWER_ROLE);
+      /* Report R06/N4 (merged): with a conflict the Creative Lead decides first, so it sends back. */
+      remount('/dam?tab=approval', 'Creative Lead' as AppRole);
       click(`Decide ${heldId}`);
       click('Send back');
       expect(within(dialog()).getByRole('alert')).toHaveTextContent('Say what needs to change.');
@@ -1325,7 +1352,8 @@ describe('the mounted page', () => {
       click('Submit for approval');
       expect(view.reviews[0].route).toBe('Full review');
 
-      remount('/dam?tab=approval', FULL_REVIEWER_ROLE);
+      /* Report R06/N4 (merged): the conflict puts the Creative Lead first in the signing order. */
+      remount('/dam?tab=approval', 'Creative Lead' as AppRole);
       click(`Decide ${id}`);
       expect(screen.getByTestId('dam-approve-block')).toHaveTextContent(fmtDate(expiredClaim.expiresOn));
       expect(within(dialog()).getByRole('button', { name: 'Approve' })).toBeDisabled();
@@ -1795,7 +1823,10 @@ describe('the mounted page', () => {
 
     it('shows what a claim expiry retires through the labelled simulated clock', () => {
       mount('/dam?tab=retirement', DAM_MANAGER_ROLE, brandScope);
-      expect(screen.getByText('Simulated')).toBeInTheDocument();
+      /* XC-013 (merged) dropped the "Simulated" tag beside the clock; the field keeps its
+         "Simulated date" label and the note names today. */
+      expect(screen.getByLabelText('Simulated date')).toHaveValue(TODAY);
+      expect(screen.getByText(`Today is ${fmtDate(TODAY)}. This date only changes the list below.`)).toBeInTheDocument();
       click('Next claim expiry');
       const id = unusedAsset.id;
       expect(within(row('dam-retire-candidates', id)).getByText('Claim expired')).toBeInTheDocument();

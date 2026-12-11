@@ -14,20 +14,20 @@ import {
 } from "@/data/enterprise/customerData";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function ConnectorAlertWatcher() {
   const connectors = useCollection<Connector>(DATA_COLLECTIONS.connectors, getCustomerDataSeed().connectors);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     for (const alert of connectorAlertsDue(connectors.records, notifications.records)) {
       if (raised.current.has(alert.id)) continue;
       raised.current.add(alert.id);
       notifications.createIn(alert);
     }
-  }, [connectors.records, notifications]);
+  }), [connectors.records, notifications]);
 
   return null;
 }

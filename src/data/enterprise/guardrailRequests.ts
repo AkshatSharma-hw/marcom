@@ -6,6 +6,7 @@
  * categories that the shared seed's claims do not reach.
  */
 
+import type { DecisionEvent } from "@/lib/notify";
 import { reasonProblem } from '@/lib/decisionConfirm';
 import { getPackDB } from '@/data/seed';
 import { claimRequests as cpgClaimRequests } from '@/data/seed/packs/cpg/claims';
@@ -19,7 +20,8 @@ import {
 } from './orgApproval';
 import { getBrandMarketSeed, type BrandMarketSeed, type Claim } from './brandMarket';
 import {
-  GOVERNANCE_LEAD_ROLE, LEGAL_REVIEWER_ROLE, canApproveClaim, claimCategoriesFor, claimCategoryOf, overrideBlock,
+  GOVERNANCE_LEAD_ROLE, LEGAL_REVIEWER_ROLE, canApproveClaim, canChangeClaim, canManageClaims, claimCategoriesFor, claimCategoryOf,
+  claimStatusOf, claimWordingKey, greenHitMessage, overrideBlock, renewBlock, scanGreenWording, validateRenewal,
   type ClaimCategory, type ClaimRecord,
 } from './guardrails';
 import { businessModelOf, getEnterpriseDB } from './index';
@@ -27,7 +29,11 @@ import type { DraftErrors } from './programs';
 import type { BusinessModel, EnterpriseDB } from './types';
 import { brandLabel } from '@/data/enterprise/accessUsers';
 
-export type ClaimRequestKind = 'New claim' | 'Override';
+/**
+ * R15 and R47. 'Applicability' widens or narrows where an approved claim holds, and 'Renewal'
+ * approves a lapsed claim again: both change a library claim, so both take the signers' route.
+ */
+export type ClaimRequestKind = 'New claim' | 'Override' | 'Applicability' | 'Renewal';
 export type ClaimRequestStatus = 'In review' | 'Approved' | 'Rejected';
 
 export interface ClaimRequest {
@@ -54,7 +60,15 @@ export interface ClaimRequest {
   sourceRef?: string;
   /** WF-003. Why it was rejected, when the signer said. */
   decisionNote?: string;
+  /** R15, R47. The library claim an applicability change or a renewal changes. */
+  changesClaimId?: string;
+  /** R47. Why the claim is renewed, from the person who raised it. */
+  reason?: string;
 }
+
+/** R15, R47. A request that changes a claim already in the library rather than adding one. */
+export const changesLibraryClaim = (request: Pick<ClaimRequest, 'kind'>): boolean =>
+  request.kind === 'Applicability' || request.kind === 'Renewal';
 
 export type ClaimRequestDraft = Pick<
   ClaimRequest,
@@ -81,9 +95,55 @@ export function overrideDraft(claim: ClaimRecord, brandId: string, edb: Enterpri
   };
 }
 
+/**
+ * R49. Why this wording cannot be proposed as a new claim, or null. The exact words of a
+ * withdrawn claim come back only through a renewal by the signers, never as a fresh request;
+ * and wording already in the library, or already waiting on signatures, is not asked twice.
+ * Case, spacing, punctuation and invisible characters do not make two wordings different.
+ */
+export function wordingReuseBlock(
+  wording: string,
+  brandId: string,
+  ctx: { claims: readonly ClaimRecord[]; requests?: readonly Pick<ClaimRequest, 'id' | 'wording' | 'brandId' | 'status'>[]; today?: string },
+  exceptClaimId?: string,
+): string | null {
+  const key = claimWordingKey(wording);
+  if (!key) return null;
+  const today = ctx.today ?? TODAY;
+  const said = `"${wording.trim()}"`;
+  const same = ctx.claims.filter((c) => c.id !== exceptClaimId && claimWordingKey(c.wording) === key);
+  const withdrawn = same.find((c) => claimStatusOf(c, today) === 'Withdrawn');
+  if (withdrawn) {
+    const when = withdrawn.withdrawal ? ` on ${fmtDate(withdrawn.withdrawal.at)} (${withdrawn.withdrawal.reason.replace(/[.!?]+$/, '')})` : '';
+    return `${said} is the wording of ${withdrawn.id}, withdrawn${when}. It cannot be proposed again as new: Claims Counsel renews ${withdrawn.id} through the signers once new evidence is in, or change the wording.`;
+  }
+  const held = same.find((c) => c.brandId === brandId || c.brandId === '');
+  if (held) {
+    const status = claimStatusOf(held, today);
+    const next = status === 'Expired' ? `Renew ${held.id} instead.` : 'Override or change it instead of proposing it again.';
+    return `${said} is already ${held.id} in the claim library (${status.toLowerCase()}). ${next}`;
+  }
+  const open = ctx.requests?.find((r) => r.status === 'In review' && r.brandId === brandId && claimWordingKey(r.wording) === key);
+  return open ? `${said} is already waiting on signatures as ${open.id}.` : null;
+}
+
+/**
+ * R50. What a signer is told about a request's wording: each piece of green wording and what
+ * POL-004 asks of it. Empty when the wording makes no environmental claim.
+ */
+export const claimRequestFlags = (request: Pick<ClaimRequest, 'wording'>): string[] =>
+  scanGreenWording(request.wording).map(greenHitMessage);
+
 export function validateClaimRequest(
   draft: ClaimRequestDraft,
-  ctx: { claims: readonly Claim[]; actorBrandIds: readonly string[]; edb: EnterpriseDB; today?: string },
+  ctx: {
+    claims: readonly ClaimRecord[];
+    actorBrandIds: readonly string[];
+    edb: EnterpriseDB;
+    today?: string;
+    /** R49. Open requests, so the same wording is not asked twice. */
+    requests?: readonly Pick<ClaimRequest, 'id' | 'wording' | 'brandId' | 'status'>[];
+  },
 ): DraftErrors {
   const errors: DraftErrors = {};
   const today = ctx.today ?? TODAY;
@@ -91,12 +151,18 @@ export function validateClaimRequest(
   if (draft.kind === 'Override') {
     const claim = ctx.claims.find((c) => c.id === draft.overridesClaimId);
     errors.override = claim ? (overrideBlock(claim, draft.brandId) ?? undefined) : 'The claim to override is not in the library.';
-    if (claim && !errors.override && draft.wording.trim() === claim.wording) errors.wording = 'Change the wording to override this claim.';
+    if (claim && !errors.override && claimWordingKey(draft.wording) === claimWordingKey(claim.wording)) errors.wording = 'Change the wording to override this claim.';
   }
   if (!draft.wording.trim()) errors.wording = 'Enter the claim wording.';
+  else errors.wording ??= wordingReuseBlock(draft.wording, draft.brandId, { ...ctx, today }, draft.overridesClaimId) ?? undefined;
+  const categories = draft.brandId ? claimCategoriesFor(businessModelOf(draft.brandId, ctx.edb)) : [];
+  const [green] = scanGreenWording(draft.wording);
   if (!draft.category) errors.category = 'Choose a category.';
-  else if (draft.brandId && !claimCategoriesFor(businessModelOf(draft.brandId, ctx.edb)).includes(draft.category)) {
+  else if (draft.brandId && !categories.includes(draft.category)) {
     errors.category = 'This category does not apply to the brand\'s business model.';
+  } else if (green && draft.category !== 'Environmental' && categories.includes('Environmental')) {
+    /* R50: green wording is an environmental claim, so it is filed and signed as one. */
+    errors.category = `${greenHitMessage(green)} Choose the Environmental category.`;
   }
   if (!draft.proofLink.startsWith('/')) errors.proofLink = 'Enter the in-app path to the proof, starting with /.';
   if (draft.markets.length === 0) errors.markets = 'Choose at least one market where the claim is valid.';
@@ -159,8 +225,9 @@ export function claimRejectBlock(request: ClaimRequest, actor: ClaimActor): stri
   if (request.status !== 'In review') return 'This request has already been decided.';
   if (!canApproveClaim(actor.role) || !CLAIM_ROUTE.includes(actor.role)) return `This needs ${CLAIM_ROUTE_TEXT}.`;
   if (isOwnDecision(actor.id, request.requestedByStakeholderId)) return OWN_DECISION_REFUSAL;
-  /* Legal reviews for every brand, so only the two signers must hold this one. */
-  if (actor.role !== LEGAL_REVIEWER_ROLE && !actor.brandIds.includes(request.brandId)) return 'You do not hold this brand.';
+  /* Legal reviews for every brand, so only the two signers must hold this one. A corporate
+     claim has no brand, so any holder of the role signs it. */
+  if (actor.role !== LEGAL_REVIEWER_ROLE && request.brandId && !actor.brandIds.includes(request.brandId)) return 'You do not hold this brand.';
   const blocked = signOffBlock(request.signOffs ?? [], actor, CLAIM_ROUTE);
   return blocked?.replace(`The ${LEGAL_REVIEWER_ROLE}`, claimStepLabel(LEGAL_REVIEWER_ROLE)) ?? null;
 }
@@ -180,7 +247,7 @@ export function claimDecisionBlock(request: ClaimRequest, actor: ClaimActor): st
 export type ClaimDecision =
   | { ok: false; error: string }
   /** `complete` means the claim may now enter the library. `waitingOn` holds step labels. */
-  | { ok: true; patch: Partial<ClaimRequest>; complete: boolean; waitingOn: string[] };
+  | { ok: true; patch: Partial<ClaimRequest>; complete: boolean; waitingOn: string[]; event: DecisionEvent };
 
 /**
  * GRD-001. The Creative Lead, then the VP of Brand, then Legal approve, so a signature
@@ -197,7 +264,10 @@ export function decideClaimRequest(
   if (verdict === 'Rejected') {
     const refused = claimRejectBlock(request, actor);
     if (refused) return { ok: false, error: refused };
-    return { ok: true, patch: { status: 'Rejected', decidedByStakeholderId: actor.id }, complete: false, waitingOn: [] };
+    return {
+      ok: true, patch: { status: 'Rejected', decidedByStakeholderId: actor.id }, complete: false, waitingOn: [],
+      event: { notice: CLAIM_OUTCOME_NOTICE_PREFIX, kind: 'decided', subjectId: request.id, actorId: actor.id, outcome: 'Rejected' },
+    };
   }
   const blocked = claimDecisionBlock(request, actor);
   if (blocked) return { ok: false, error: blocked };
@@ -209,6 +279,10 @@ export function decideClaimRequest(
     patch: complete ? { signOffs, status: 'Approved', decidedByStakeholderId: actor.id } : { signOffs },
     complete,
     waitingOn: stillToSign(signOffs, CLAIM_ROUTE).map(claimStepLabel),
+    /* XC-001: the next signer is asked, or on the last signature the requester is told. */
+    event: complete
+      ? { notice: CLAIM_OUTCOME_NOTICE_PREFIX, kind: 'decided', subjectId: request.id, actorId: actor.id, outcome: 'Approved' }
+      : { notice: CLAIM_SIGN_NOTICE_PREFIX, kind: 'waiting', subjectId: request.id, actorId: actor.id, outcome: 'Signed' },
   };
 }
 
@@ -242,6 +316,108 @@ export function claimFromRequest(
 }
 
 /* ------------------------------------------------------------------ */
+/* R15, R47: changing a library claim takes the same route              */
+/* ------------------------------------------------------------------ */
+
+type OpenRequest = Pick<ClaimRequest, 'id' | 'status' | 'changesClaimId'>;
+
+const openChangeOf = (claimId: string, requests: readonly OpenRequest[]): OpenRequest | undefined =>
+  requests.find((r) => r.status === 'In review' && r.changesClaimId === claimId);
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id) => b.includes(id));
+
+/**
+ * R15. Why this person cannot ask to change where this claim applies, or null. Nobody changes
+ * it alone: the change waits on the Creative Lead, the VP of Brand and Claims Counsel.
+ */
+export function applicabilityChangeBlock(
+  claim: ClaimRecord,
+  change: { markets: readonly string[]; personaIds: readonly string[] },
+  actor: Pick<ClaimActor, 'role' | 'brandIds'>,
+  requests: readonly OpenRequest[] = [],
+  today: string = TODAY,
+): string | null {
+  if (!canChangeClaim(actor.role, claim, actor.brandIds)) return `Only a Brand Manager of ${claim.id}'s brand or Claims Counsel can ask to change where it applies.`;
+  if (claimStatusOf(claim, today) !== 'Approved') return `${claim.id} is not in use, so where it applies is not changed here.`;
+  if (change.markets.length === 0) return 'Choose at least one market where the claim is valid.';
+  if (sameIds(change.markets, claim.markets) && sameIds(change.personaIds, claim.personaIds)) return 'Change a market or a persona first.';
+  const open = openChangeOf(claim.id, requests);
+  return open ? `A change to ${claim.id} is already waiting on signatures (${open.id}).` : null;
+}
+
+/** R47. Why this person cannot ask to renew this claim, or null. Claims Counsel asks; the signers approve. */
+export function renewalRequestBlock(
+  claim: ClaimRecord,
+  input: { expiresOn: string; reason: string },
+  actor: Pick<ClaimActor, 'role'>,
+  requests: readonly OpenRequest[] = [],
+  today: string = TODAY,
+): string | null {
+  if (!canManageClaims(actor.role)) return 'Only Claims Counsel can ask to renew a claim.';
+  const blocked = renewBlock(claim, today) ?? validateRenewal(input.expiresOn, today) ?? reasonProblem(input.reason.trim(), true);
+  if (blocked) return blocked;
+  const open = openChangeOf(claim.id, requests);
+  return open ? `A change to ${claim.id} is already waiting on signatures (${open.id}).` : null;
+}
+
+/**
+ * R15, R47. The request that changes a library claim. Raised by Claims Counsel, it carries
+ * Counsel's legal signature, so the Creative Lead and then the VP of Brand still sign: three
+ * people, and never Counsel alone.
+ */
+export function claimChangeRequest(
+  claim: ClaimRecord,
+  kind: Extract<ClaimRequestKind, 'Applicability' | 'Renewal'>,
+  change: { markets?: readonly string[]; personaIds?: readonly string[]; expiresOn?: string; reason?: string },
+  actor: Pick<ClaimActor, 'id' | 'role'>,
+  edb: EnterpriseDB,
+  on: string = TODAY,
+): Omit<ClaimRequest, 'id'> {
+  const reason = change.reason?.trim() ?? '';
+  return {
+    kind,
+    changesClaimId: claim.id,
+    wording: claim.wording,
+    brandId: claim.brandId,
+    category: claimCategoryOf(claim, edb),
+    proofLink: claim.proofLink,
+    markets: [...(change.markets ?? claim.markets)],
+    personaIds: [...(change.personaIds ?? claim.personaIds)],
+    expiresOn: change.expiresOn ?? claim.expiresOn,
+    requestedByStakeholderId: actor.id,
+    requestedOn: on,
+    status: 'In review',
+    ...(claim.sourceRef ? { sourceRef: claim.sourceRef } : {}),
+    ...(reason ? { reason } : {}),
+    ...(actor.role === LEGAL_REVIEWER_ROLE
+      ? { signOffs: [{ role: actor.role, stakeholderId: actor.id, on, note: reason || `Asked to change where ${claim.id} applies.` }] }
+      : {}),
+  };
+}
+
+/** R15, R47. What the last signature writes onto the library claim, re-checked at that moment. */
+export function claimChangeFromRequest(
+  request: ClaimRequest,
+  claims: readonly ClaimRecord[],
+  today: string = TODAY,
+): { patch: Partial<ClaimRecord> | null; blocked: string | null } {
+  const claim = claims.find((c) => c.id === request.changesClaimId);
+  if (!claim) return { patch: null, blocked: `${request.changesClaimId ?? 'The claim'} is no longer in the library.` };
+  if (request.kind === 'Renewal') {
+    const blocked = renewBlock(claim, today);
+    return blocked ? { patch: null, blocked } : { patch: { status: 'Approved', expiresOn: request.expiresOn, withdrawal: undefined }, blocked: null };
+  }
+  return { patch: { markets: [...request.markets], personaIds: [...request.personaIds] }, blocked: null };
+}
+
+/** "Applicability of CLM-010" or "Renewal of CLM-009", as the requests table reads a change. */
+export const requestKindLabel = (request: Pick<ClaimRequest, 'kind' | 'overridesClaimId' | 'changesClaimId'>): string =>
+  request.overridesClaimId
+    ? `Override of ${request.overridesClaimId}`
+    : changesLibraryClaim(request) ? `${request.kind} of ${request.changesClaimId}` : request.kind;
+
+/* ------------------------------------------------------------------ */
 /* WF-003: who hears of each step                                      */
 /* ------------------------------------------------------------------ */
 
@@ -273,7 +449,8 @@ export function claimSignerFor<T extends NoticePerson>(
   people: readonly T[],
 ): T | undefined {
   return narrowestHolder(people.filter((p) =>
-    p.role === role && p.id !== request.requestedByStakeholderId && (role === LEGAL_REVIEWER_ROLE || p.brandIds.includes(request.brandId))));
+    p.role === role && p.id !== request.requestedByStakeholderId
+    && (role === LEGAL_REVIEWER_ROLE || !request.brandId || p.brandIds.includes(request.brandId))));
 }
 
 /**
@@ -325,7 +502,15 @@ export function claimRequestNotices(request: ClaimRequest, ctx: ClaimNoticeConte
 
 export type ClaimDecisionPlan =
   | { ok: false; error: string }
-  | { ok: true; requestPatch: Partial<ClaimRequest>; claim: ClaimRecord | null; notices: Notification[]; message: string };
+  | {
+      ok: true;
+      requestPatch: Partial<ClaimRequest>;
+      claim: ClaimRecord | null;
+      /** R15, R47. The library claim an applicability change or a renewal changes, on the last signature. */
+      claimPatch?: { id: string; patch: Partial<ClaimRecord> };
+      notices: Notification[];
+      message: string;
+    };
 
 /**
  * WF-003. Everything one signature or rejection writes, wherever it is given: the request,
@@ -336,7 +521,7 @@ export function planClaimDecision(
   request: ClaimRequest,
   verdict: 'Approved' | 'Rejected',
   actor: ClaimActor,
-  ctx: ClaimNoticeContext & { claims: readonly Claim[]; newClaimId: string; reason?: string },
+  ctx: ClaimNoticeContext & { claims: readonly ClaimRecord[]; newClaimId: string; reason?: string },
 ): ClaimDecisionPlan {
   const reason = ctx.reason?.trim() ?? '';
   /* XC-004: a rejection ends the requester's work, so it says why. */
@@ -349,6 +534,15 @@ export function planClaimDecision(
 
   if (verdict === 'Rejected') return planned({ ...outcome.patch, ...(reason ? { decisionNote: reason } : {}) }, null, `${request.id} rejected`);
   if (!outcome.complete) return planned(outcome.patch, null, `Signed. ${request.id} is waiting on ${outcome.waitingOn[0]}.`);
+  if (changesLibraryClaim(request)) {
+    /* R15, R47: the change reaches the library only on the last signature. */
+    const id = request.changesClaimId as string;
+    const change = claimChangeFromRequest(request, ctx.claims, ctx.at.slice(0, 10));
+    if (!change.patch) return { ok: false, error: change.blocked ?? `${id} cannot be changed.` };
+    const message = request.kind === 'Renewal' ? `${id} approved again until ${fmtDate(request.expiresOn)}` : `${id} applicability changed`;
+    const plan = planned({ ...outcome.patch, claimId: id }, null, message);
+    return plan.ok ? { ...plan, claimPatch: { id, patch: change.patch } } : plan;
+  }
   const { claim, blocked } = claimFromRequest(request, ctx.claims);
   if (!claim) return { ok: false, error: blocked ?? 'This claim cannot enter the library.' };
   return planned({ ...outcome.patch, claimId: ctx.newClaimId }, { ...claim, id: ctx.newClaimId }, `${ctx.newClaimId} added to the library`);

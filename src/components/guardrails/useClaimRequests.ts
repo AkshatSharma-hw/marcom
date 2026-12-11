@@ -17,16 +17,17 @@ import type { Notification } from "@/data/types";
 import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { nextId, useCollection } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useClaimRequests() {
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const claims = useHeldCollection<ClaimRecord>(BRAND_COLLECTIONS.claims, getBrandMarketSeed().claims);
   const requests = useHeldCollection<ClaimRequest>(GUARDRAILS_COLLECTIONS.claimRequests, getClaimRequestSeed());
   /* Not held: bell items reach people whatever they hold. */
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actor: ClaimActor = { id: me?.id ?? db.stakeholders[0].id, role, brandIds: me?.brandIds ?? [] };
   const regions = getSeedDB().regions;
   const noticeContext: ClaimNoticeContext = {
@@ -60,6 +61,8 @@ export function useClaimRequests() {
     });
     if (plan.ok === false) return plan;
     if (plan.claim) claims.createIn(plan.claim);
+    /* R15, R47: an applicability change or a renewal reaches the library on the last signature. */
+    if (plan.claimPatch) claims.updateIn(plan.claimPatch.id, plan.claimPatch.patch);
     requests.updateIn(request.id, plan.requestPatch);
     notify(plan.notices);
     return plan;

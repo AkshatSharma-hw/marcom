@@ -51,7 +51,8 @@ export function selectableChannels(
   );
 }
 
-export type ManagedAssetStatus = 'Intake' | 'Approved' | 'Expired' | 'Retired';
+/** R48. 'Held': a claim it lists was withdrawn, so no channel picker offers it until it is approved again. */
+export type ManagedAssetStatus = 'Intake' | 'Approved' | 'Held' | 'Expired' | 'Retired';
 
 /** M6.3. Extends a seed Asset with the metadata FR-6.3.01 requires. `id` is the asset id. */
 export interface ManagedAsset {
@@ -186,17 +187,21 @@ function managedAssetOf(
   asset: SeedDB['assets'][number],
   index: number,
   db: SeedDB,
-  claims: readonly { id: string; brandId: string }[],
+  claims: readonly { id: string; brandId: string; markets?: readonly string[] }[],
 ): ManagedAsset {
   const regions = db.regions.map((r) => r.id);
   const brandClaim = claims.find((c) => c.brandId === asset.brandId) ?? claims[0];
   const expiry = asset.rightsExpiry ?? isoFromToday(120 + Math.floor(stableFraction(asset.id) * 300));
+  /* R52: an asset carrying a claim runs only where the claim is valid (AST-015 cites CLM-006,
+     valid in India and the United Kingdom, so it is not set for the US or Brazil). */
+  const wanted = index % 2 === 0 ? regions : regions.slice(0, 1);
+  const covered = brandClaim?.markets ? wanted.filter((m) => brandClaim.markets?.includes(m)) : wanted;
   return {
     id: asset.id,
     name: asset.filename,
     brandId: asset.brandId,
     shared: index % 9 === 8,
-    markets: index % 2 === 0 ? regions : regions.slice(0, 1),
+    markets: covered.length > 0 ? covered : (brandClaim?.markets?.slice(0, 1) ?? wanted),
     channelKinds: CHANNEL_SETS[index % CHANNEL_SETS.length],
     claimIds: brandClaim ? [brandClaim.id] : [],
     /* An upload not yet cataloged has no usage rights recorded, so it is held in intake. */
@@ -214,16 +219,48 @@ function managedAssetOf(
  * on social and retail media, and the salon film's rights are its talent release.
  * AST-009 keeps its flag: the legal hold already confines it to Hearth Tea and the war room.
  */
-const MERIDIAN_ASSET_FACTS: Readonly<Record<string, Partial<ManagedAsset> & { kind?: string }>> = {
-  'AST-002': { kind: 'Pack shot', channelKinds: ['social', 'retail-media'] },
-  /* DAM-008: the pack shots the shelf talker (CNT-024) and the in-store announcement (CNT-022) carry. */
-  'AST-014': { storeDisplay: true },
-  'AST-015': { storeDisplay: true },
-  'AST-010': { channelKinds: ['social'], usageRights: 'Paid social and salon screens, India, until Dec 15, 2026 (talent release)' },
-  'AST-011': { kind: 'Pack shot', channelKinds: ['social', 'retail-media'] },
-  'AST-018': { shared: false },
-  'AST-020': { shared: true },
+type PackFacts = Partial<ManagedAsset> & {
+  kind?: string;
+  /** Packaging artwork: the GTIN on the pack and its net content (see `DamAsset`). */
+  gtin?: string;
+  packSize?: { amount: number; unit: 'ml' | 'L' | 'g' | 'kg' | 'count' };
 };
+
+const MERIDIAN_ASSET_FACTS: Readonly<Record<string, PackFacts>> = {
+  /* Packaging artwork carries the pack's GTIN and size, from the SKUs in packProfiles.ts:
+     India on GS1 India's 890 prefix, the UK on 501, the US club pack as a UPC-A. */
+  'AST-002': { kind: 'Pack shot', channelKinds: ['social', 'retail-media'], gtin: '8901234500750', packSize: { amount: 750, unit: 'ml' } },
+  'AST-003': { kind: 'Pack shot', gtin: '8901234501306', packSize: { amount: 30, unit: 'ml' } },
+  'AST-005': { kind: 'Pack shot', gtin: '036123450125', packSize: { amount: 12, unit: 'count' } },
+  'AST-007': { kind: 'Pack shot', gtin: '5012345600109', packSize: { amount: 1, unit: 'L' } },
+  'AST-013': { kind: 'Pack shot', gtin: '8901234503508', packSize: { amount: 50, unit: 'g' } },
+  /* DAM-008: the pack shots the shelf talker (CNT-024) and the in-store announcement (CNT-022) carry. */
+  'AST-014': { storeDisplay: true, kind: 'Pack shot', gtin: '5012345600505', packSize: { amount: 500, unit: 'ml' } },
+  'AST-015': { storeDisplay: true, kind: 'Pack shot', gtin: '8901234504154', packSize: { amount: 1.5, unit: 'L' } },
+  'AST-010': { channelKinds: ['social'], usageRights: 'Paid social and salon screens, India, until Dec 15, 2026 (talent release)' },
+  'AST-011': { kind: 'Pack shot', channelKinds: ['social', 'retail-media'], gtin: '8901234502020', packSize: { amount: 250, unit: 'ml' } },
+  'AST-018': { shared: false, kind: 'Pack shot', gtin: '5012345600512', packSize: { amount: 500, unit: 'ml' } },
+  /* Photography and print that is not a pack: the generated default read some of these as pack shots. */
+  'AST-004': { kind: 'Social asset' },
+  'AST-006': { kind: 'Social asset' },
+  'AST-008': { kind: 'Social asset' },
+  'AST-017': { kind: 'Ad' },
+  'AST-020': { shared: true, kind: 'Ad' },
+};
+
+/**
+ * ASSET-007. The company's own assets, which no brand owns: the seed files them under a
+ * brand (AST-020 under Hearth Tea), but they read as the company's, "Meridian, corporate".
+ */
+const CORPORATE_ASSETS: Partial<Record<DemoPackId, { company: string; assetIds: readonly string[] }>> = {
+  cpg: { company: 'Meridian', assetIds: ['AST-020'] },
+};
+
+/** ASSET-007. "Meridian, corporate" for a company asset, else null and the brand's name is shown. */
+export function corporateAssetLabel(assetId: string, pack: DemoPackId = activeDemoPackId()): string | null {
+  const corporate = CORPORATE_ASSETS[pack];
+  return corporate?.assetIds.includes(assetId) ? `${corporate.company}, corporate` : null;
+}
 
 function packFacts(asset: ManagedAsset, pack: DemoPackId): ManagedAsset {
   return pack === 'cpg' && MERIDIAN_ASSET_FACTS[asset.id] ? { ...asset, ...MERIDIAN_ASSET_FACTS[asset.id] } : asset;

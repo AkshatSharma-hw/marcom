@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   allocationFromDraft, allocationNotices, approvalsRequired, moveApprovalNote, draftFromAllocation,
-  emptyAllocationDraft, nextMoveId, poolBalances, poolTotals, resubmitAllocation, scalingPrograms, stopRecordFor, targetBrandOf,
+  emptyAllocationDraft, nextMoveId, poolBalances, poolLimitNote, poolTotals, relatedAllocationTotal, resubmitAllocation, scalingPrograms, stopRecordFor, targetBrandOf,
   testReserveAllocated, validateAllocationDraft,
   type AllocationDraft, type AllocationTarget, type DraftErrors, type LedgerKind, type PoolAllocation, type PoolApproval,
   type PoolGate, type PoolRelease,
@@ -30,7 +30,7 @@ import { PoolGateActions } from "./PoolGateActions";
 import { fmtCurrency, fmtDateShort, plural } from "@/lib/format";
 import { routablePeople } from "@/data/enterprise/access";
 import { getSeedDB } from "@/data/seed";
-import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
 import { DataList, type Column } from "./DataList";
@@ -84,7 +84,8 @@ function useAllocationNotices(env: ProgramsEnv) {
       actorId: env.actorId,
       target: targetLabel(env, allocation),
       brandName: env.brandName,
-      limit: env.seed.approvalLimit,
+      /* U-62: the live limit, as Budget governance holds it now. */
+      limit: env.poolLimit({ sourceBrandId: allocation.sourceBrandId, targetBrandId: allocation.targetBrandId }),
       existingIds: new Set(notifications.records.map((n) => n.id)),
       at: DEMO_NOW_ISO,
     });
@@ -101,14 +102,15 @@ function AllocationDialog({ env, allocation, onClose }: { env: ProgramsEnv; allo
 
   const entries = env.pool.records;
   const programs = env.programs.records;
-  const limit = env.seed.approvalLimit;
   const inBrandScope = (brandId: string) => !env.scope.brandId || env.scope.brandId === brandId;
   const sources = poolBalances(entries).filter((b) => b.available > 0 && inBrandScope(b.brandId));
   const targets = scalingPrograms(env.scopedPrograms, env.decisions.records);
-  const gates = approvalsRequired(
-    { amount: Number(draft.amount) || 0, sourceBrandId: draft.sourceBrandId, targetBrandId: targetBrandOf(draft, programs) || draft.sourceBrandId },
-    limit,
-  );
+  /* Report R22: the limit reads this allocation with the related ones of the month. */
+  const pair = { sourceBrandId: draft.sourceBrandId, targetBrandId: targetBrandOf(draft, programs) || draft.sourceBrandId };
+  /* U-62: checked against the rule's limit as Budget governance holds it now, not the seeded one. */
+  const limit = env.poolLimit(pair);
+  const related = relatedAllocationTotal(entries, pair, TODAY, allocation?.id);
+  const gates = approvalsRequired({ ...pair, amount: (Number(draft.amount) || 0) + related }, limit);
 
   const save = () => {
     const found = validateAllocationDraft(draft, entries, programs, env.decisions.records);
@@ -116,7 +118,7 @@ function AllocationDialog({ env, allocation, onClose }: { env: ProgramsEnv; allo
     if (Object.values(found).some(Boolean) || !env.canAllocate) return;
     if (allocation) {
       /* XC-015: the same record, as edited, routed afresh. */
-      const result = resubmitAllocation(allocation, draft, { actorId: env.actorId, limit, programs });
+      const result = resubmitAllocation(allocation, draft, { actorId: env.actorId, limit, programs, entries });
       if (result.ok === false) return void toast.error(result.error);
       env.pool.updateIn(allocation.id, result.patch);
       const resent = { ...allocation, ...result.patch } as PoolAllocation;
@@ -127,7 +129,7 @@ function AllocationDialog({ env, allocation, onClose }: { env: ProgramsEnv; allo
     }
     /* FIN-004 and PROG-002: the next number in the one MOV- ledger. */
     const id = nextMoveId([...entries.map((e) => e.id), ...moves.map((m) => m.id)]);
-    const record = allocationFromDraft(draft, { id, limit, programs, proposerId: env.actorId });
+    const record = allocationFromDraft(draft, { id, limit, programs, proposerId: env.actorId, entries });
     env.pool.createIn(record);
     notify(record, "proposed");
     if (record.status === "Approved") toast.success(`${fmtCurrency(record.amount)} allocated`);
@@ -184,6 +186,9 @@ function AllocationDialog({ env, allocation, onClose }: { env: ProgramsEnv; allo
           <Field id="allocation-reason" label="Reason" error={errors.reason}>
             <Textarea id="allocation-reason" rows={3} value={draft.reason} onChange={(e) => change({ reason: e.target.value })} />
           </Field>
+          {draft.sourceBrandId && (
+            <p data-testid="allocation-limit" className="text-xs text-muted-foreground">{poolLimitNote(limit, related)}</p>
+          )}
           {gates.length > 0 && (
             <p data-testid="allocation-gates" className="rounded-md border border-warning/30 bg-warning/10 p-3 text-xs">
               Needs {gates.map((g) => `${g === "CFO" ? GATE_LABEL[g] : GATE_LABEL[g].toLowerCase()} (${GATE_WHY[g]})`).join(" and ")}. It cannot take effect until then.
@@ -323,7 +328,7 @@ export function ReallocationTab({ env }: { env: ProgramsEnv }) {
         <DefinedTile label="Test reserve top-ups" value={fmtCurrency(testReserveAllocated(env.pool.records, brandId))} source="Pool ledger" definition="Pool money applied to the test reserve." />
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span data-testid="move-approval-rule">{moveApprovalNote(env.seed.approvalLimit, env.db.stakeholders)}</span>
+        <span data-testid="move-approval-rule">{moveApprovalNote(env.poolLimit(), env.db.stakeholders)}</span>
       </div>
 
       <section className="space-y-2">

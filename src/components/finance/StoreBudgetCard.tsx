@@ -17,6 +17,7 @@ import { storeBudgetLines } from "@/data/enterprise/storePromotion";
 import { useHeldCollection, useLiveDB } from "@/data/useLiveDB";
 import { HELD_CURRENCY, fmtMoneyIn } from "@/lib/money";
 import { useRole } from "@/lib/rbac";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 const money = (held: number) => fmtMoneyIn(held, HELD_CURRENCY);
 
@@ -31,7 +32,7 @@ export function StoreBudgetCard() {
   const { role, userId } = useRole();
   const budgets = useHeldCollection<StoreBudget>(STORE_BUDGET_COLLECTION, storeBudgetSeed());
   const requests = useHeldCollection<PlanRequest>("intakeRequests", getEnterpriseDB().intakeRequests);
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const lines = storeBudgetLines(me, budgets.records, requests.records);
   if (lines.length === 0) return null;
 

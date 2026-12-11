@@ -85,6 +85,7 @@ import type {
   Content,
   ContentVersion,
   CrisisIncident,
+  Event,
   GlossaryTerm,
   Idea,
   Journey,
@@ -115,6 +116,7 @@ import type { AppRole } from "@/lib/rbac";
 import { CREATIVE_COLLECTIONS, getChannelCreativeSeed, type ManagedAsset } from "@/data/enterprise/channelCreative";
 import { BRIEF_COLLECTIONS, campaignBriefsWith, getCreativeSeed, type CreativeBrief } from "@/data/enterprise/creative";
 import { activeDemoPackId } from "@/lib/demoPack";
+import { AGENCY_RECORDS_COLLECTION, type AgencyAccessRecord } from "@/lib/agencyAccess";
 import { useRole } from "@/lib/rbac";
 import { nextId, useCollection, type Collection, type StoreRecord } from "@/store/DataStore";
 
@@ -167,6 +169,7 @@ const wholeOnce = lastOf(
     glossaryTerms: GlossaryTerm[],
     campaignActivities: CampaignActivity[],
     auditRecords: AuditRecord[],
+    events: Event[],
   ): SeedDB => ({
     ...getSeedDB(),
     brands,
@@ -192,6 +195,7 @@ const wholeOnce = lastOf(
     glossaryTerms,
     campaignActivities,
     auditRecords,
+    events,
   }),
 );
 
@@ -215,9 +219,12 @@ const peopleOnce = lastOf(
 );
 
 const servedOnce = lastOf(
-  (scoped: SeedDB, stakeholders: SeedDB["stakeholders"], liveManagedAssets: ManagedAsset[]) =>
-    ({ ...scoped, stakeholders, liveManagedAssets }) as SeedDB,
+  (scoped: SeedDB, stakeholders: SeedDB["stakeholders"], liveManagedAssets: ManagedAsset[], liveAgencyRecords: AgencyAccessRecord[]) =>
+    ({ ...scoped, stakeholders, liveManagedAssets, liveAgencyRecords }) as SeedDB,
 );
+/* Report R18: the roster as stored. Until anyone edits it the seeded roster stands, whose
+   statuses leave every agency user's access as seeded, so nothing is read here then. */
+const NO_AGENCY_RECORDS: AgencyAccessRecord[] = [];
 
 const allBrandIds = lastOf((brands: SeedDB["brands"]) => brands.map((b) => b.id));
 
@@ -348,9 +355,10 @@ export function useLiveDB(): SeedDB {
   const view = useAccessView();
   const grants = useCollection<AccessGrant>(ACCESS_COLLECTIONS.grants, seedGrants()).records;
   const managedAssets = useCollection<ManagedAsset>(CREATIVE_COLLECTIONS.assets, getChannelCreativeSeed().assets).records;
+  const agencyRecords = useCollection<AgencyAccessRecord & StoreRecord>(AGENCY_RECORDS_COLLECTION, NO_AGENCY_RECORDS as (AgencyAccessRecord & StoreRecord)[]).records;
   const stakeholders = peopleOnce(whole.stakeholders, view, grants, allBrandIds(whole.brands));
   const scoped = scopedOnce(whole, view, activeDemoPackId());
-  return servedOnce(scoped, stakeholders, managedAssets);
+  return servedOnce(scoped, stakeholders, managedAssets, agencyRecords);
 }
 
 /**
@@ -427,6 +435,8 @@ export function useWholeLiveDB(): SeedDB {
   /* EXEC-011: a task move writes its activity's status, so the campaign page and the
      Calendar read the same live row. */
   const campaignActivities = useCollection<CampaignActivity>("campaignActivities", getSeedDB().campaignActivities).records;
+  /* EVT-001: New event and Edit event write this collection, so the Calendar and the event pages read one live row. */
+  const events = useCollection<Event>("events", getSeedDB().events).records;
 
   return wholeOnce(
     brands,
@@ -452,6 +462,7 @@ export function useWholeLiveDB(): SeedDB {
     glossaryTerms,
     campaignActivities,
     auditRecords,
+    events,
   );
 }
 

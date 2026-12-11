@@ -8,10 +8,19 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import type { ConversionKind, FeedState, InvoiceStatus, MediaLineStatus, PaceReading, UploadStatus } from "@/data/enterprise/adtech";
 import { fmtMoney } from "@/data/enterprise/accounts";
+import { FROZEN_LINE_STATUS } from "@/data/enterprise/adtech";
 import { moneyHint } from "@/data/enterprise/channels";
 import { INVOICE_TONE, LINE_TONE } from "./tones";
 
-export function LineStatusBadge({ status }: { status: MediaLineStatus }) {
+/** R08: a line a crisis freeze holds reads Frozen, with the reason on hover. */
+export function LineStatusBadge({ status, frozen }: { status: MediaLineStatus; frozen?: string | null }) {
+  if (frozen) {
+    return (
+      <span title={frozen} data-frozen="true">
+        <StatusBadge status="Paused">{FROZEN_LINE_STATUS}</StatusBadge>
+      </span>
+    );
+  }
   return <StatusBadge status={LINE_TONE[status]}>{status}</StatusBadge>;
 }
 

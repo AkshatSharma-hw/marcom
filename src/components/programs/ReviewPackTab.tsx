@@ -209,7 +209,7 @@ function PackBody({ env, pack }: { env: ProgramsEnv; pack: ReviewPack }) {
       <PackSection title="Trend">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>The dashed line is the target.</span>
-          {hasSimulated && <SimulatedChip>Earlier readings are simulated</SimulatedChip>}
+          {hasSimulated && <SimulatedChip>Earlier readings are estimates</SimulatedChip>}
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           {pack.rows.map((row) => (

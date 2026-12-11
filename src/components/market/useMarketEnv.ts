@@ -21,13 +21,16 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
 import { brandsOutside } from "@/data/enterprise/accessView";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
+import type { Notification } from "@/data/types";
+import { useCollection } from "@/store/DataStore";
 
 export function useMarketEnv() {
   const seed = getMarketSeed();
   const shared = getBrandMarketSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId, setScope, permitted, limited } = useScope();
   /* MKT-003: "all" for a one-brand reader is all of theirs, so the categories, segments
      and figures of brands they do not hold are out of scope here too. The master brand
@@ -50,6 +53,11 @@ export function useMarketEnv() {
   const profiles = useHeldCollection<CompetitorProfile>(MARKET_COLLECTIONS.competitors, seed.competitors);
   const feed = useHeldCollection<CompetitorFeedItem>(MARKET_COLLECTIONS.feed, seed.feed);
   const summaries = useHeldCollection<PublishedSummary>("listening.publishedSummaries", getListeningSeed().publishedSummaries);
+  const notifications = useCollection<Notification>("notifications", whole.notifications);
+  /* XC-001: a decision's bell item, written once. */
+  const tell = (notice: Notification | null) => {
+    if (notice && !notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+  };
 
   const allSources = [...sources.records, ...feedSources.records];
   const categories = categoriesInScope(seed.categories, scope);
@@ -83,7 +91,7 @@ export function useMarketEnv() {
     figureRows,
   });
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
 
   return {
     seed, edb, db, role, scope, regionId,
@@ -105,6 +113,7 @@ export function useMarketEnv() {
     canEditRival: canEditCompetitor(role),
     canTick: canTickFeedItem(role),
     personName: (id: string) => db.stakeholders.find((s) => s.id === id)?.name ?? (id || "Unassigned"),
+    tell,
     brandName: (id: string) => brandLabel(db.brands, id),
     /* XC-019: the held names, then how many brands are left out. Never "Another brand". */
     sharedBy: (brandIds: readonly string[]) => {

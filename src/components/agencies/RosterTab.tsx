@@ -78,7 +78,10 @@ export function RosterTab({ env, onEdit, focus }: { env: AgenciesEnv; onEdit: (i
         ? hasContract(r.record)
           ? <Button variant="outline" size="sm" onClick={() => onEdit(r.id)} aria-label={`Edit ${r.record.name}`}>Edit</Button>
           : <Button variant="outline" size="sm" onClick={() => onEdit(r.id)} aria-label={`Add contract reference for ${r.record.name}`}>Add contract reference</Button>
-        : null),
+        : env.canEditContract
+          /* Report R63: procurement holds the contract on every agency it reads. */
+          ? <Button variant="outline" size="sm" onClick={() => onEdit(r.id)} aria-label={`Edit contract of ${r.record.name}`}>Edit contract</Button>
+          : null),
     },
   ];
 

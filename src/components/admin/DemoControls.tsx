@@ -10,6 +10,7 @@ import { FastForward } from "lucide-react";
 import { toast } from "sonner";
 
 import { useAccessEnv } from "@/components/access/useAccessEnv";
+import { SimulateDialog as SimulateConversionDialog } from "@/components/adtech/ConversionTab";
 import { adtechActions, useAdtechEnv } from "@/components/adtech/useAdtechEnv";
 import { useAutomationEnv } from "@/components/automation/useAutomationEnv";
 import { RecordUseDialog } from "@/components/connectors/CodeDialogs";
@@ -28,6 +29,18 @@ import {
   FEED_PROVIDERS, feedProviderLabel, feedSourceId, nextMarketId, refreshSource, simulatedFeedItem, type FeedProvider,
 } from "@/data/enterprise/market";
 import { useHeldCollection } from "@/data/useLiveDB";
+import { usePrivacyEnv } from "@/components/privacy/usePrivacyEnv";
+import { Switch } from "@/components/ui/switch";
+import { applySyncWindow } from "@/data/enterprise/privacy";
+import {
+  SIMULATED_STEP_MINUTES, breachNotice, getListeningSeed, responseTimer, type Escalation,
+} from "@/data/enterprise/listening";
+import { SOCIAL_COLLECTIONS, getSocialSeed, inboxTimer, type InboxItem } from "@/data/enterprise/social";
+import { getSeedDB } from "@/data/seed";
+import type { Notification } from "@/data/types";
+import { useDemoFlag, type DemoFlagId } from "@/data/useDemoFlag";
+import { SIMULATED_DAYS } from "@/components/customers/IdentityTab";
+import { useCollection } from "@/store/DataStore";
 import { plural } from "@/lib/format";
 import { useRole } from "@/lib/rbac";
 
@@ -129,8 +142,15 @@ export function IntegrationsControls() {
 export function AdtechControls() {
   const env = useAdtechEnv();
   const { dialog, button } = useConfirm();
+  const [converting, setConverting] = useState(false);
+  /* The lines the page offered it on: started, and controlled by the reader. */
+  const started = env.scopedLines.filter((l) => l.status !== "Draft" && env.canControl(l));
   return (
     <Group page="AdTech & paid media">
+      <Button size="sm" variant="outline" className="h-8 text-xs" disabled={started.length === 0} onClick={() => setConverting(true)}>
+        <FastForward className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Simulate a conversion
+      </Button>
+      {converting && <SimulateConversionDialog env={env} lines={started} onClose={() => setConverting(false)} />}
       {button("Simulate next day", {
         verb: "Simulate",
         object: "the next day of delivery",
@@ -265,6 +285,169 @@ export function ConnectorsControls() {
   );
 }
 
+/** Privacy & consent: the privacy timers' day, and the consent sync window (ADMIN-002). */
+export function PrivacyControls() {
+  const env = usePrivacyEnv();
+  const { dialog, button } = useConfirm();
+  const pending = env.preferenceChanges.records.filter((c) => c.status === "Pending");
+  return (
+    <Group page="Privacy & consent">
+      {button("Simulate one day passing", {
+        verb: "Move",
+        object: "the privacy timers one day",
+        consequence: "Request, retention and consent timers read one day later for everyone; requests past their deadline alert the DPO.",
+        run: () => {
+          env.advanceDay();
+          toast.success("Privacy timers moved on one day");
+        },
+      })}
+      {button("Reset the privacy clock", {
+        verb: "Reset",
+        object: "the privacy clock",
+        consequence: "The privacy timers go back to today for everyone.",
+        run: () => {
+          env.resetClock();
+          toast.success("Privacy clock reset");
+        },
+      }, env.clock.dayOffset === 0)}
+      {button("Simulate the sync window", {
+        verb: "Apply",
+        object: "every pending consent change",
+        consequence: `${plural(pending.length, "pending change")} reach every system now, for every person's record.`,
+        run: () => {
+          const result = applySyncWindow(env.preferenceChanges.records, env.input);
+          env.applyWrites(result.writes);
+          result.settled.forEach((x) => env.preferenceChanges.updateIn(x.id, x.patch));
+          toast.success(`${plural(result.settled.length, "change")} applied`);
+        },
+      }, pending.length === 0)}
+      {dialog}
+    </Group>
+  );
+}
+
+/** A shared switch: turning it on asks first; turning it off does not. */
+function FlagSwitch({ id, label, consequence }: { id: DemoFlagId; label: string; consequence: string }) {
+  const flag = useDemoFlag(id);
+  const [asking, setAsking] = useState(false);
+  return (
+    <div className="flex items-center gap-2">
+      <Switch
+        id={`demo-${id}`}
+        className="data-[state=checked]:bg-destructive data-[state=unchecked]:bg-input"
+        checked={flag.on}
+        aria-label={label}
+        onCheckedChange={(on) => (on ? setAsking(true) : flag.set(false))}
+      />
+      <label htmlFor={`demo-${id}`} className="text-xs">{label}</label>
+      <DecisionConfirm
+        open={asking}
+        verb="Turn on"
+        object={label.charAt(0).toLowerCase() + label.slice(1)}
+        consequence={consequence}
+        onConfirm={() => {
+          setAsking(false);
+          flag.set(true);
+          toast.success(`${label}: on`);
+        }}
+        onCancel={() => setAsking(false)}
+      />
+    </div>
+  );
+}
+
+/** Headless content and Localization: the next delivery fails once (FR-6.2.04, FR-6.4.05). */
+export function DeliveryFailureControls() {
+  return (
+    <>
+      <Group page="Headless content">
+        <FlagSwitch id="dxp-fail-next" label="Make the next delivery fail" consequence="The next publish from Headless content fails once for whoever publishes it, then the switch clears." />
+      </Group>
+      <Group page="Localization">
+        <FlagSwitch id="localization-fail-next" label="Make the next localized delivery fail" consequence="The next localized delivery fails once for whoever delivers it, then the switch clears." />
+      </Group>
+    </>
+  );
+}
+
+/** Customer data: the unmerge log read as it will stand after the reversal window. */
+export function CustomersControls() {
+  return (
+    <Group page="Customer data">
+      <FlagSwitch
+        id="customers-log-later"
+        label={`Show the unmerge log ${SIMULATED_DAYS} days later`}
+        consequence="Every reader of Identity sees the unmerge log as it will stand then: merges past their reversal window can no longer be reversed."
+      />
+    </Group>
+  );
+}
+
+/** Social listening: one escalation's response timer moves on (FR-3.4.05). */
+export function ListeningControls() {
+  const escalations = useHeldCollection<Escalation>("listening.escalations", getListeningSeed().escalations);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
+  const { dialog, button } = useConfirm();
+  const [id, setId] = useState("");
+  const open = escalations.records.filter((e) => !e.respondedAt);
+  const escalation = open.find((e) => e.id === id);
+  return (
+    <Group page="Social listening">
+      <div className="w-64">
+        <PickList label="Escalation" value={id} onChange={setId} options={open.map((e) => ({ value: e.id, label: e.title }))} />
+      </div>
+      {button(`Simulate ${SIMULATED_STEP_MINUTES} minutes passing`, {
+        verb: "Move",
+        object: `the response timer on ${escalation?.title ?? "the escalation"} ${SIMULATED_STEP_MINUTES} minutes`,
+        consequence: "The timer moves on for everyone. Past its target, the escalation owner is told at that moment.",
+        run: () => {
+          if (!escalation) return;
+          const moved = { ...escalation, clockOffsetMinutes: escalation.clockOffsetMinutes + SIMULATED_STEP_MINUTES };
+          escalations.updateIn(escalation.id, { clockOffsetMinutes: moved.clockOffsetMinutes });
+          /* XC-001: the breach notice is written at the event, not when a page next opens. */
+          if (responseTimer(escalation).state === "inside" && responseTimer(moved).state === "breached") {
+            const notice = breachNotice(moved);
+            if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+            toast.error("Response target missed. The escalation owner has been notified.");
+          } else {
+            toast.success(`${escalation.title}: timer moved on ${SIMULATED_STEP_MINUTES} minutes`);
+          }
+        },
+      }, !escalation)}
+      {dialog}
+    </Group>
+  );
+}
+
+/** Social publishing: one inbox item's response timer moves on. */
+export function SocialControls() {
+  const inbox = useHeldCollection<InboxItem>(SOCIAL_COLLECTIONS.inbox, getSocialSeed().inbox);
+  const { dialog, button } = useConfirm();
+  const [id, setId] = useState("");
+  const open = inbox.records.filter((i) => !i.repliedAt);
+  const item = open.find((i) => i.id === id);
+  return (
+    <Group page="Social publishing">
+      <div className="w-64">
+        <PickList label="Inbox item" value={id} onChange={setId} options={open.map((i) => ({ value: i.id, label: `${i.handle} (${i.id})` }))} />
+      </div>
+      {button(`Simulate ${SIMULATED_STEP_MINUTES} minutes passing on the inbox`, {
+        verb: "Move",
+        object: `the response timer on ${item?.handle ?? "the inbox item"} ${SIMULATED_STEP_MINUTES} minutes`,
+        consequence: "The timer moves on for everyone who reads the inbox; past its target it turns red.",
+        run: () => {
+          if (!item) return;
+          const clockOffsetMinutes = item.clockOffsetMinutes + SIMULATED_STEP_MINUTES;
+          inbox.updateIn(item.id, { clockOffsetMinutes });
+          const red = inboxTimer({ ...item, clockOffsetMinutes }).red;
+          toast.success(`${item.handle}: timer moved on ${SIMULATED_STEP_MINUTES} minutes${red ? ", past its target" : ""}`);
+        },
+      }, !item)}
+      {dialog}
+    </Group>
+  );
+}
+
 export function DemoControls() {
   const { role } = useRole();
   if (role !== DEMO_CONTROLS_ROLE) return null;
@@ -282,6 +465,11 @@ export function DemoControls() {
       <ExecutionControls />
       <AccountsControls />
       <ConnectorsControls />
+      <PrivacyControls />
+      <DeliveryFailureControls />
+      <CustomersControls />
+      <ListeningControls />
+      <SocialControls />
     </section>
   );
 }

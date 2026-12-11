@@ -17,7 +17,8 @@
  */
 
 import type { AppRole, Communication, CrisisIncident, Journey, Notification, SeedDB, Stakeholder } from '@/data/types';
-import { brandIdForCommunication, incidentLeadFor } from '@/data/enterprise/crisis';
+import { brandIdForCommunication, freezeSubjectOfCommunication, incidentLeadFor } from '@/data/enterprise/crisis';
+import { freezeCovers, freezeInForce } from '@/lib/crisisFreeze';
 import { narrowestHolder } from '@/data/enterprise/orgApproval';
 import { fmtDate } from '@/lib/format';
 
@@ -85,14 +86,26 @@ export function journeyControlRefusal(db: JourneyDB, role: AppRole, journey: Jou
 export const canControlJourney = (db: JourneyDB, role: AppRole, journey: JourneyLike): boolean =>
   journeyControlRefusal(db, role, journey) === null;
 
-/** Active incidents on any of the journey's brands. A resolved or monitored one blocks nothing. */
+type JourneyRef = Pick<Journey, 'nodes'> & Partial<Pick<Journey, 'audienceId' | 'name'>>;
+
+/**
+ * Incidents whose freeze holds the journey (src/lib/crisisFreeze.ts, report R42, R43): one
+ * of its brands, in its audience's markets, and the claim under complaint in what it sends.
+ * A freeze lifted, or an older incident no longer Active, blocks nothing.
+ */
 export function incidentsOnJourney(
   db: JourneyDB & Pick<SeedDB, 'crisisIncidents'>,
-  journey: Pick<Journey, 'nodes'>,
+  journey: JourneyRef,
 ): CrisisIncident[] {
   const brands = journeyBrandIds(db, journey);
+  const regionIds = db.audiences.find((a) => a.id === journey.audienceId)?.regionIds ?? [];
+  const texts = [
+    journey.name,
+    ...journey.nodes.map((n) => n.label),
+    ...journeySends(db, journey).flatMap(({ communication }) => [communication.subject, communication.body]),
+  ];
   return db.crisisIncidents.filter(
-    (i) => i.status === 'Active' && i.affectedBrandIds.some((b) => brands.includes(b)),
+    (i) => freezeInForce(i) && brands.some((brandId) => freezeCovers(i, { brandId, regionIds, texts })),
   );
 }
 
@@ -106,21 +119,23 @@ const sendName = (label: string): string => label.replace(/\s*\(frozen\)\s*$/i, 
  */
 export function journeySendBlock(
   db: JourneyDB & Pick<SeedDB, 'crisisIncidents' | 'brands'>,
-  journey: Pick<Journey, 'nodes'>,
+  journey: JourneyRef,
 ): string | null {
   const incidents = incidentsOnJourney(db, journey);
   if (incidents.length === 0) return null;
   const brandName = (id: string) => db.brands.find((b) => b.id === id)?.name ?? id;
   const brands = journeyBrandIds(db, journey);
   const on = incidents
-    .map((i) => `${i.id} is active on ${i.affectedBrandIds.filter((b) => brands.includes(b)).map(brandName).join(' and ')}`)
+    .map(
+      (i) =>
+        `${i.id} ${i.status === 'Active' ? 'is active on' : 'freezes'} ${i.affectedBrandIds.filter((b) => brands.includes(b)).map(brandName).join(' and ')}`,
+    )
     .join('; ');
-  const covered = new Set(incidents.flatMap((i) => i.affectedBrandIds));
-  const frozen = journeySends(db, journey).filter(({ communication }) => {
-    if (communication.status !== 'Paused') return false;
-    const brand = brandIdForCommunication(db, communication, db.channelExecutions);
-    return brand !== undefined && covered.has(brand);
-  });
+  const frozen = journeySends(db, journey).filter(
+    ({ communication }) =>
+      communication.status === 'Paused' &&
+      incidents.some((i) => freezeCovers(i, freezeSubjectOfCommunication(db, communication, db.channelExecutions))),
+  );
   const frozenText = frozen.map(({ nodeLabel, communication }) => `${sendName(nodeLabel)} (${communication.id})`).join(', ');
   return frozen.length > 0
     ? `Blocked: ${on}; ${frozenText} ${frozen.length === 1 ? 'is' : 'are'} frozen.`

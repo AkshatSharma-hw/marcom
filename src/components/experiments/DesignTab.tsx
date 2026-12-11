@@ -8,6 +8,7 @@ import { useState } from "react";
 import { ClipboardList, FlaskConical } from "lucide-react";
 import { toast } from "sonner";
 
+import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { CardHeading } from "@/components/platform/CardHeading";
 import { Badge } from "@/components/ui/badge";
@@ -18,10 +19,11 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  APPROVAL_LABELS, ROLE_NOTE, belowMinimum, calculatedMinimum, canApprove, daysBetween, designLabel, fmtCount,
-  isCrossBrand, launchBlockers, launchState, requiredApprovals, type LaunchBlocker,
+  APPROVAL_LABELS, ROLE_NOTE, belowMinimum, calculatedMinimum, daysBetween, latestReturnOf, designLabel, fmtCount,
+  isCrossBrand, launchBlockers, launchState, requiredApprovals, type ApprovalKind, type LaunchBlocker,
 } from "@/data/enterprise/experiments";
 import type { LoopTest } from "@/data/enterprise/loop";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 import { fmtCurrency, fmtDate, fmtDateShort } from "@/lib/format";
 import { ErrorSummary, Field, LaunchStateBadge } from "./parts";
 import { TestWorkflow } from "./TestWorkflow";
@@ -86,7 +88,16 @@ function PlannedCard(props: {
 }) {
   const { test, env, onOpen, onEdit } = props;
   const [launching, setLaunching] = useState(false);
+  const [deciding, setDeciding] = useState<{ kind: ApprovalKind; verdict: ReviewVerdict } | null>(null);
   const governance = env.governanceOf(test.id);
+  const decide = (note: string) => {
+    if (!deciding) return;
+    const { kind, verdict } = deciding;
+    setDeciding(null);
+    const refused = env.decideApproval(test, kind, verdict, note);
+    if (refused) return void toast.error(refused);
+    toast.success(verdict === "Approved" ? `${APPROVAL_LABELS[kind].label} recorded for ${test.id}.` : `${APPROVAL_LABELS[kind].label} ${verdict === "Rejected" ? "rejected" : "sent back for changes"} on ${test.id}.`);
+  };
   const blockers = launchBlockers(test, governance, env.modelsOf(test));
   const rules = blockers.filter((b) => !(b.code in APPROVAL_LABELS));
   const canAct = env.canRun(test);
@@ -147,20 +158,20 @@ function PlannedCard(props: {
                     {approval.approvedBy}, {fmtDate(approval.approvedOn)}
                   </span>
                 ) : (
-                  <span className="text-muted-foreground">Waiting on {APPROVAL_LABELS[kind].who}</span>
+                  <span className="text-muted-foreground">Waiting on {env.waitingOn(test, kind)}</span>
                 )}
-                {!approval && canApprove(kind, env.role) && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="ml-auto"
-                    onClick={() => {
-                      env.approve(test, kind);
-                      toast.success(`${APPROVAL_LABELS[kind].label} recorded for ${test.id}.`);
-                    }}
-                  >
-                    Approve
-                  </Button>
+                {!approval && latestReturnOf(governance, kind) && (
+                  <span className="text-xs text-muted-foreground" data-testid={`approval-return-${kind}`}>
+                    {latestReturnOf(governance, kind)?.verdict} by {env.context.personName(latestReturnOf(governance, kind)?.byStakeholderId ?? "")}: {latestReturnOf(governance, kind)?.note}
+                  </span>
+                )}
+                {/* Report R38, R39: never the test's own designer; Approve, Request changes or Reject. */}
+                {!approval && env.approvalBlockOf(test, kind) === null && (
+                  <span className="ml-auto flex gap-1">
+                    <Button size="sm" variant="outline" onClick={() => setDeciding({ kind, verdict: "Approved" })}>Approve</Button>
+                    <Button size="sm" variant="outline" onClick={() => setDeciding({ kind, verdict: "Changes requested" })}>Request changes</Button>
+                    <Button size="sm" variant="outline" onClick={() => setDeciding({ kind, verdict: "Rejected" })}>Reject</Button>
+                  </span>
                 )}
               </li>
             );
@@ -178,6 +189,14 @@ function PlannedCard(props: {
           </div>
         )}
         {launching && <LaunchDialog test={test} env={env} onClose={() => setLaunching(false)} />}
+        <DecisionConfirm
+          open={deciding !== null}
+          verb={deciding?.verdict === "Approved" ? "Approve" : deciding?.verdict === "Rejected" ? "Reject" : "Request changes"}
+          object={deciding ? `${APPROVAL_LABELS[deciding.kind].label.toLowerCase()} for ${test.id}` : ""}
+          consequence={deciding?.verdict === "Approved" ? "Your sign-off is recorded against this design." : "The test cannot launch on this sign-off, and its owner reads your reason."}
+          onCancel={() => setDeciding(null)}
+          onConfirm={decide}
+        />
       </CardContent>
     </Card>
   );

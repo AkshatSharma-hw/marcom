@@ -325,6 +325,9 @@ describe('PEOPLE-004: a Brand Manager raises a role for its own brand', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: /Raise a role/ }))[0]);
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Role title'), { target: { value: 'Sparkle Dish shopper insights manager' } });
+    /* CAMP-002: the Brand Manager is its own default hiring manager; here it names the Head of Brand instead. */
+    fireEvent.keyDown(within(dialog).getByLabelText('Hiring manager'), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('option', { name: 'Head of Brand, Meridian' }));
     /* No linked gap: the Brand Manager cannot write the justification, so the role waits on the hiring manager's. */
     fireEvent.keyDown(within(dialog).getByLabelText('Discipline'), { key: 'Enter' });
     fireEvent.click(screen.getAllByRole('option')[0]);

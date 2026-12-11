@@ -404,7 +404,7 @@ export const enterpriseHelp: PageHelp[] = [
     summary:
       "Holds PESTEL and SWOT by segment, a sizing model, competitor profiles and a read-only executive view, shared by the brands in each category. Every figure shows its source, date and confidence, and the source log flags anything stale or unsourced.",
     simulated:
-      "Klue and Crayon changes are simulated. Analysts propose changes and the strategy lead approves them, and approved sizing summaries lock until reopened with a reason.",
+      "Competitor feed changes are simulated. Analysts propose changes and the strategy lead approves them, and approved sizing summaries lock until reopened with a reason.",
     steps: [
       {
         title: "Keep figures honest",
@@ -914,7 +914,7 @@ export const enterpriseHelp: PageHelp[] = [
     steps: [
       {
         title: "Read a profile",
-        description: "Open a person to see their rights by module, their limits and what the document marks proposed, then sign in as them to try a rule. Stores and trade accounts are named on the profile only, so the brand and region held are the limit in force.",
+        description: "Open a person to see their rights by module, their limits and what the document marks proposed. The Platform Admin can view as them, read only, to try a rule. Stores and trade accounts are named on the profile only, so the brand and region held are the limit in force.",
         checklist: ["Rights read", "Proposed items noted"],
       },
       {

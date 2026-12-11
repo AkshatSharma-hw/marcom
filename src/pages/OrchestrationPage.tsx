@@ -26,7 +26,7 @@ import { useOrchestrationEnv, type OrchestrationEnv } from "@/components/orchest
 import { GovernedKpiTile } from "@/components/scorecard/GovernedKpiTile";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { brandClockDay, cycleText, nextVersionOf, resumeProblems, type OrchestrationJourney } from "@/data/enterprise/orchestration";
+import { brandClockDay, cycleText, journeyFreezeRefusal, nextVersionOf, resumeProblems, type OrchestrationJourney } from "@/data/enterprise/orchestration";
 import { nextId } from "@/store/DataStore";
 
 const TABS = ["journeys", "canvas", "entry", "gates", "simulate", "ledger", "report"] as const;
@@ -44,6 +44,12 @@ interface JourneyBarProps {
 /** What the selected journey is, and the one lifecycle move it allows. */
 function JourneyBar({ env, journey, onActivate, onOpen }: JourneyBarProps) {
   const resume = () => {
+    /* R42: a crisis freeze holds the journey until the incident lead or the CMO lifts it. */
+    const frozen = journeyFreezeRefusal(journey, env.context);
+    if (frozen) {
+      toast.error(`Cannot resume: ${frozen}`);
+      return;
+    }
     const problems = resumeProblems(journey, env.context);
     if (problems.length > 0) {
       toast.error(`Cannot resume: ${problems.map((p) => `step ${p.position}, ${p.problems.join(", ")}`).join("; ")}`);

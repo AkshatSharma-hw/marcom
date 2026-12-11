@@ -99,6 +99,14 @@ export interface ConsentNotice {
   purpose: string;
   /** ISO date */
   effectiveFrom: string;
+  /**
+   * Testing report R45. A notice written for named markets only (Brazil's LGPD
+   * notice) is valid there and nowhere else, and a record in such a market must
+   * be taken under one of them. Unset means the notice is not market-specific.
+   */
+  markets?: string[];
+  /** The language the notice is written in, such as pt-BR. */
+  language?: string;
 }
 
 export type ConsentStatus = 'Granted' | 'Withdrawn' | 'Not given';
@@ -216,6 +224,32 @@ export interface ConsentDecision {
   recordId?: string;
 }
 
+/**
+ * Testing report R11. How a consent record may be captured: the consumer acting
+ * through one of these, never a free-text line a marketer types.
+ */
+export const CONSENT_CAPTURE_SOURCES: readonly string[] = [
+  'Web form',
+  'Preference centre',
+  'Event badge scan',
+  'Point of sale',
+  'Consent platform',
+];
+
+/**
+ * Testing report R11 and R45. A withdrawal is the consumer's own act, so only the
+ * consumer (in the preference centre) or the consent platform can grant again.
+ */
+export const CONSENT_REGRANT_SOURCES: readonly string[] = ['Preference centre', 'Consent platform'];
+
+/** R45 (TU-C09). A grant made after a withdrawal, by the consumer or the consent platform. */
+export function isRegrantOf(
+  grant: Pick<ConsentRecord, 'status' | 'source' | 'date'>,
+  withdrawal: Pick<ConsentRecord, 'date'>,
+): boolean {
+  return isValidConsent(grant) && CONSENT_REGRANT_SOURCES.includes(grant.source.trim()) && grant.date > withdrawal.date;
+}
+
 /** FR-X1.01. A record with no source is never counted. */
 export function isValidConsent(record: Pick<ConsentRecord, 'status' | 'source'>): boolean {
   return record.status === 'Granted' && record.source.trim() !== '';
@@ -245,8 +279,15 @@ export function consentDecision(
   );
 
   const own = theirs.filter((r) => r.brandId === query.brandId);
-  const withdrawn = own.find((r) => r.status === 'Withdrawn');
+  /* The latest withdrawal is the one a re-grant has to come after. */
+  const withdrawn = own
+    .filter((r) => r.status === 'Withdrawn')
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))[0];
   if (withdrawn) {
+    /* R45 (TU-C09): the consumer's own later re-grant overrides an old withdrawal.
+       Anything else (a grant on the same day, or from a source marketing types) does not. */
+    const regrant = own.find((r) => isRegrantOf(r, withdrawn));
+    if (regrant) return { allowed: true, reason: 'Granted again by the consumer after a withdrawal.', recordId: regrant.id };
     return { allowed: false, reason: `Withdrawn for ${query.channel}.`, recordId: withdrawn.id };
   }
 
@@ -629,6 +670,31 @@ function buildConsent(
     effectiveFrom: demoDate(-165),
   };
   notices.push(shared);
+  /* R45: Brazil's consent is taken under the brand's own LGPD notice, in Portuguese,
+     for each brand that reaches people there. One per brand, so consent under it
+     never crosses to another brand. Only a pack with a Brazil market has them. */
+  db.regions
+    .filter((region) => region.code === 'BR')
+    .forEach((region) => {
+      db.brands
+        .filter((b) =>
+          relationships.some(
+            (r) => r.brandId === b.id && individuals.some((p) => p.id === r.individualId && p.regionId === region.id),
+          ),
+        )
+        .forEach((brand) => {
+          notices.push({
+            id: idOf('NTC', notices.length + 1),
+            name: `${brand.name} aviso de privacidade LGPD (pt-BR)`,
+            version: 1,
+            brandIds: [brand.id],
+            purpose: 'Comunicações de marketing, com consentimento nos termos da LGPD (Lei 13.709/2018)',
+            effectiveFrom: demoDate(-120),
+            markets: [region.id],
+            language: 'pt-BR',
+          });
+        });
+    });
 
   const consent: ConsentRecord[] = [];
   relationships.forEach((relationship) => {
@@ -733,6 +799,25 @@ function buildConnectors(db: SeedDB, pack: DemoPackId): Connector[] {
       ? [
           base(12, 'Revenue and budget plan', 'Planning tool', 'Finance', 'Planning tool', 'Warehouse', 'Daily', 4_800, false, admin),
           base(13, 'Market size and share', 'Market data providers', 'Research', 'Market data providers', 'Warehouse', 'Daily', 26_500, false, admin),
+          /* INTEG-004: every other tool that sends data in has its record too, media platforms
+             and retailer portals first, so no feed reads "No connector yet". None feeds the CDP. */
+          base(14, 'Media delivery and spend', 'Media platforms', 'Ad platform', 'Media platforms', 'Warehouse', 'Daily', 64_300, false, manager),
+          base(15, 'Retail sales and retail media', 'Retailer portals', 'Commerce', 'Retailer portals', 'Warehouse', 'Daily', 18_900, false, manager),
+          base(16, 'Retailer and distributor accounts', 'CRM (retail accounts)', 'CRM', 'CRM (retail accounts)', 'Warehouse', 'Hourly', 2_150, false, admin),
+          base(17, 'Partner and agency uploads', 'Channel partners and agencies', 'Commerce', 'Channel partners and agencies', 'Warehouse', 'Daily', 3_400, false, manager),
+          base(18, 'Conversion events', 'Server-side tracking', 'Identity', 'Server-side tracking', 'Warehouse', 'Hourly', 412_000, false, admin),
+          base(19, 'Site performance', 'Web analytics', 'Identity', 'Web analytics', 'Warehouse', 'Daily', 96_800, false, admin),
+          base(20, 'Pulse surveys', 'SurveyMonkey', 'Research', 'SurveyMonkey', 'Warehouse', 'Daily', 1_900, false, admin),
+          base(21, 'Competitor moves', 'Retail measurement panel (fictional)', 'Research', 'Retail measurement panel (fictional)', 'Warehouse', 'Weekly', 640, false, admin),
+          base(22, 'Competitor share estimates', 'Retail audit panel (fictional)', 'Research', 'Retail audit panel (fictional)', 'Warehouse', 'Weekly', 520, false, admin),
+          base(23, 'Brand health tracking', 'Brand tracking provider', 'Research', 'Brand tracking provider', 'Warehouse', 'Weekly', 2_800, false, admin),
+          base(24, 'Social mentions', 'Social listening platform', 'Research', 'Social listening platform', 'Warehouse', 'Hourly', 38_600, false, admin),
+          base(25, 'Social posts and engagement', 'Social networks', 'Ad platform', 'Social networks', 'Warehouse', 'Hourly', 12_700, false, admin),
+          base(26, 'Headless content', 'Contentful', 'Marketing automation', 'Contentful', 'Warehouse', 'Hourly', 5_300, false, admin),
+          base(27, 'Content delivery', 'Web and app channels', 'Marketing automation', 'Contentful', 'Web and app channels', 'Hourly', 9_100, false, admin),
+          base(28, 'Machine translation', 'Machine translation', 'Marketing automation', 'Machine translation', 'Warehouse', 'Hourly', 4_200, false, admin),
+          base(29, 'Product catalogue', 'Product catalogue', 'Commerce', 'Product catalogue', 'Warehouse', 'Daily', 1_250, false, admin),
+          base(30, 'People and roles', 'Workday', 'Warehouse', 'Workday', 'Warehouse', 'Daily', 980, false, admin),
         ]
       : []),
   ];

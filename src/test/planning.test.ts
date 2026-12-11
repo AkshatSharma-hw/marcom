@@ -13,6 +13,7 @@ import { createElement, useEffect, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { activeDemoPackId } from '@/lib/demoPack';
 import { getPackDB } from '@/data/seed';
+import { routablePeople } from '@/data/enterprise/access';
 import { campaignSpend } from '@/data/selectors/budgetSelectors';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { channelsForBrand, businessModelOf, getEnterpriseDB } from '@/data/enterprise';
@@ -89,9 +90,11 @@ import {
 import { exportCsv } from '@/lib/csv';
 import { fmtCurrency } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import PlanningPage from '@/pages/PlanningPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 vi.mock('@/lib/csv', () => ({ exportCsv: vi.fn() }));
@@ -1042,10 +1045,6 @@ describe('the planning page', () => {
     screen.getAllByText(name).map((e) => e.closest('li')).find(Boolean) as HTMLElement;
   const type = (id: string, value: string) =>
     fireEvent.change(document.getElementById(id) as HTMLElement, { target: { value } });
-  const pickOption = (id: string, option: RegExp) => {
-    fireEvent.keyDown(document.getElementById(id) as HTMLElement, { key: 'Enter' });
-    fireEvent.click(screen.getByRole('option', { name: option }));
-  };
 
   beforeAll(() => {
     class Observer {
@@ -1091,9 +1090,9 @@ describe('the planning page', () => {
     expect(screen.getByText('You have no drafts.')).toBeTruthy();
   });
 
-  it('FR-1.2.01: says that drafts do not sync, rather than implying they do', () => {
+  it('FR-1.2.01, XC-013: the page carries no demo note; the shell\'s "Demo data" line says changes stay in this browser', () => {
     mount('Content Manager');
-    expect(screen.getByText(/do not reach your other devices/)).toBeTruthy();
+    expect(screen.queryByText(/The demo has no backend/)).toBeNull();
   });
 
   it('FR-1.2.01: marks each required field with an asterisk', () => {
@@ -1275,9 +1274,10 @@ describe('the planning page', () => {
     click('Raise a change request');
     click('Send for approval');
     expect(screen.getByText('Give a reason for the change.')).toBeTruthy();
-    expect(screen.getByText('Name an approver.')).toBeTruthy();
+    /* Report R29: the rules set the approver; the dialog names them and offers no picker. */
+    expect(screen.getByTestId('chg-approver').textContent).toMatch(/Set by the rules/);
+    expect(screen.queryByRole('combobox', { name: 'Approver' })).toBeNull();
     type('chg-reason', 'Scope grew after the brief');
-    pickOption('chg-approver', /CMO/);
     click('Send for approval');
     expect(rowWith('CHG-003').textContent).toContain('Requested');
     expect(rowWith(target.name).textContent).toContain(fmtCurrency(target.planned));
@@ -1299,11 +1299,17 @@ describe('the planning page', () => {
       fireEvent.click(within(rowWith('CHG-003')).getByRole('button', { name: 'Pass to approver' }));
       confirmDecision('Approve');
     }
-    signInAs('CMO');
+    const ruled = JSON.parse(localStorage.getItem(`marcomm-store:${activeDemoPackId()}`) ?? '{}').data['planning.changeRequests']
+      .find((c: { id: string }) => c.id === 'CHG-003') as { approverStakeholderId: string };
+    const approver = routablePeople('default').find((p) => p.id === ruled.approverStakeholderId);
+    expect(approver).toBeDefined();
+    localStorage.setItem('marcomm-user', ruled.approverStakeholderId);
+    signInAs(approver?.role as AppRole);
     openTab('Annual plan');
     fireEvent.click(within(rowWith('CHG-003')).getByRole('button', { name: 'Approve' }));
     confirmDecision('Approve');
     expect(rowWith('CHG-003').textContent).toContain('Approved');
+    localStorage.removeItem('marcomm-user');
 
     signInAs(lead);
     openTab('Annual plan');
@@ -1405,9 +1411,14 @@ describe('the planning page', () => {
     type('budget-tolerance', '-1');
     click('Set');
     expect(screen.getByText('Enter a percentage from 0 to 25.')).toBeTruthy();
+    /* Report R27: 25% is proposed with a reason and decided by a second finance person, and a
+       closed month keeps the tolerance it closed on, so the failure stands. */
     type('budget-tolerance', '25');
     click('Set');
-    expect(screen.getByText(/Every line matches the extract/)).toBeTruthy();
+    fireEvent.change(within(screen.getByTestId('decision-confirm')).getByRole('textbox'), { target: { value: 'Feeds settle a week late now.' } });
+    fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Send for approval' }));
+    expect(screen.getByTestId('tolerance-pending')).toBeTruthy();
+    expect(screen.queryByText(/Every line matches the extract/)).toBeNull();
   });
 
   it('FR-1.2.06: one action opens a suggestion and attaches it, and it stays attached', () => {

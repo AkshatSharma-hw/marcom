@@ -57,8 +57,8 @@ import { Textarea } from "@/components/ui/textarea";
 
 import {
   DIMENSIONS, LISTENING_CHANNELS, LISTENING_LANGUAGES, LISTENING_WINDOW_DAYS, PERIOD_DAYS,
-  PERSONA_NOT_AVAILABLE_LABEL, QUERY_KINDS, ROUTED_TEAM, SENTIMENT_SERIES, SIMULATED_STEP_MINUTES,
-  TOTAL_SERIES, activeIncidentFor, buildEscalation, buildEscalationDelivery,
+  PERSONA_NOT_AVAILABLE_LABEL, QUERY_KINDS, ROUTED_TEAM, SENTIMENT_SERIES,
+  TOTAL_SERIES, activeIncidentFor, buildEscalation, buildEscalationDelivery, escalationWatchNotices, escalationWatcherIds,
   SHARED_QUERY_NOTE, buildRuleDelivery, buildSeries, buildWeeklySummary, canAnswerEscalation, canEditListening,
   canManageQuery, deleteQuery, isSharedQuery, linkedRulesLine, queryChangeRefusal,
   channelLabel, dailyRows, dashboardLink, deliveredWithinTarget, deliveryMinutes, draftFromQuery, draftFromRule,
@@ -474,7 +474,8 @@ interface DashboardProps {
 }
 
 function DashboardTab({ posts, queryId, onQueryChange, onGoToQueries }: DashboardProps) {
-  const { seed, db, escalations, deliveries, canEdit, scopedQueries } = useListening();
+  const { seed, db, role, escalations, deliveries, canEdit, scopedQueries } = useListening();
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const [period, setPeriod] = useState(LISTENING_WINDOW_DAYS);
   const [topicId, setTopicId] = useState("all");
   const [channel, setChannel] = useState("all");
@@ -524,6 +525,9 @@ function DashboardTab({ posts, queryId, onQueryChange, onGoToQueries }: Dashboar
     });
     escalations.createIn(record);
     deliveries.createIn(buildEscalationDelivery(nextId(deliveries.records, "LAD-"), record));
+    /* LIST-003: the crisis watcher of an incident brand hears of the new escalation. */
+    const actorId = db.stakeholders.find((s) => s.role === role)?.id ?? "";
+    escalationWatchNotices(record, routablePeople(), actorId).forEach((n) => notifications.createIn(n));
     toast.success(`Routed to ${ROUTED_TEAM.toLowerCase()} with a response timer`);
   };
 
@@ -538,7 +542,7 @@ function DashboardTab({ posts, queryId, onQueryChange, onGoToQueries }: Dashboar
     );
   }
 
-  const source = `Last ${period} days. Refreshed ${fmtDateShort(dates[dates.length - 1])}. Source: simulated.`;
+  const source = `Last ${period} days. Refreshed ${fmtDateShort(dates[dates.length - 1])}.`;
   const net = (kpis.netSentiment * 100).toFixed(1);
   const all = (label: string) => ({ value: "all", label });
   const filters = [
@@ -1620,17 +1624,12 @@ function EscalationCard({ escalation, linked = false }: { escalation: Escalation
     [seed.posts, escalation.postIds],
   );
   const owner = db.stakeholders.find((s) => s.id === escalation.ownerStakeholderId);
+  /* LIST-003: the incident's crisis watcher, named on the card beside the owner. */
+  const people = useMemo(() => routablePeople(), []);
+  const watchers = escalationWatcherIds(escalation, people).map((id) => people.find((p) => p.id === id)?.name ?? id);
   const actorName = db.stakeholders.find((s) => s.id === actorId)?.name ?? role;
   const [responding, setResponding] = useState(false);
   const answered = answeredLine(escalation);
-
-  const simulateTime = () => {
-    const clockOffsetMinutes = escalation.clockOffsetMinutes + SIMULATED_STEP_MINUTES;
-    escalations.updateIn(escalation.id, { clockOffsetMinutes });
-    if (timer.state === "inside" && responseTimer({ ...escalation, clockOffsetMinutes }).state === "breached") {
-      toast.error("Response target missed. The escalation owner has been notified.");
-    }
-  };
 
   return (
     <Card data-testid="escalation-card" data-row-id={escalation.id} className={cn(linked && "ring-2 ring-info")} aria-current={linked || undefined}>
@@ -1664,6 +1663,11 @@ function EscalationCard({ escalation, linked = false }: { escalation: Escalation
           <div>
             <div className="text-xs text-muted-foreground">Escalation owner</div>
             {owner?.name ?? escalation.ownerStakeholderId}
+            {watchers.length > 0 && (
+              <div className="mt-1 text-xs text-muted-foreground" data-testid="escalation-watcher">
+                Crisis watcher: {watchers.join(", ")}
+              </div>
+            )}
           </div>
           <div>
             <div className="text-xs text-muted-foreground">Opened</div>
@@ -1712,13 +1716,8 @@ function EscalationCard({ escalation, linked = false }: { escalation: Escalation
               }}
             />
           )}
-          {open && (canRespond || canEdit(escalation.brandIds)) && (
-            <Button size="sm" variant="outline" onClick={simulateTime}>
-              Simulate {SIMULATED_STEP_MINUTES} minutes passing
-            </Button>
-          )}
           {escalation.clockOffsetMinutes > 0 && (
-            <SimulatedChip>Timer moved on {fmtMinutes(escalation.clockOffsetMinutes)}</SimulatedChip>
+            <span className="text-xs text-muted-foreground">Timer moved on {fmtMinutes(escalation.clockOffsetMinutes)}</span>
           )}
           {canSeeNav(role, "governance") ? (
             <Link to="/governance" className="ml-auto text-sm text-info hover:underline">
@@ -1774,7 +1773,7 @@ function ListeningContent() {
 
       <div data-page-info className="flex items-center gap-2 text-xs text-muted-foreground">
         <SimulatedChip />
-        <span>Posts are seeded and no listening, Slack or Teams connector is live. Alerts write a local delivery record.</span>
+        <span>Alerts write a delivery record for each channel they go to.</span>
       </div>
       <ExternalSourcesStrip module="M3.4" />
 

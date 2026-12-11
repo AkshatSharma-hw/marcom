@@ -41,7 +41,7 @@ import {
   transitionBlockReason,
   validateCampaignDraft,
   type CampaignDraft,
-} from '@/pages/CampaignDetail';
+} from '@/lib/campaignRules';
 import { installPageStubs, mountPage } from './sweep/orgMount';
 
 /* The store picks its key when it loads, so Meridian must be running before any import. */

@@ -19,6 +19,7 @@
 
 import type { Notification, NotifKind } from '@/data/types';
 import { fmtDate, fmtDateShort } from '@/lib/format';
+import { notify } from '@/lib/notifyItem';
 import { narrowestHolder, type LeadReview } from './orgApproval';
 
 export const BRIEF_NOTICE_PREFIX = 'NTF-BRF-';
@@ -48,6 +49,7 @@ export const holderOf = <T extends Pick<Person, 'role' | 'brandIds'>>(role: stri
 /** WF-002 step 4. Who makes the creative for a brief: its brand's Creative Lead, Copywriter and Graphic Designer. */
 export const CREATIVE_TEAM_ROLES: readonly string[] = ['Creative Lead', 'Copywriter', 'Graphic Designer'];
 
+/* XC-001: every creative bell item is built by the shared builder. */
 const bell = (
   id: string,
   recipientStakeholderId: string,
@@ -55,18 +57,7 @@ const bell = (
   briefId: string,
   message: string,
   at: string,
-): Notification => ({
-  id,
-  recipientStakeholderId,
-  notifKind,
-  subjectEntity: 'Brief',
-  subjectId: briefId,
-  message,
-  read: false,
-  at,
-  createdAt: at,
-  updatedAt: at,
-});
+): Notification => notify({ id, to: recipientStakeholderId, kind: notifKind, subjectEntity: 'Brief', subjectId: briefId, message, at });
 
 const sentence = (text: string): string => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 

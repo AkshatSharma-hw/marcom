@@ -4,6 +4,8 @@
  */
 
 import { createElement as h, useEffect, type ReactNode } from 'react';
+
+import { CustomersControls } from '@/components/admin/DemoControls';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -132,10 +134,12 @@ import { exportCsv } from '@/lib/csv';
 import type { DemoPackId } from '@/lib/demoPack';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import CustomersPage from '@/pages/CustomersPage';
 import { QualityAlertWatcher } from '@/components/customers/QualityAlertWatcher';
-import { DataProvider, useAuditRecords, useCollection, type Collection } from '@/store/DataStore';
+import { useAuditRecords, useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 vi.mock('@/lib/csv', () => ({ exportCsv: vi.fn() }));
@@ -1182,7 +1186,7 @@ describe('the customer data page', { timeout: 40_000 }, () => {
           h(
             DataProvider,
             null,
-            h(ScopeProvider, null, h(TooltipProvider, null, h(QualityAlertWatcher), h(Probe), h(ScopeTo, { brandId, children: page }))),
+            h(ScopeProvider, null, h(TooltipProvider, null, h(QualityAlertWatcher), h(Probe), h(CustomersControls), h(ScopeTo, { brandId, children: page }))),
           ),
         ),
       ),
@@ -1356,7 +1360,9 @@ describe('the customer data page', { timeout: 40_000 }, () => {
       expect(within(rowFor('unmerge-log', closed.id)).getByText(/window has closed/)).toBeInTheDocument();
       expect(within(rowFor('unmerge-log', open.id)).getByRole('button', { name: 'Reverse' })).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('switch', { name: 'Show this log 31 days later' }));
+      /* ADMIN-002: the 31-days-later view is switched on from Administration > Demo controls. */
+      fireEvent.click(within(screen.getByRole('group', { name: 'Customer data' })).getByRole('switch', { name: 'Show the unmerge log 31 days later' }));
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Turn on' }));
       expect(within(rowFor('unmerge-log', open.id)).queryByRole('button', { name: 'Reverse' })).toBeNull();
       expect(view.merges?.records.find((m) => m.id === open.id)?.status).toBe('Active');
     });

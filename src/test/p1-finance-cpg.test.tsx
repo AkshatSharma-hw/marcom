@@ -99,14 +99,19 @@ describe('FIN-008 and FIN-017: the Finance Analyst reconciles and manages actual
 
   it('shows Run reconciliation, sets the tolerance and reloads actuals, with no link to /planning', async () => {
     mountPage(FinancePage, '/finance?tab=spend', signInAs('Finance Analyst', financeAnalyst.id));
-    expect(await screen.findByRole('button', { name: 'Run reconciliation (simulated)' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Run reconciliation' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Reload actuals in Planning/ })).toBeNull();
     expect(document.querySelector('a[href="/planning"]')).toBeNull();
 
     fireEvent.change(screen.getByLabelText('Tolerance (%)'), { target: { value: '2.5' } });
     fireEvent.click(within(screen.getByTestId('spend-actuals-controls')).getByRole('button', { name: 'Set' }));
-    await waitFor(() => expect(storedRows<PlanningSettings>('planning.settings')[0]?.tolerancePct).toBe(2.5));
-    expect(await screen.findByText('Tolerance 2.5%, set by finance.')).toBeInTheDocument();
+    /* Report R27: a tolerance change carries a reason and waits for a second finance person. */
+    const confirm = screen.getByTestId('decision-confirm');
+    fireEvent.change(within(confirm).getByRole('textbox'), { target: { value: 'Retailer feeds settle a week late.' } });
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Send for approval' }));
+    await waitFor(() => expect(storedRows<PlanningSettings>('planning.settings')[0]?.toleranceChanges?.[0]).toMatchObject({ pct: 2.5, status: 'Pending' }));
+    expect(storedRows<PlanningSettings>('planning.settings')[0]?.tolerancePct).toBe(1);
+    expect(screen.getByTestId('tolerance-pending')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reload actuals' }));
     await waitFor(() => expect(storedRows<SapSync>('planning.sapSyncs').some((s) => s.kind === 'Manual' && s.actorStakeholderId)).toBe(true));

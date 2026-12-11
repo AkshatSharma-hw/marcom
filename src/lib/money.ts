@@ -72,6 +72,16 @@ export function fmtMoneyIn(value: number, code: string, options: Intl.NumberForm
 }
 
 /**
+ * Report R05, R64. A shelf or list price the data states in its market's own currency
+ * ("₹199.00", "£6.99", "R$89.90", "$6.49"), read as stated and never converted: a price
+ * list is set per market, so a US price is a dollar price even in a company that reports
+ * in euros. Two decimals, as prices are written.
+ */
+export function fmtStatedPrice(value: number, code: string): string {
+  return new Intl.NumberFormat(localeOf(code), { style: "currency", currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+}
+
+/**
  * The symbol a figure stated in `code` reads with, for a column heading such as
  * "Committed (€)". A held figure reads in the reporting currency, so this follows the
  * company's configuration.

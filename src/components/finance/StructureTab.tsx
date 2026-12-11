@@ -17,7 +17,7 @@ import { isOwnDecision } from "@/data/enterprise/orgApproval";
 import { DecisionConfirm } from "@/components/marcomm/DecisionConfirm";
 import {
   BUDGET_CATEGORIES, RELEASED_LABEL, RELEASE_PENDING_LABEL, approvalBlockers, approveLine, brandPosition, defaultForecastRow,
-  OWN_LINE_REFUSAL, fmtAmount, lineBudget, lineFlags, releaseCancelledLine,
+  OWN_LINE_REFUSAL, fmtAmount, lineBudget, lineFlags, lineLimitBlock, releaseCancelledLine,
   type BudgetLine,
 } from "@/data/enterprise/finance";
 import { usePlanFlow } from "@/components/planning/usePlanFlow";
@@ -28,13 +28,17 @@ import { fmtPctValue } from "./labels";
 import { BrandCurrency, CategoryBadge, LineStatusBadge, Money, OpenRowButton } from "./shared";
 import type { FinanceEnv } from "./useFinanceEnv";
 
-const blockersOf = (env: FinanceEnv, line: BudgetLine): string[] =>
-  approvalBlockers(
+const blockersOf = (env: FinanceEnv, line: BudgetLine): string[] => {
+  const blockers = approvalBlockers(
     line,
     brandPosition(line.brandId, env.allocations.records, env.lines, env.allMoves),
     env.allMoves,
     env.currencyOfBrand(line.brandId),
   );
+  /* Report R24: above the approval limit the line waits on the CFO, and the row says so. */
+  const overLimit = line.status === "Approved" ? null : lineLimitBlock(line, env.role, env.allMoves, env.approvalLimit, env.currencyOfBrand(line.brandId));
+  return overLimit ? [...blockers, overLimit] : blockers;
+};
 
 function FlagCell({ env, line, onOpenTab }: { env: FinanceEnv; line: BudgetLine; onOpenTab: (tab: string) => void }) {
   const flags = lineFlags(line, env.sources);
@@ -80,6 +84,7 @@ export function StructureTab({ env, onOpenTab }: { env: FinanceEnv; onOpenTab: (
       position: brandPosition(line.brandId, env.allocations.records, env.lines, env.allMoves),
       moves: env.allMoves,
       currency: env.currencyOfBrand(line.brandId),
+      limit: env.approvalLimit,
     });
     if (result.ok === false) {
       toast.error(result.error);

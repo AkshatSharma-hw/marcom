@@ -65,6 +65,15 @@ export function AudiencesTab({ env }: { env: CustomersEnv }) {
     toast.success(`${audience.name} activated`);
   };
 
+  /* XC-005: the result is said, with what stops. */
+  const deactivate = (audience: CdpAudience) => {
+    env.audiences.updateIn(audience.id, { status: "Draft", activatedAt: undefined });
+    const stops = audience.destinationIds
+      .map((id) => env.connectors.records.find((c) => c.id === id)?.name ?? id)
+      .join(" and ");
+    toast.success(`${audience.name} deactivated${stops ? `: activation to ${stops} stops` : ""}`);
+  };
+
   const columns: Column<CdpAudience>[] = [
     {
       key: "name",
@@ -103,7 +112,7 @@ export function AudiencesTab({ env }: { env: CustomersEnv }) {
                 {a.status === "Draft" ? (
                   <Button size="sm" disabled={!check.allowed} aria-label={`Activate ${a.name}`} onClick={() => activate(a)}>Activate</Button>
                 ) : (
-                  <Button size="sm" variant="outline" onClick={() => env.audiences.updateIn(a.id, { status: "Draft", activatedAt: undefined })}>Deactivate</Button>
+                  <Button size="sm" variant="outline" onClick={() => deactivate(a)}>Deactivate</Button>
                 )}
               </div>
             )}

@@ -27,8 +27,9 @@ import {
   type MergeRecord,
 } from '@/data/enterprise/customers';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const seed = getCustomerDataSeed();
 

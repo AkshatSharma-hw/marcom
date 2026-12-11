@@ -12,10 +12,13 @@ import {
   CLAIM_HOLDS_COLLECTION, claimWithdrawalImpact, planClaimWithdrawal, type ClaimHold, type WithdrawalImpact,
 } from "@/data/enterprise/claimWithdrawal";
 import { BRIEF_COLLECTIONS, getCreativeSeed, type CreativeBrief } from "@/data/enterprise/creative";
-import { CLAIM_ROUTE_TEXT, claimStepLabel } from "@/data/enterprise/guardrailRequests";
+import { SOCIAL_COLLECTIONS, getSocialSeed, type SocialPost } from "@/data/enterprise/social";
+import {
+  CLAIM_ROUTE_TEXT, applicabilityChangeBlock, claimChangeRequest, claimStepLabel, renewalRequestBlock,
+} from "@/data/enterprise/guardrailRequests";
 import { getSeedDB } from "@/data/seed";
 import type { ChannelExecution, Communication, Content } from "@/data/types";
-import { useCollection } from "@/store/DataStore";
+import { nextId, useCollection } from "@/store/DataStore";
 import {
   BLANK_ASSET_CLAIMS, GUARDRAILS_COLLECTIONS, assetInScope, canApproveClaim, canChangeClaim, canEditRule, canEditStudy, canManageClaims,
   canProposeClaim, canSetWeights, canSubmitAsset, checkAsset, claimInScope, getGuardrailsSeed, inBrandScope,
@@ -34,6 +37,7 @@ import { useScope } from "@/lib/scope";
 import { useBrandHealth } from "./useBrandHealth";
 import { useClaimRequests } from "./useClaimRequests";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export const hasErrors = (errors: DraftErrors): boolean => Object.values(errors).some(Boolean);
 
@@ -42,7 +46,7 @@ export function useGuardrailsEnv() {
   const seed = getGuardrailsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<GuardrailScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -63,10 +67,12 @@ export function useGuardrailsEnv() {
   const communications = useHeldCollection<Communication>("communications", getSeedDB().communications);
   const executions = useHeldCollection<ChannelExecution>("channelExecutions", getSeedDB().channelExecutions);
   const registerAssets = useHeldCollection<ManagedAsset>(CREATIVE_COLLECTIONS.assets, getChannelCreativeSeed().assets);
+  /* R48: posts whose copy repeats a withdrawn claim are held too. */
+  const posts = useHeldCollection<SocialPost>(SOCIAL_COLLECTIONS.posts, getSocialSeed().posts);
   /* Not held: holds reach people whatever they hold. */
   const holds = useCollection<ClaimHold>(CLAIM_HOLDS_COLLECTION, []);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? db.stakeholders[0].id;
   const myBrandIds = useMemo(() => me?.brandIds ?? [], [me]);
   const allowed = useMemo(() => scopedBrandIds(scope, db.campaigns), [scope, db.campaigns]);
@@ -105,9 +111,11 @@ export function useGuardrailsEnv() {
     contents: contents.records,
     communications: communications.records,
     assets: [...registerAssets.records, ...assetClaims.records],
+    posts: posts.records,
   };
   /** Everything carrying the claim, as the withdraw confirm lists it. */
-  const withdrawalImpact = (claimId: string): WithdrawalImpact => claimWithdrawalImpact(claimId, withdrawalRecords);
+  const withdrawalImpact = (claimId: string): WithdrawalImpact =>
+    claimWithdrawalImpact(claimId, withdrawalRecords, claims.records.find((c) => c.id === claimId)?.wording ?? "");
 
   /** GRD-007. Null once withdrawn and everything carrying the claim is held. Otherwise why not. */
   const withdrawClaim = (claim: ClaimRecord, reason: string): string | null => {
@@ -124,6 +132,9 @@ export function useGuardrailsEnv() {
     for (const { id, patch } of plan.contentPatches) contents.updateIn(id, patch);
     for (const { id, patch } of plan.communicationPatches) communications.updateIn(id, patch);
     for (const id of plan.executionIds) executions.updateIn(id, { status: "draft", updatedAt: DEMO_NOW_ISO });
+    /* R48: approved assets listing the claim and live posts repeating it are held. */
+    for (const { id, patch } of plan.assetPatches) registerAssets.updateIn(id, patch);
+    for (const { id, patch } of plan.postPatches) posts.updateIn(id, patch);
     /* A claim withdrawn, renewed and withdrawn again replaces its earlier hold and notice. */
     for (const hold of plan.holds) {
       if (holds.records.some((h) => h.id === hold.id)) holds.updateIn(hold.id, hold);
@@ -131,6 +142,25 @@ export function useGuardrailsEnv() {
     }
     claimFlow.notify(plan.notices);
     return null;
+  };
+
+  /**
+   * R15 and R47. Where a claim applies, and a renewal, change only through the signers: each
+   * raises a request on the claim route. Returns the new request id, or why it was refused.
+   */
+  const raiseChange = (
+    claim: ClaimRecord,
+    kind: "Applicability" | "Renewal",
+    change: { markets?: string[]; personaIds?: string[]; expiresOn?: string; reason?: string },
+  ): { ok: true; id: string } | { ok: false; error: string } => {
+    const actor = { id: actorId, role, brandIds: myBrandIds };
+    const blocked = kind === "Renewal"
+      ? renewalRequestBlock(claim, { expiresOn: change.expiresOn ?? "", reason: change.reason ?? "" }, actor, requests.records)
+      : applicabilityChangeBlock(claim, { markets: change.markets ?? [], personaIds: change.personaIds ?? [] }, actor, requests.records);
+    if (blocked) return { ok: false, error: blocked };
+    const id = nextId(requests.records, "CRQ-");
+    claimFlow.raise({ ...claimChangeRequest(claim, kind, change, actor, edb), id });
+    return { ok: true, id };
   };
 
   /* GRD-014: the proof as a signer reads it on this page, never by navigating away. */
@@ -186,6 +216,7 @@ export function useGuardrailsEnv() {
     scopedRules, scopedClaims, scopedRequests, scopedAssets, tiles,
     overlayFor, checkOf, personaOptionsFor, marketOptions, withdrawalImpact, withdrawClaim, proofOf, proofAttachedBy,
     raiseClaim: claimFlow.raise,
+    raiseChange,
     notify: claimFlow.notify,
     decideClaim: claimFlow.decide,
     brandName, marketName, marketCode, personaName, personName, productName, segmentName,

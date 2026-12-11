@@ -114,7 +114,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     rights: withExport({
       ...VP_READS, planning: "VA", budget: "V", finance: "V", channels: "VA", connectors: "V", execution: "V", campaigns: "V", dam: "V", assets: "V",
       calendar: "V", events: "V", performance: "V", scorecard: "V", approvals: "VA", approvalgov: "V", aicontext: "VA",
-      companydata: "V",
+      /* Report R58: reads the retailer accounts of its brands. R61: reads the retailer and marketplace feeds. */
+      companydata: "V", accounts: "V", commerce: "V",
     }),
     limits: ["No moves between brands."],
   },
@@ -128,7 +129,11 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     rights: withExport({
       ...VP_READS, architecture: "VEA", guardrails: "VA", creative: "VA", dam: "V", assets: "V", market: "V", research: "V", personas: "V", rulebook: "V", campaigns: "V",
       execution: "V", budget: "V", performance: "V", scorecard: "V", approvals: "VA", approvalgov: "V", aicontext: "VA",
-      companydata: "V",
+      /* LRN-004: drafts playbooks for its brands and approves the brand teams' drafts. */
+      learning: "VCA",
+      /* Report R05, R64: pricing goes to the VP of Brand, who raises and decides price, pack and SKU
+         changes (src/data/enterprise/priceChange.ts) on the price list and the marketplace catalogue. */
+      companydata: "VCA", commerce: "VA",
     }),
     proposed: ["guardrails"],
     limits: ["Architecture changes also need the CMO.", "No moves between brands."],
@@ -143,7 +148,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     rights: withExport({
       ...VP_READS, channels: "VA", dxp: "VA", social: "VA", adtech: "VA", attribution: "V", listening: "V", campaigns: "V", execution: "V", budget: "V",
       performance: "V", scorecard: "V", approvals: "VA", approvalgov: "V", aicontext: "VA",
-      companydata: "V",
+      /* Report R61: e-commerce is digital, so its VP reads the storefront and marketplace feeds. */
+      companydata: "V", commerce: "V",
     }),
     limits: ["No moves between brands."],
   },
@@ -219,7 +225,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     scopeText: "Assigned stores.",
     plan: "retailRegion",
     assignment: "Stores",
-    rights: { execution: "VCE", campaigns: "V", planning: "VS", events: "V", calendar: "V", approvals: "V" },
+    /* EVT-001: creates and edits the events in its stores, and runs their run of show. */
+    rights: { execution: "VCE", campaigns: "V", planning: "VS", events: "VCE", calendar: "V", approvals: "V" },
     limits: ["Submits event budget requests; does not approve them."],
   },
   {
@@ -267,6 +274,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     seesBudget: true,
     /* CAMP-009: campaigns C is granted here, not through execution, so the Brand Manager
        still opens campaigns on its brand once the follow below stops carrying create. */
+    /* Report R64: its pricing goes to the VP of Brand, who raises the price list change. Company data
+       stays closed to it: the data set is every brand's, and SC-04 keeps a one-brand reader to its own. */
     rights: { creative: "VCE", channels: "VCE", execution: "VCE", campaigns: "VC", planning: "VSA", budget: "V", approvals: "VA" },
     proposed: ["creative"],
     limits: ["Claims and pricing go to the VP of Brand."],
@@ -311,7 +320,9 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     fn: "Brand strategy",
     scopeText: "Assigned brands.",
     plan: "twoBrands",
-    rights: { creative: "VA", dam: "VA", assets: "V", guardrails: "VA", approvals: "VA" },
+    /* EXEC-004: execution V. The lead opens the task board to follow and hand on its reports'
+       tasks (Copywriter, Graphic Designer, Multimedia Specialist); it edits no campaign plan. */
+    rights: { creative: "VA", dam: "VA", assets: "V", guardrails: "VA", approvals: "VA", execution: "V" },
     /* GRD-011 (Assumption, as the fix list proposes): guardrails approve is the claim signature
        only; the Creative Lead edits no rule. CRE-003: on creative it adds and edits concepts on
        its brands' briefs, never the brief itself (canWorkOnConcepts in creative.ts). */
@@ -324,7 +335,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     fn: "Brand strategy",
     scopeText: "Assigned brand.",
     plan: "oneBrand",
-    rights: { creative: "VCES", approvals: "V" },
+    /* Report R61: a copy role writes its copy in Content studio; review stays the content route's. */
+    rights: { creative: "VCES", content: "VE", approvals: "V" },
     limits: ["Cannot approve."],
   },
   {
@@ -439,7 +451,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     plan: "twoBrands",
     assignment: "Social accounts",
     /* SOC-013 (decided): reads the claim library and brand rules (guardrails) and the asset library (dam). */
-    rights: { social: "VCES", approvals: "V", guardrails: "V", dam: "V" },
+    /* Report R61: a copy role writes its copy in Content studio; review stays the content route's. */
+    rights: { social: "VCES", content: "VE", approvals: "V", guardrails: "V", dam: "V" },
     limits: ["Cannot publish."],
   },
   {
@@ -501,7 +514,8 @@ export const ORG_STRUCTURE: readonly OrgRoleDefinition[] = [
     scopeText: "Enterprise events.",
     plan: "enterprise",
     seesBudget: true,
-    rights: { connectors: "VCE", planning: "VA", budget: "V", events: "V", calendar: "V", approvals: "VA" },
+    /* EVT-001: Meridian's Trade Events Manager creates and edits events and their run of show. */
+    rights: { connectors: "VCE", planning: "VA", budget: "V", events: "VCE", calendar: "V", approvals: "VA" },
     limits: ["Approves enterprise event budget lines only."],
   },
   {

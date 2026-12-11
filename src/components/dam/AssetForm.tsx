@@ -17,12 +17,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { missingAssetMetadata } from "@/data/enterprise/channelCreative";
 import { mediaTypeOfFilename } from "@/data/enterprise/assetRegister";
 import {
-  MEDIA_TYPES, assetKindsFor, contentFromDraft, emptyAssetDraft, validateAssetDraft,
-  type AssetDraft, type AssetKind,
+  ASPECT_RATIOS, MEDIA_TYPES, PACK_SIZE_UNITS, assetKindsFor, contentFromDraft, emptyAssetDraft, hasRunningTime, isPackagingKind,
+  validateAssetDraft, type AssetDraft, type AssetKind, type PackSizeUnit,
 } from "@/data/enterprise/dam";
 import {
   USAGE_TAGS, claimBlockMessage, claimStatusOf, claimsForBrand, pickClaim,
@@ -100,6 +101,56 @@ function channelChoices(env: DamEnv, draft: Pick<AssetDraft, 'brandId' | 'channe
   return [...offered, ...kept];
 }
 
+export type PackDraft = Pick<AssetDraft, "kind" | "gtin" | "packSizeAmount" | "packSizeUnit">;
+
+/**
+ * Packaging artwork: the pack's GTIN and net content. Required for a packaging type, optional
+ * for any other. Both upload dialogs (/dam and /assets) use it, with `validateAssetDraft`'s rules.
+ */
+export function PackFields({ draft, onChange, errors }: {
+  draft: PackDraft;
+  onChange: (patch: Partial<PackDraft>) => void;
+  errors: DraftErrors;
+}) {
+  const packaging = isPackagingKind(draft.kind);
+  return (
+    <div className="grid gap-3 sm:grid-cols-2" data-testid="dam-pack-fields">
+      <Field
+        id="dam-gtin"
+        label="GTIN"
+        error={errors.gtin}
+        hint={packaging ? "Required for packaging artwork. 8, 12, 13 or 14 digits, with the check digit." : "Optional for this type. 8, 12, 13 or 14 digits."}
+      >
+        <Input id="dam-gtin" inputMode="numeric" value={draft.gtin} onChange={(e) => onChange({ gtin: e.target.value })} />
+      </Field>
+      <Field
+        id="dam-pack-size"
+        label="Pack size"
+        error={errors.packSize}
+        hint={packaging ? "Required for packaging artwork. The net content, for example 750 ml." : "Optional for this type."}
+      >
+        <div className="flex gap-2">
+          <Input
+            id="dam-pack-size"
+            inputMode="decimal"
+            className="flex-1"
+            value={draft.packSizeAmount}
+            onChange={(e) => onChange({ packSizeAmount: e.target.value })}
+          />
+          <Select value={draft.packSizeUnit} onValueChange={(unit) => onChange({ packSizeUnit: unit as PackSizeUnit })}>
+            <SelectTrigger className="w-28" aria-label="Pack size unit">
+              <SelectValue placeholder="Unit" />
+            </SelectTrigger>
+            <SelectContent>
+              {PACK_SIZE_UNITS.map((unit) => <SelectItem key={unit} value={unit}>{unit}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+      </Field>
+    </div>
+  );
+}
+
 export function AssetFields(props: AssetFieldsProps) {
   const { env, draft, onChange, errors, claimError, onClaimBlocked, isUpload } = props;
   const kinds = assetKindsFor(env.modelOf(draft.brandId));
@@ -144,6 +195,7 @@ export function AssetFields(props: AssetFieldsProps) {
           />
         )}
       </div>
+      <PackFields draft={draft} onChange={onChange} errors={errors} />
       <div className="grid gap-3 sm:grid-cols-2">
         <CheckList label="Market" options={env.marketOptions} selected={draft.markets} onChange={(markets) => onChange({ markets })} />
         <CheckList
@@ -177,10 +229,35 @@ export function AssetFields(props: AssetFieldsProps) {
         <Field id="dam-rights" label="Usage rights">
           <Input id="dam-rights" value={draft.usageRights} onChange={(e) => onChange({ usageRights: e.target.value })} />
         </Field>
-        <Field id="dam-expiry" label="Expiry date" error={errors.expiryDate} hint="With no date, the asset is not published to channels.">
+        <Field id="dam-expiry" label="Expiry date" error={errors.expiryDate} hint="The date the rights end. With no date, the asset is not published to channels.">
           <Input id="dam-expiry" type="date" value={draft.expiryDate} onChange={(e) => onChange({ expiryDate: e.target.value })} />
         </Field>
       </div>
+      {/* DAM-005: usage rights as fields, so they can be checked rather than read. */}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field id="dam-rights-holder" label="Rights holder" hint="Who granted the rights.">
+          <Input id="dam-rights-holder" value={draft.rightsHolder} onChange={(e) => onChange({ rightsHolder: e.target.value })} />
+        </Field>
+        <Field id="dam-rights-territory" label="Territory" hint="Where the rights apply.">
+          <Input id="dam-rights-territory" value={draft.rightsTerritory} onChange={(e) => onChange({ rightsTerritory: e.target.value })} />
+        </Field>
+        <Field id="dam-rights-start" label="Rights start date" error={errors.rightsStart}>
+          <Input id="dam-rights-start" type="date" value={draft.rightsStart} onChange={(e) => onChange({ rightsStart: e.target.value })} />
+        </Field>
+      </div>
+      {hasRunningTime(draft.mediaType) && (
+        <div className="grid gap-3 sm:grid-cols-2" data-testid="dam-running-time">
+          <Field id="dam-duration" label="Duration" error={errors.duration} hint="Minutes and seconds, for example 0:30.">
+            <Input id="dam-duration" value={draft.duration} placeholder="0:30" onChange={(e) => onChange({ duration: e.target.value })} />
+          </Field>
+          <CheckList
+            label="Aspect ratio"
+            options={ASPECT_RATIOS.map((ratio) => ({ value: ratio, label: ratio }))}
+            selected={draft.aspectRatios}
+            onChange={(aspectRatios) => onChange({ aspectRatios })}
+          />
+        </div>
+      )}
       <CheckList label="Persona tags" options={env.personaOptionsFor(draft.brandId)} selected={draft.personaIds} onChange={(personaIds) => onChange({ personaIds })} />
       <Field id="dam-tags" label="Tags" hint="Comma separated.">
         <Input id="dam-tags" value={draft.tagText} onChange={(e) => onChange({ tagText: e.target.value })} />

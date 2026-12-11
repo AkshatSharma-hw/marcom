@@ -1,7 +1,7 @@
 /** The module's shared reads and rights, built once and handed to each tab. */
 
 import { CUSTOMER_COLLECTIONS, getCustomersSeed, graphConsent, type MergeRecord } from "@/data/enterprise/customers";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
 import { getAccountsSeed } from "@/data/enterprise/accounts";
 import { businessModelOf, getEnterpriseDB, showsAccounts } from "@/data/enterprise";
@@ -21,20 +21,36 @@ import { useLiveDB, useHeldCollection, useHeldSeed } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /* M2.2 and the other gates write this log. This module only reads it, so its
    seed history is merged for display and never stored here. */
 const NO_LIVE_ENTRIES: EnforcementLogEntry[] = [];
+
+/** ADMIN-002. The privacy timers' clock: one shared row, moved only from the Admin demo panel. */
+export const PRIVACY_CLOCK_COLLECTION = "privacy.clock";
+const PRIVACY_CLOCK_ID = "PRIVACY-CLOCK";
+interface PrivacyClockRow {
+  id: string;
+  dayOffset: number;
+}
+const PRIVACY_CLOCK_SEED: PrivacyClockRow[] = [{ id: PRIVACY_CLOCK_ID, dayOffset: 0 }];
 
 export function usePrivacyEnv() {
   const customer = getCustomerDataSeed();
   const seed = getPrivacySeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
-  const [dayOffset, setDayOffset] = useState(0);
+  /* ADMIN-002: the privacy clock is shared, moved from Administration > Demo controls only. */
+  const clockRows = useHeldCollection<PrivacyClockRow>(PRIVACY_CLOCK_COLLECTION, PRIVACY_CLOCK_SEED);
+  const dayOffset = clockRows.records[0]?.dayOffset ?? 0;
   const clock = useMemo(() => privacyClock(dayOffset), [dayOffset]);
+  const setDayOffset = (next: number) => {
+    if (clockRows.records[0]) clockRows.updateIn(PRIVACY_CLOCK_ID, { dayOffset: next });
+    else clockRows.createIn({ id: PRIVACY_CLOCK_ID, dayOffset: next });
+  };
 
   const individuals = useHeldCollection<Individual>(DATA_COLLECTIONS.individuals, customer.individuals);
   const relationships = useHeldCollection<BrandRelationship>(DATA_COLLECTIONS.relationships, customer.relationships);
@@ -122,7 +138,7 @@ export function usePrivacyEnv() {
     [consent],
   );
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
 
   return {
     seed, db, role, clock, input, names, brandIds, marketIds, coverage, tiles, me,
@@ -133,7 +149,7 @@ export function usePrivacyEnv() {
     scopeLabel: scopeText({ brandId, businessUnitId, regionId }, db),
     /* SC-01: market rules are a B2B matter, so a B2C-only view does not show them. */
     showsB2b: brandIds.some((id) => showsAccounts(businessModelOf(id, edb))),
-    advanceDay: () => setDayOffset((d) => d + 1),
+    advanceDay: () => setDayOffset(dayOffset + 1),
     resetClock: () => setDayOffset(0),
   };
 }

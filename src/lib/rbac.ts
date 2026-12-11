@@ -18,7 +18,8 @@ import React, {
 // stakeholders directly showed Aureon people's names over another pack's
 // data — the signed-in name and every record owner disagreed on screen.
 // `identityOf` also resolves the on-ground people the access overlay adds.
-import { identityOf, personTitleOf, titleOf } from "@/data/enterprise/accessUsers";
+import { everyone, identityOf, personTitleOf, titleOf } from "@/data/enterprise/accessUsers";
+import { clearSession, identityChecksEnforced, readSession, writeSession } from "@/lib/signInSession";
 import {
   EXPORT_DENIED_ROLES,
   MODULE_RIGHTS,
@@ -518,6 +519,39 @@ export function canDo(
   return orgRoleHas(role, navKey, ACTION_CODES[action]);
 }
 
+/** ACCESS-009. The role matrix's tiles: how many of the modules a role opens it may act on. */
+export interface RoleMatrixCounts {
+  opened: number;
+  denied: number;
+  createOrEdit: number;
+  approve: number;
+  export: number;
+  /** A head of function (a VP) with nothing to create or edit: it approves, its team does the work. */
+  approvesOnly: boolean;
+}
+
+/**
+ * ACCESS-009. The tiles count modules through `canDo`, the same answer the pages' buttons
+ * get (the export button asks it directly; access.test.ts holds every create, edit and
+ * approve cell equal to the module's own rule), so a count is the buttons the role gets.
+ */
+export function roleMatrixCounts(role: AppRole, overrides: readonly MatrixOverride[] = []): RoleMatrixCounts {
+  const opened = NAV_KEYS.filter((key) => canSeeNav(role, key));
+  const holding = (...actions: MatrixAction[]) =>
+    opened.filter((key) => actions.some((action) => canDo(role, key, action, overrides))).length;
+  const createOrEdit = holding("create", "edit");
+  const approve = holding("approve");
+  const row = orgRoleOf(role);
+  return {
+    opened: opened.length,
+    denied: NAV_KEYS.length - opened.length,
+    createOrEdit,
+    approve,
+    export: holding("export"),
+    approvesOnly: row?.fn === "Executive leadership" && row.reportsTo !== null && createOrEdit === 0 && approve > 0,
+  };
+}
+
 /** All nav keys visible to a role, in canonical order. */
 export function visibleNavKeys(role: AppRole): NavKey[] {
   return NAV_KEYS.filter((key) => canSeeNav(role, key));
@@ -658,6 +692,9 @@ export interface ViewAsSession {
   /** The person being viewed. */
   name: string;
   reason: string;
+  /** R16. The role and person being viewed, so a reload reads them from here, not from a role key anyone can edit. */
+  targetRole?: AppRole;
+  targetUserId?: string;
 }
 
 interface RoleContextValue {
@@ -680,6 +717,8 @@ interface RoleContextValue {
   startViewAs: (target: { role: AppRole; userId?: string }, reason: string) => boolean;
   /** ACCESS-001. Closes the view and returns to the Platform Admin. */
   exitViewAs: () => void;
+  /** R17. Ends the sign-in on this device. The caller sends the person to /login. */
+  signOut: () => void;
 }
 
 const RoleContext = createContext<RoleContextValue | undefined>(undefined);
@@ -694,7 +733,9 @@ function isAppRole(value: unknown): value is AppRole {
  */
 export function hasSavedIdentity(storage: Pick<Storage, "getItem"> | undefined = safeStorage()): boolean {
   try {
-    return isAppRole(storage?.getItem(STORAGE_KEY));
+    if (!isAppRole(storage?.getItem(STORAGE_KEY))) return false;
+    /* R16: where sign-in is enforced, a role key alone is not a sign-in. */
+    return !identityChecksEnforced() || resolveStoredIdentity(storage).role !== null;
   } catch {
     return false;
   }
@@ -705,24 +746,6 @@ function safeStorage(): Storage | undefined {
     return typeof localStorage === "undefined" ? undefined : localStorage;
   } catch {
     return undefined;
-  }
-}
-
-function loadInitialRole(): AppRole | null {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (isAppRole(saved)) return saved;
-  } catch {
-    /* storage unavailable — nobody is signed in */
-  }
-  return null;
-}
-
-function loadInitialUser(): string | null {
-  try {
-    return localStorage.getItem(USER_STORAGE_KEY);
-  } catch {
-    return null;
   }
 }
 
@@ -737,18 +760,116 @@ function parseViewAs(value: string | null): ViewAsSession | null {
       adminName: typeof v.adminName === "string" ? v.adminName : "Platform Admin",
       name: v.name,
       reason: v.reason,
+      targetRole: isAppRole(v.targetRole) ? v.targetRole : undefined,
+      targetUserId: typeof v.targetUserId === "string" ? v.targetUserId : undefined,
     };
   } catch {
     return null;
   }
 }
 
-function loadInitialViewAs(): ViewAsSession | null {
-  try {
-    return parseViewAs(localStorage.getItem(VIEW_AS_STORAGE_KEY));
-  } catch {
-    return null;
+/** Who this browser is signed in as, read from storage. */
+export interface StoredIdentity {
+  role: AppRole | null;
+  userId: string | null;
+  viewAs: ViewAsSession | null;
+  /** True when storage disagreed with the sign-in and has to be rewritten (or cleared). */
+  repaired: boolean;
+}
+
+const SIGNED_OUT_IDENTITY: StoredIdentity = { role: null, userId: null, viewAs: null, repaired: false };
+
+/**
+ * Testing report R16. The identity a reload starts from.
+ *
+ * Where sign-in is enforced (the production build, see `identityChecksEnforced`), the
+ * sealed sign-in record the picker wrote names the person, and the role is that
+ * person's own: a `marcomm-role` or `marcomm-user` edited afterwards is repaired, not
+ * obeyed. A "View as" is honoured only when the signed-in person is the Platform Admin
+ * who opened it. A broken seal, a record naming nobody, or a role key with no sign-in
+ * behind it all sign the browser out.
+ *
+ * Elsewhere (development and the test runner) the stored role is read as it is, which
+ * is how the suites name their identity.
+ */
+export function resolveStoredIdentity(
+  storage: Pick<Storage, "getItem"> | undefined = safeStorage(),
+  pack: DemoPackId = activeDemoPackId(),
+  enforced: boolean = identityChecksEnforced(),
+): StoredIdentity {
+  const read = (key: string): string | null => {
+    try {
+      return storage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const rawRole = read(STORAGE_KEY);
+  const storedRole = isAppRole(rawRole) ? rawRole : null;
+  const storedUser = read(USER_STORAGE_KEY);
+  const viewAs = parseViewAs(read(VIEW_AS_STORAGE_KEY));
+  if (!enforced) return { role: storedRole, userId: storedUser, viewAs, repaired: false };
+
+  const session = readSession(storage, pack);
+  const anythingStored = rawRole !== null || storedUser !== null || viewAs !== null;
+  if (session.state !== "valid") {
+    return { ...SIGNED_OUT_IDENTITY, repaired: anythingStored || session.state === "invalid" };
   }
+  const person = everyone(pack).find((p) => p.id === session.userId);
+  if (!person || person.role !== session.role || !isAppRole(person.role)) return { ...SIGNED_OUT_IDENTITY, repaired: true };
+
+  if (viewAs) {
+    const target = viewAs.targetRole;
+    const ownView =
+      person.role === "Platform Admin" && (viewAs.adminUserId === undefined || viewAs.adminUserId === person.id);
+    if (ownView && target) {
+      const userId = viewAs.targetUserId ?? null;
+      return {
+        role: target,
+        userId,
+        viewAs: { ...viewAs, adminRole: "Platform Admin", adminUserId: person.id, adminName: person.name },
+        repaired: storedRole !== target || storedUser !== userId,
+      };
+    }
+    /* A view the signed-in person could not have opened is dropped. */
+    return { role: person.role, userId: person.id, viewAs: null, repaired: true };
+  }
+  return {
+    role: person.role,
+    userId: person.id,
+    viewAs: null,
+    repaired: storedRole !== person.role || storedUser !== person.id,
+  };
+}
+
+/** Rewrites storage to match a repaired identity, or clears it for a signed-out one. */
+function writeBack(identity: StoredIdentity) {
+  if (!identity.repaired) return;
+  try {
+    if (identity.role === null) {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(USER_STORAGE_KEY);
+      localStorage.removeItem(VIEW_AS_STORAGE_KEY);
+      clearSession(localStorage);
+      return;
+    }
+    saveIdentity(identity.role, identity.userId);
+    if (!identity.viewAs) localStorage.removeItem(VIEW_AS_STORAGE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function loadInitialIdentity(): StoredIdentity {
+  const identity = resolveStoredIdentity();
+  writeBack(identity);
+  return identity;
+}
+
+/** R16. The sealed record of who signed in, read back on every reload. */
+function saveSignIn(role: AppRole, userId: string | null | undefined) {
+  const person = identityOf(role, userId);
+  if (person) writeSession(safeStorage(), { userId: person.id, role });
 }
 
 function saveIdentity(role: AppRole, userId: string | null | undefined) {
@@ -762,9 +883,10 @@ function saveIdentity(role: AppRole, userId: string | null | undefined) {
 }
 
 export function RoleProvider({ children }: { children: ReactNode }) {
-  const [savedRole, setSavedRole] = useState<AppRole | null>(loadInitialRole);
-  const [storedUser, setStoredUser] = useState<string | null>(loadInitialUser);
-  const [viewingAs, setViewingAs] = useState<ViewAsSession | null>(loadInitialViewAs);
+  const [initial] = useState(loadInitialIdentity);
+  const [savedRole, setSavedRole] = useState<AppRole | null>(initial.role);
+  const [storedUser, setStoredUser] = useState<string | null>(initial.userId);
+  const [viewingAs, setViewingAs] = useState<ViewAsSession | null>(initial.viewAs);
   const [loginSeq, setLoginSeq] = useState(1);
   const role = savedRole ?? SIGNED_OUT_ROLE;
 
@@ -780,6 +902,24 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       /* storage unavailable */
     }
     saveIdentity(next, userId);
+    saveSignIn(next, userId);
+  }, []);
+
+  /* R17. Sign out: the identity, any "View as" and the sealed sign-in all go, so the
+     next page is the sign-in page. */
+  const signOut = useCallback(() => {
+    setSavedRole(null);
+    setStoredUser(null);
+    setViewingAs(null);
+    setLoginSeq((seq) => seq + 1);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(USER_STORAGE_KEY);
+      localStorage.removeItem(VIEW_AS_STORAGE_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+    clearSession(safeStorage());
   }, []);
 
   const startViewAs = useCallback(
@@ -792,6 +932,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         adminName: demoUserOf(savedRole, storedUser).name,
         name: demoUserOf(target.role, target.userId ?? null).name,
         reason: reason.trim(),
+        targetRole: target.role,
+        targetUserId: target.userId,
       };
       setSavedRole(target.role);
       setStoredUser(target.userId ?? null);
@@ -824,8 +966,9 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       viewingAs,
       startViewAs,
       exitViewAs,
+      signOut,
     }),
-    [role, setRole, storedUser, loginSeq, savedRole, viewingAs, startViewAs, exitViewAs]
+    [role, setRole, storedUser, loginSeq, savedRole, viewingAs, startViewAs, exitViewAs, signOut]
   );
 
   return React.createElement(RoleContext.Provider, { value }, children);

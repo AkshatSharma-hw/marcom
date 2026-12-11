@@ -354,13 +354,14 @@ describe('DAM-002: approve with an open conflict asks for a reason; reviewers se
     expect(refused.ok).toBe(false);
     expect(refused.ok === false && refused.error).toMatch(/^Approve with 1 open conflict\? State why\./);
     const signed = decideAssetReview(review, ast21, 'Approved', lead, 'Persona fit confirmed with Legal', '2026-10-31T10:00:00.000Z');
-    expect(signed).toMatchObject({ ok: true, released: false, waitingOn: ['VP of Brand'] });
+    /* Report R06: a claim conflict waits on Claims Counsel too. */
+    expect(signed).toMatchObject({ ok: true, released: false, waitingOn: ['VP of Brand', 'Legal/Compliance Reviewer'] });
     if (signed.ok === false) return;
     expect(signed.patch.signOffs).toEqual([
       { role: 'Creative Lead', stakeholderId: 'STK-O17', on: '2026-10-31T10:00:00.000Z', note: 'Persona fit confirmed with Legal' },
     ]);
     expect(signedLine({ ...review, ...signed.patch }, (id) => person(id).name)).toBe(
-      'Signed by Creative Lead, Enterprise Marketing, Oct 31 · waiting on VP of Brand',
+      'Signed by Creative Lead, Enterprise Marketing, Oct 31 · waiting on VP of Brand and Claims Counsel',
     );
     /* Sending back needs no conflict reason: it already needs its own note. */
     expect(decideAssetReview(review, ast21, 'Sent back', lead, 'Wrong persona').ok).toBe(true);
@@ -392,6 +393,6 @@ describe('DAM-002: approve with an open conflict asks for a reason; reviewers se
         expect.objectContaining({ stakeholderId: 'STK-O17', note: 'Persona fit confirmed with Legal' }),
       ]),
     );
-    expect(await screen.findByText('Signed by Creative Lead, Enterprise Marketing, Oct 31 · waiting on VP of Brand')).toBeInTheDocument();
+    expect(await screen.findByText('Signed by Creative Lead, Enterprise Marketing, Oct 31 · waiting on VP of Brand and Claims Counsel')).toBeInTheDocument();
   });
 });

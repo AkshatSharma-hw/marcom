@@ -14,6 +14,7 @@ import { Link } from "react-router-dom";
 import { ViewAsButton } from "@/components/access/ViewAs";
 import { DemoClockControl } from "@/components/approvalgov/DemoClockControl";
 import { DemoControls } from "@/components/admin/DemoControls";
+import { WhoGetsToldTable } from "@/components/admin/WhoGetsTold";
 import {
   Building2,
   Check,
@@ -566,6 +567,7 @@ export default function AdminPage() {
           <TabsTrigger value="workflows">Workflows</TabsTrigger>
           <TabsTrigger value="org">Org structure</TabsTrigger>
           <TabsTrigger value="users">Users &amp; roles</TabsTrigger>
+          <TabsTrigger value="told">Who gets told</TabsTrigger>
         </TabsList>
 
         <TabsContent value="workflows" className="mt-4">
@@ -578,6 +580,11 @@ export default function AdminPage() {
 
         <TabsContent value="users" className="mt-4">
           <UsersRolesTab />
+        </TabsContent>
+
+        {/* XC-001: read only, from the bell's routing table. */}
+        <TabsContent value="told" className="mt-4">
+          <WhoGetsToldTable />
         </TabsContent>
       </Tabs>
 

@@ -28,6 +28,7 @@ import * as crisis from '@/data/enterprise/crisis';
 import * as customers from '@/data/enterprise/customers';
 import * as dam from '@/data/enterprise/dam';
 import * as dxp from '@/data/enterprise/dxp';
+import * as events from '@/data/enterprise/events';
 import * as execution from '@/data/enterprise/execution';
 import * as experiments from '@/data/enterprise/experiments';
 import * as finance from '@/data/enterprise/finance';
@@ -43,6 +44,7 @@ import * as people from '@/data/enterprise/people';
 import * as personalization from '@/data/enterprise/personalization';
 import * as personas from '@/data/enterprise/personas';
 import * as planning from '@/data/enterprise/planning';
+import * as pricing from '@/data/enterprise/priceChange';
 import * as privacy from '@/data/enterprise/privacy';
 import * as programs from '@/data/enterprise/programs';
 import * as research from '@/data/enterprise/research';
@@ -60,7 +62,7 @@ import { PROMOTE_ROLES } from '@/lib/ideaPromotion';
 import { isConfigOnly } from '@/lib/configOnly';
 import { isNewOrgRole, orgRoleHas, withOrgRights, type RightCode } from '@/lib/orgRoles';
 import { APP_ROLES, ON_GROUND_ROLES, type NavKey } from '@/lib/rbac';
-import { CAMPAIGN_WRITE_ROLES } from '@/pages/CampaignDetail';
+import { CAMPAIGN_WRITE_ROLES } from '@/lib/campaignRules';
 import { CAMPAIGN_CREATE_ROLES } from '@/lib/campaignCreate';
 
 type Rule = (role: AppRole) => boolean;
@@ -159,9 +161,15 @@ export const MODULE_RULES: ModuleRules = {
   },
   commerce: {
     edit: any(commerce.canConfigureCatalogue, commerce.canMapEvents),
-    approve: commerce.canReconcile,
+    /* Report R05: a marketplace price change outside its band is decided by the VP of Brand or the CMO. */
+    approve: any(commerce.canReconcile, pricing.canDecidePriceChange),
     /* XC-020: a retailer feed retry is connector work, the Platform Admin's M. */
     configure: commerce.canMaintainFeeds,
+  },
+  /* Report R64: a price, pack or SKU change on the price list is raised and decided, never edited in place. */
+  companydata: {
+    create: pricing.canRaisePriceChange,
+    approve: pricing.canDecidePriceChange,
   },
   connectors: {
     create: (r) => CHANNEL_KIND_VALUES.some((kind) => connectors.canAddSetup(r, { ...owner, kind }, 'nobody', B, HELD)),
@@ -189,6 +197,11 @@ export const MODULE_RULES: ModuleRules = {
     edit: any(dxp.canEditEntries, dxp.canEditMetadata, dxp.canEditModels),
     approve: dxp.canApproveEntries,
     submit: dxp.canSubmitEntries,
+  },
+  /* EVT-001: New event, Edit event and the run of show. */
+  events: {
+    create: (r) => events.canWriteEvents(r),
+    edit: (r) => events.canEditEvent(r, { brandIds: HELD }, { campaignId: 'CMP' }, B),
   },
   execution: {
     create: (r) => execution.canEditExecution({ role: r, agency: null }),
@@ -223,9 +236,10 @@ export const MODULE_RULES: ModuleRules = {
     configure: integrations.canConfigure,
   },
   learning: {
-    create: any(learning.canWriteReview, learning.canWriteStopRecord),
+    /* LRN-004: drafting a playbook is a create; approving a draft an approve. */
+    create: any(learning.canWriteReview, learning.canWriteStopRecord, learning.canDraftPlaybookRole),
     edit: learning.canMaintainPlaybook,
-    approve: learning.canApproveReview,
+    approve: any(learning.canApproveReview, learning.canApprovePlaybook),
   },
   listening: {
     create: (r) => listening.canEditListening(r, HELD, []),

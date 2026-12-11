@@ -28,7 +28,8 @@ import {
   invoiceRows, nextFinanceId, reconciliationMonths, reconciliationRun, spendRow, unapprovedSpendFlag,
   type InvoiceRow, type SpendRow,
 } from "@/data/enterprise/finance";
-import { YEAR_TO_DATE, actualsFromExtract, closedPeriods, validateTolerance } from "@/data/enterprise/planning";
+import { YEAR_TO_DATE, actualsFromExtract, closedPeriods } from "@/data/enterprise/planning";
+import { ToleranceControl } from "@/components/planning/ToleranceControl";
 import { Input } from "@/components/ui/input";
 import { fmtStamp, plural } from "@/lib/format";
 import { FiscalCalendar } from "./FiscalCalendar";
@@ -66,18 +67,9 @@ export function SpendTab({ env }: { env: FinanceEnv }) {
     toast.success(action === "Accept variance" ? `${row.id} variance accepted` : `${row.id} queried with the supplier`);
   };
 
-  /* FIN-017: finance sets the tolerance and reloads actuals here, where it reconciles. */
-  const [tolerance, setTolerance] = useState(String(env.sources.tolerancePct));
-  const [toleranceError, setToleranceError] = useState<string | undefined>();
-  const saveTolerance = () => {
-    const value = Number(tolerance);
-    const error = validateTolerance(value);
-    setToleranceError(error);
-    const settings = env.settings.records[0];
-    if (error || !settings) return;
-    env.settings.updateIn(settings.id, { tolerancePct: value });
-    toast.success(`Tolerance set to ${value.toFixed(1)}%`);
-  };
+  /* FIN-017: finance sets the tolerance and reloads actuals here, where it reconciles. Report R27:
+     a change is proposed with a reason and decided by a second finance person. */
+  const settingsRow = env.settings.records[0];
   /* Simulated: there is no connector, so this reloads the seeded extract and writes a sync record. */
   const reload = () => {
     const extract = env.sources.extract;
@@ -94,8 +86,8 @@ export function SpendTab({ env }: { env: FinanceEnv }) {
     });
     env.runs.createIn(record);
     const flagged = record.flaggedLineIds.length;
-    if (flagged > 0) toast.warning(`${monthLabel(period)} ran with ${flagged} flagged`, { description: "Simulated run. The flag stays on the line until actuals match SAP." });
-    else toast.success(`${monthLabel(period)} reconciled`, { description: "Simulated run." });
+    if (flagged > 0) toast.warning(`${monthLabel(period)} ran with ${flagged} flagged`, { description: "The flag stays on the line until actuals match SAP." });
+    else toast.success(`${monthLabel(period)} reconciled`);
   };
 
   const money = (row: SpendRow, value: number) => <Money held={value} currency={env.currencyOfBrand(row.line.brandId)} />;
@@ -162,20 +154,16 @@ export function SpendTab({ env }: { env: FinanceEnv }) {
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <ExternalDataLabel feed="x8-sap-spend" />
             <ExternalDataLabel feed="x8-media-spend" />
-            <SimulatedChip>Simulated SAP and media feeds</SimulatedChip>
+            <SimulatedChip>SAP and media feeds</SimulatedChip>
             <span>Tolerance {env.sources.tolerancePct.toFixed(1)}%, set by finance.</span>
             <span>Last SAP sync {env.lastSyncAt ? `${fmtStamp(env.lastSyncAt)} UTC` : "not run"}.</span>
           </div>
           {env.canManageActuals && (
             <div className="flex flex-wrap items-end gap-3" data-testid="spend-actuals-controls">
-              <div className="w-44">
-                <Field id="spend-tolerance" label="Tolerance (%)" error={toleranceError}>
-                  <div className="flex gap-1">
-                    <Input id="spend-tolerance" type="number" min={0} step={0.1} value={tolerance} onChange={(e) => setTolerance(e.target.value)} />
-                    <Button size="sm" variant="outline" onClick={saveTolerance}>Set</Button>
-                  </div>
-                </Field>
-              </div>
+              {settingsRow && (
+                <ToleranceControl id="spend-tolerance" label="Tolerance (%)" settings={settingsRow} canManage={env.canManageActuals}
+                  actorId={env.actorId} personName={env.personName} onPatch={(patch) => env.settings.updateIn(settingsRow.id, patch)} />
+              )}
               <Button size="sm" variant="outline" onClick={reload}>Reload actuals</Button>
             </div>
           )}
@@ -203,7 +191,7 @@ export function SpendTab({ env }: { env: FinanceEnv }) {
               />
             </div>
             {env.canRunReconciliation && chosen && !chosen.run && (
-              <Button size="sm" onClick={run}>Run reconciliation (simulated)</Button>
+              <Button size="sm" onClick={run}>Run reconciliation</Button>
             )}
             {chosen?.run && <span className="text-xs text-muted-foreground">Run on {chosen.run.runOn} by {env.personName(chosen.run.runByStakeholderId)}.</span>}
           </div>

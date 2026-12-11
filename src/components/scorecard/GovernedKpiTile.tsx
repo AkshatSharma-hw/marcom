@@ -18,7 +18,8 @@ import { MASKED_FIELD } from "@/lib/restricted";
 import type { ReactNode } from "react";
 import { ArrowDownRight, ArrowRight, ArrowUpRight, Info, Lock, TriangleAlert } from "lucide-react";
 
-import { StatusBadge, statusTone } from "@/components/marcomm/StatusBadge";
+import { StatusBadge } from "@/components/marcomm/StatusBadge";
+import { statusTone } from "@/components/marcomm/statusTone";
 import { cardIconFor } from "@/components/platform/cardIcon";
 import { IconBadge } from "@/components/platform/IconBadge";
 import { Badge } from "@/components/ui/badge";
@@ -260,9 +261,12 @@ export function GovernedKpiTile({
             <Figure label="Period">{periodLabel}</Figure>
             <Figure label="Last refresh">{lastRefreshAt ? <Stamp iso={lastRefreshAt} /> : "Not refreshed yet"}</Figure>
           </dl>
-          <p className="mt-2.5 truncate text-[11px] text-muted-foreground" title={sourceLabel}>
-            Source: <span>{sourceLabel}</span>
-          </p>
+          {/* EXEC-008: a tile with no source (XC-DEMO) prints no "Source:" line. */}
+          {sourceLabel && (
+            <p className="mt-2.5 truncate text-[11px] text-muted-foreground" title={sourceLabel}>
+              Source: <span>{sourceLabel}</span>
+            </p>
+          )}
         </div>
         {stale && staleText && <StaleNote text={staleText} className="mt-2" />}
         {footer && <div className="mt-2">{footer}</div>}

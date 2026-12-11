@@ -30,6 +30,7 @@
  *   - an unmapped event on each selling brand (FR-7.5.04)
  */
 
+import { OWN_DECISION_REFUSAL, isOwnDecision } from './orgApproval';
 import { usdPerUnit } from '@/lib/money';
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
@@ -55,6 +56,7 @@ import { fmtChange, getPersonasSeed, planEntry, type TrackingPlanEntry } from '.
 import { ENTERPRISE_CURRENCY, type GovernedTileView } from './scorecard';
 import { stableFraction } from './strategy';
 import type { BusinessModel, EnterpriseDB, Offer, Product } from './types';
+import { listPriceOf } from './priceChange';
 import { brandLabel } from '@/data/enterprise/accessUsers';
 
 /* ------------------------------------------------------------------ */
@@ -84,7 +86,7 @@ export const RECONCILIATION_VIEWER_ROLE: AppRole = 'Executive';
 
 /** Shown on screen, because these spec roles do not exist here. */
 export const ROLE_NOTE =
-  'E-commerce manager and retail account manager are the Campaign Manager role. Data engineer is the Platform Admin role. An Executive may view reconciliation only. The CMO reads every tab.';
+  'The Campaign Manager runs the feeds and the catalogue; the Marketing Technology Admin runs the connectors. The Chief Executive reads reconciliation only. The CMO reads every tab.';
 
 /** Above this, a difference between retailer and warehouse is flagged for review. */
 export const RECON_TOLERANCE_PCT = 2;
@@ -173,6 +175,12 @@ export interface CatalogueItem {
   price: number | null;
   currency: string;
   stock: number;
+  /**
+   * Report R05. The middle of the SKU's price band: its list price on the company's price
+   * list where it has one (in that list's currency), else the price it was seeded with.
+   * Absent on a row saved before bands existed: the seeded price stands in.
+   */
+  referencePrice?: number;
 }
 
 /**
@@ -217,6 +225,24 @@ export interface ReconciliationReview {
   /** The difference as the reviewer saw it. */
   difference: number;
   differencePct: number;
+  /** Report R27. The second person who confirmed closing a gap above tolerance. */
+  confirmedByStakeholderId?: string;
+  confirmedAt?: string;
+}
+
+/** Report R27. Who confirms another person's review of a gap above tolerance: the CMO or the CFO. */
+export const RECON_CONFIRM_ROLES: readonly AppRole[] = ['CMO', 'Executive'];
+
+/**
+ * Report R27. Why this person cannot confirm a review, or null. A gap above tolerance closes
+ * only on two people: the reviewer, and a second one who did not write the review.
+ */
+export function confirmReviewBlockers(role: AppRole, actorId: string, row: Pick<ReconRow, 'review'>): string[] {
+  const review = row.review;
+  if (!review || review.confirmedByStakeholderId) return ['There is no review waiting for a second person.'];
+  if (!RECON_CONFIRM_ROLES.includes(role)) return ['A second person, the CMO or the CFO, confirms this review.'];
+  if (isOwnDecision(actorId, review.reviewerStakeholderId)) return [OWN_DECISION_REFUSAL];
+  return [];
 }
 
 export type EventStage = 'Cart' | 'Checkout' | 'Partner order';
@@ -683,7 +709,8 @@ export function reconciliationRows(
     const diff = reported === null ? null : reconDifference(reported, warehouse);
     const aboveTolerance = diff !== null && isAboveTolerance(diff.pct, tolerancePct);
     const review = reviews.find((r) => r.rowId === id);
-    const flagged: ReconState = review ? 'Reviewed' : 'Flagged for review';
+    /* Report R27: a gap above tolerance is closed only once a second person confirms the review. */
+    const flagged: ReconState = review?.confirmedByStakeholderId ? 'Reviewed' : 'Flagged for review';
     return {
       id,
       brandId: first.brandId,
@@ -718,11 +745,12 @@ export const flaggedRows = (rows: readonly ReconRow[]): ReconRow[] => rows.filte
 export function reviewBlockers(
   role: AppRole,
   heldBrandIds: readonly string[],
-  row: Pick<ReconRow, 'brandId' | 'state'>,
+  row: Pick<ReconRow, 'brandId' | 'state'> & Partial<Pick<ReconRow, 'review'>>,
 ): string[] {
   if (!canReconcile(role)) return ['Only a Campaign Manager, as retail account manager, can record a review.'];
   if (!heldBrandIds.includes(row.brandId)) return ['This brand is not assigned to you.'];
-  return row.state === 'Flagged for review' ? [] : ['This row is not waiting for a review.'];
+  if (row.state !== 'Flagged for review') return ['This row is not waiting for a review.'];
+  return row.review ? ['A review is recorded and waits for a second person to confirm it.'] : [];
 }
 
 export interface ReviewDraft {
@@ -1352,6 +1380,10 @@ function build(pack: DemoPackId): CommerceSeed {
     const product = edb.products.find((p) => p.id === offer.productId);
     if (!product) return [];
     const regionId = offerRegionId(offer.sku, regionIds);
+    /* Report R05 and the currency theme: an offer on the company's price list is priced as
+       the list prices it, in its market's currency (SKU-SD-IN-750 at ₹199, not in euros). */
+    const listed = listPriceOf(pack, offer.sku);
+    const seeded = listed?.price ?? product.averagePrice ?? listPrice(offer, consumer(product.brandId));
     return [
       {
         id: `CTL-${pad(index + 1)}`,
@@ -1361,9 +1393,10 @@ function build(pack: DemoPackId): CommerceSeed {
         name: offer.name,
         sku: offer.sku,
         ...(regionId ? { regionId } : {}),
-        price: offer === noPrice ? null : product.averagePrice ?? listPrice(offer, consumer(product.brandId)),
-        currency: currencyOfBrand(product.brandId),
+        price: offer === noPrice ? null : seeded,
+        currency: listed?.currency ?? currencyOfBrand(product.brandId),
         stock: offer === outOfStock ? 0 : between(`stock-${offer.id}`, 40, 900),
+        ...(seeded > 0 ? { referencePrice: seeded } : {}),
       },
     ];
   });

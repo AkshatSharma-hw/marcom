@@ -19,12 +19,18 @@
 
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO, TODAY } from '@/data/selectors/campaignSelectors';
-import type { Campaign, CrisisIncident, MediaType, Notification, SeedDB } from '@/data/types';
+import type { Campaign, Content, CrisisIncident, MediaType, Notification, SeedDB } from '@/data/types';
+import { notify as notifyItem, type DecisionEvent } from '@/lib/notify';
+import { ASSET_DECISION_PREFIX, ASSET_REQUEST_PREFIX } from './assetNotices';
+import type { ClaimHold } from './claimWithdrawal';
 import { reasonProblem } from '@/lib/decisionConfirm';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { fmtDate, fmtDateShort } from '@/lib/format';
+import { gtinProblem, normalizeGtin } from '@/lib/gtin';
 import { withOrgRights } from '@/lib/orgRoles';
-import { CLAIM_SIGNERS, OWN_DECISION_REFUSAL, allSigned, isOwnDecision, narrowestHolder, signOffBlock, stillToSign, type SignOff } from './orgApproval';
+import {
+  CLAIM_SIGNERS, OWN_DECISION_REFUSAL, allSigned, isOwnDecision, narrowestHolder, orderedSignOffBlock, signOffBlock, stillToSign, type SignOff,
+} from './orgApproval';
 import type { AppRole } from '@/lib/rbac';
 import { getBrandMarketSeed, isSelectableClaim, type Claim, type OwnerScope } from './brandMarket';
 import {
@@ -32,7 +38,7 @@ import {
   type ManagedAsset, type ManagedAssetStatus,
 } from './channelCreative';
 import {
-  ENTERPRISE_OWNER_ROLE, LEGAL_REVIEWER_ROLE, assetRoute, checkAsset, claimBlockMessage, claimStatusOf, inBrandScope,
+  ENTERPRISE_OWNER_ROLE, LEGAL_REVIEWER_ROLE, assetRoute, checkAsset, claimBlockMessage, claimMarketBlock, claimStatusOf, inBrandScope, noClaimBlock,
   type AssetCheckContext, type AssetClaimsInput, type AssetConflict, type AssetRouteKind,
 } from './guardrails';
 import { businessModelOf, getEnterpriseDB } from './index';
@@ -102,6 +108,28 @@ export function canRetireAsset(
   actorBrandIds: readonly string[],
 ): boolean {
   return role === DAM_MANAGER_ROLE && asset.status !== 'Retired' && actorBrandIds.includes(asset.brandId);
+}
+
+/**
+ * DAM-007. The uploader may ask the DAM manager to retire an asset they cannot retire
+ * themselves: the person who uploaded it, or on a seeded asset (no uploader on record) a
+ * designer who holds its brand.
+ */
+export function canRequestRetirement(
+  role: AppRole,
+  asset: Pick<ManagedAsset, 'brandId' | 'status'> & { uploadedByStakeholderId?: string },
+  actorId: string,
+  actorBrandIds: readonly string[],
+): boolean {
+  if (canRetireAsset(role, asset, actorBrandIds) || asset.status === 'Retired') return false;
+  if (asset.uploadedByStakeholderId) return asset.uploadedByStakeholderId === actorId;
+  return canUpload(role) && actorBrandIds.includes(asset.brandId);
+}
+
+/** DAM-007. The DAM manager who retires a brand's assets: the one holding the brand, else the first. */
+export function damManagerOf<T extends { role: string; brandIds: readonly string[] }>(brandId: string, stakeholders: readonly T[]): T | undefined {
+  return stakeholders.find((s) => s.role === DAM_MANAGER_ROLE && s.brandIds.includes(brandId))
+    ?? stakeholders.find((s) => s.role === DAM_MANAGER_ROLE);
 }
 
 /** SC-05: an enterprise template has no brand, so creative operations may keep it. */
@@ -222,7 +250,44 @@ export interface DamAsset extends ManagedAsset {
   copy?: string;
   uploadedByStakeholderId?: string;
   uploadedOn?: string;
+  /** DAM-005. Usage rights as fields: who holds them, where, and from when (the expiry date ends them). */
+  rightsHolder?: string;
+  rightsTerritory?: string;
+  /** ISO date. */
+  rightsStart?: string;
+  /** DAM-005. Video and audio only: running time as m:ss, and the frame shapes cut. */
+  duration?: string;
+  aspectRatios?: string[];
+  /** Packaging artwork: the trade item number on the pack, as a GTIN-8, 12, 13 or 14. */
+  gtin?: string;
+  /** Packaging artwork: the pack's net content, for example 750 ml or 12 count. */
+  packSize?: PackSize;
 }
+
+/** The units a pack's net content is stated in. */
+export const PACK_SIZE_UNITS = ['ml', 'L', 'g', 'kg', 'count'] as const;
+export type PackSizeUnit = (typeof PACK_SIZE_UNITS)[number];
+
+export interface PackSize {
+  amount: number;
+  unit: PackSizeUnit;
+}
+
+/** "750 ml", "1.5 L", "12 count". */
+export const packSizeText = (size: PackSize | undefined): string => (size ? `${size.amount} ${size.unit}` : '');
+
+/**
+ * The asset types that are packaging artwork, so they must carry the pack's GTIN and pack
+ * size: a packaged-goods maker's pack shot (the CPG type list). Any other type may carry them.
+ */
+export const PACKAGING_ASSET_KINDS: readonly string[] = ['Pack shot'];
+export const isPackagingKind = (kind: string | undefined): boolean => PACKAGING_ASSET_KINDS.includes(kind ?? '');
+
+/** DAM-005. The frame shapes a video master is cut to. */
+export const ASPECT_RATIOS: readonly string[] = ['1:1', '4:5', '9:16', '16:9'];
+
+/** DAM-005. Duration and aspect ratio apply to moving and sound media only. */
+export const hasRunningTime = (mediaType: MediaType | undefined): boolean => mediaType === 'video' || mediaType === 'audio';
 
 const pickBy = <T>(key: string, options: readonly T[]): T =>
   options[Math.floor(stableFraction(key) * options.length) % options.length];
@@ -256,10 +321,10 @@ export function assetStatusOf(
 }
 
 export type AssetStage =
-  | 'Held in intake' | 'Ready for approval' | 'In full review' | 'Sent back' | 'Approved' | 'Expired' | 'Retired';
+  | 'Held in intake' | 'Ready for approval' | 'In full review' | 'Sent back' | 'Approved' | 'Held' | 'Expired' | 'Retired';
 
 export const ASSET_STAGES: readonly AssetStage[] = [
-  'Held in intake', 'Ready for approval', 'In full review', 'Sent back', 'Approved', 'Expired', 'Retired',
+  'Held in intake', 'Ready for approval', 'In full review', 'Sent back', 'Approved', 'Held', 'Expired', 'Retired',
 ];
 
 /** Where an asset is. Only a review of its current version counts. */
@@ -432,6 +497,17 @@ export interface AssetDraft {
   noClaim?: boolean;
   usageRights: string;
   expiryDate: string;
+  /** DAM-005: the structured rights. The expiry date is the rights end date. */
+  rightsHolder: string;
+  rightsTerritory: string;
+  rightsStart: string;
+  /** DAM-005: video and audio only. */
+  duration: string;
+  aspectRatios: string[];
+  /** Packaging artwork: required for a packaging type, optional for any other. */
+  gtin: string;
+  packSizeAmount: string;
+  packSizeUnit: PackSizeUnit | '';
   personaIds: string[];
   tagText: string;
   usageTags: string[];
@@ -441,7 +517,9 @@ export interface AssetDraft {
 export function emptyAssetDraft(brandId: string): AssetDraft {
   return {
     name: '', mediaType: 'image', brandId, kind: '', shared: false, markets: [], channelKinds: [], claimIds: [],
-    usageRights: '', expiryDate: '', personaIds: [], tagText: '', usageTags: [], copy: '',
+    usageRights: '', expiryDate: '', rightsHolder: '', rightsTerritory: '', rightsStart: '', duration: '', aspectRatios: [],
+    gtin: '', packSizeAmount: '', packSizeUnit: '',
+    personaIds: [], tagText: '', usageTags: [], copy: '',
   };
 }
 
@@ -450,6 +528,14 @@ export function draftFromAsset(asset: AssetView): AssetDraft {
   return {
     name, mediaType, brandId, kind, shared, markets, channelKinds, claimIds, usageRights, expiryDate, personaIds,
     noClaim: asset.noClaim === true,
+    rightsHolder: asset.rightsHolder ?? '',
+    rightsTerritory: asset.rightsTerritory ?? '',
+    rightsStart: asset.rightsStart ?? '',
+    duration: asset.duration ?? '',
+    aspectRatios: asset.aspectRatios ?? [],
+    gtin: asset.gtin ?? '',
+    packSizeAmount: asset.packSize ? String(asset.packSize.amount) : '',
+    packSizeUnit: asset.packSize?.unit ?? '',
     tagText: asset.tags.join(', '),
     usageTags: asset.usageTags ?? [],
     copy: asset.copy ?? '',
@@ -479,6 +565,17 @@ export function validateAssetDraft(draft: AssetDraft, ctx: DraftContext): DraftE
   if (draft.expiryDate && draft.expiryDate < today && draft.expiryDate !== ctx.savedExpiry) {
     errors.expiryDate = 'Choose an expiry date from today onwards.';
   }
+  /* DAM-005: the rights run from their start to the expiry date. */
+  if (draft.rightsStart && draft.expiryDate && draft.rightsStart > draft.expiryDate) {
+    errors.rightsStart = 'The rights start date must be on or before the expiry date.';
+  }
+  if (hasRunningTime(draft.mediaType) && draft.duration.trim() && !/^\d{1,3}:[0-5]\d$/.test(draft.duration.trim())) {
+    errors.duration = 'Write the duration as minutes and seconds, for example 0:30.';
+  }
+  const gtin = packagingGtinProblem(draft);
+  if (gtin) errors.gtin = gtin;
+  const packSize = packSizeProblem(draft);
+  if (packSize) errors.packSize = packSize;
   const barred = draft.channelKinds.filter((kind) => !ctx.channelKinds.includes(kind));
   if (barred.length > 0) errors.channelKinds = `This brand cannot use ${barred.join(', ')}.`;
   for (const id of draft.claimIds) {
@@ -486,13 +583,36 @@ export function validateAssetDraft(draft: AssetDraft, ctx: DraftContext): DraftE
     const blocked = claim ? claimBlockMessage(claim, today) : `${id} is not in the claim library.`;
     if (blocked) errors.claimIds = blocked;
   }
+  /* N1: text that makes a claim is a claim asset, whatever box is ticked. */
+  if (draft.noClaim && draft.claimIds.length === 0) {
+    const wording = noClaimBlock({ claimIds: [], noClaim: true, copy: draft.copy }, ctx.claims);
+    if (wording) errors.claimIds = wording;
+  }
   return errors;
+}
+
+/** Packaging artwork needs the pack's GTIN; any type may carry one, and a GTIN given must be valid. */
+export function packagingGtinProblem(draft: Pick<AssetDraft, 'kind' | 'gtin'>): string | null {
+  if (!draft.gtin.trim()) return isPackagingKind(draft.kind) ? 'Enter the GTIN: packaging artwork carries the pack\'s barcode number.' : null;
+  return gtinProblem(draft.gtin);
+}
+
+/** Packaging artwork needs its pack size: an amount above zero and its unit, and whole for a count. */
+export function packSizeProblem(draft: Pick<AssetDraft, 'kind' | 'packSizeAmount' | 'packSizeUnit'>): string | null {
+  const text = draft.packSizeAmount.trim();
+  if (!text && !draft.packSizeUnit) return isPackagingKind(draft.kind) ? 'Enter the pack size: packaging artwork states its net content.' : null;
+  const amount = Number(text);
+  if (!text || !Number.isFinite(amount) || amount <= 0) return 'Enter the pack size as a number above zero, for example 750.';
+  if (!draft.packSizeUnit) return 'Choose the pack size unit.';
+  if (draft.packSizeUnit === 'count' && !Number.isInteger(amount)) return 'A pack size in count is a whole number.';
+  return null;
 }
 
 /** The fields a version keeps. */
 export type AssetContent = Pick<
   DamAsset,
   'name' | 'shared' | 'markets' | 'channelKinds' | 'claimIds' | 'noClaim' | 'usageRights' | 'expiryDate' | 'personaIds' | 'kind' | 'tags' | 'usageTags' | 'copy'
+  | 'rightsHolder' | 'rightsTerritory' | 'rightsStart' | 'duration' | 'aspectRatios' | 'gtin' | 'packSize'
 >;
 
 export function contentFromDraft(draft: AssetDraft): AssetContent {
@@ -511,6 +631,16 @@ export function contentFromDraft(draft: AssetDraft): AssetContent {
     tags: parseTags(draft.tagText),
     usageTags: draft.usageTags,
     copy: draft.copy.trim(),
+    rightsHolder: draft.rightsHolder.trim() || undefined,
+    rightsTerritory: draft.rightsTerritory.trim() || undefined,
+    rightsStart: draft.rightsStart || undefined,
+    /* A still image or document has no running time, whatever the form held before the type changed. */
+    duration: hasRunningTime(draft.mediaType) ? draft.duration.trim() || undefined : undefined,
+    aspectRatios: hasRunningTime(draft.mediaType) && draft.aspectRatios.length > 0 ? draft.aspectRatios : undefined,
+    gtin: normalizeGtin(draft.gtin) || undefined,
+    packSize: draft.packSizeAmount.trim() && draft.packSizeUnit
+      ? { amount: Number(draft.packSizeAmount.trim()), unit: draft.packSizeUnit }
+      : undefined,
   };
 }
 
@@ -548,11 +678,11 @@ export interface AssetVersion {
 
 const CONTENT_KEYS = [
   'name', 'shared', 'markets', 'channelKinds', 'claimIds', 'noClaim', 'usageRights', 'expiryDate', 'personaIds', 'kind', 'tags',
-  'usageTags', 'copy',
+  'usageTags', 'copy', 'rightsHolder', 'rightsTerritory', 'rightsStart', 'duration', 'aspectRatios', 'gtin', 'packSize',
 ] as const;
 
-/** Descriptive only. Every other field feeds the rule check or the channel picker. */
-const FREE_KEYS: readonly string[] = ['kind', 'tags'];
+/** Descriptive only. Every other field feeds the rule check or the channel picker, or is a right. */
+const FREE_KEYS: readonly string[] = ['kind', 'tags', 'duration', 'aspectRatios'];
 
 export function contentOf(asset: DamAsset): AssetContent {
   return Object.fromEntries(CONTENT_KEYS.map((key) => [key, asset[key]])) as AssetContent;
@@ -723,10 +853,18 @@ export function assetCheckInput(asset: DamAsset, overlay?: AssetClaimsInput): As
 }
 
 /** Why this asset cannot be submitted, or null when it can. */
-export function submissionBlock(asset: DamAsset, reviews: readonly AssetReview[], today: string = TODAY): string | null {
+export function submissionBlock(
+  asset: DamAsset,
+  reviews: readonly AssetReview[],
+  today: string = TODAY,
+  /** N1. The library, so claim wording in the text cannot go round the claim route. */
+  claims: readonly Claim[] = [],
+): string | null {
   if (asset.status !== 'Intake') return 'Only an asset in intake can be submitted.';
   const missing = missingAssetMetadata(asset);
   if (missing.length > 0) return `Held in intake. Missing: ${missing.join(', ')}.`;
+  const wording = noClaimBlock(asset, claims);
+  if (wording) return wording;
   if (asset.expiryDate < today) return `The expiry date ${fmtDate(asset.expiryDate)} has passed.`;
   const state = reviewOfVersion(asset, reviews)?.state;
   if (state === 'In review') return 'This version is already in full review.';
@@ -736,6 +874,12 @@ export function submissionBlock(asset: DamAsset, reviews: readonly AssetReview[]
 export interface SubmitResult {
   review: Omit<AssetReview, 'id'>;
   status: ManagedAssetStatus;
+  /**
+   * XC-001. A review that waits names the request row (the person it waits on is told); one
+   * approved with nobody involved names the decision row, and tells no one but the submitter,
+   * who acted.
+   */
+  event: DecisionEvent;
 }
 
 /** WF-004. The role that decides a brand's assets with no claim. */
@@ -775,10 +919,16 @@ export function submitAsset(
   routing: { brandApproverId?: string } = {},
 ): SubmitResult {
   const conflicts = checkAsset(asset, input, ctx);
+  /* N1: text that makes a claim never takes the no-claim path to the Brand Manager alone. */
+  const wording = input.claimIds.length === 0 ? noClaimBlock({ ...asset, copy: input.copy }, ctx.claims) : null;
+  if (wording) conflicts.push({ kind: 'Claim wording', message: wording });
   const { route, fastTrackBlocked, reason } = assetRoute(conflicts, input.claimIds);
   const brandApproverId = fastTrackBlocked ? '' : (routing.brandApproverId ?? '');
   const waits = fastTrackBlocked || brandApproverId !== '';
   return {
+    event: waits
+      ? { notice: ASSET_REQUEST_PREFIX, kind: 'waiting', subjectId: asset.id, actorId, outcome: 'Submitted' }
+      : { notice: ASSET_DECISION_PREFIX, kind: 'decided', subjectId: asset.id, actorId, outcome: 'Approved' },
     status: waits ? 'Intake' : 'Approved',
     review: {
       assetId: asset.id,
@@ -807,7 +957,9 @@ export function reviewApprovalBlock(asset: DamAsset, claims: readonly Claim[], t
     const blocked = claim ? claimBlockMessage(claim, today) : `${id} is not in the claim library.`;
     if (blocked) return blocked;
   }
-  return null;
+  /* R52: a claim holds only where it is valid, so the asset cannot be approved beyond it. */
+  /* N1: an asset whose text makes a claim never reaches the Brand Manager alone. */
+  return claimMarketBlock(asset, claims) ?? noClaimBlock(asset, claims);
 }
 
 export const sendBackError = (note: string): string | undefined =>
@@ -828,23 +980,38 @@ export interface ReviewActor {
 }
 
 /**
+ * Report R06. Who must sign an asset with a claim: the Creative Lead and the VP of Brand,
+ * and, where the rule check found a conflict, the legal reviewer (Claims Counsel) as well,
+ * so two signers can never release a claim conflict without the legal step.
+ */
+export function claimReviewSigners(review: Partial<Pick<AssetReview, 'conflicts'>>): readonly string[] {
+  return (review.conflicts?.length ?? 0) > 0 ? [...CLAIM_SIGNERS, FULL_REVIEWER_ROLE] : CLAIM_SIGNERS;
+}
+
+/**
  * Who may act on this review. An asset with a claim needs the Creative Lead and the VP of
  * Brand. The legal reviewer may add a further signature to it, but never releases it.
  * A clean asset with no claim waits on the brand's Brand Manager it was sent to (WF-004).
  * An asset with only a conflict goes to the legal reviewer or a Creative Lead.
  */
 export function reviewDecisionBlock(
-  review: Pick<AssetReview, 'submittedByStakeholderId' | 'signOffs' | 'approverStakeholderId'>,
-  asset: Pick<ManagedAsset, 'claimIds'>,
+  review: Pick<AssetReview, 'submittedByStakeholderId' | 'signOffs' | 'approverStakeholderId'> & Partial<Pick<AssetReview, 'conflicts'>>,
+  asset: Pick<ManagedAsset, 'claimIds'> & { uploadedByStakeholderId?: string },
   actor: ReviewActor,
 ): string | null {
-  if (isOwnDecision(actor.id, review.submittedByStakeholderId)) return OWN_DECISION_REFUSAL;
+  /* Report R06: neither the person who submitted it nor the one who uploaded it decides it. */
+  if (isOwnDecision(actor.id, review.submittedByStakeholderId, asset.uploadedByStakeholderId)) return OWN_DECISION_REFUSAL;
   if (asset.claimIds.length === 0 && review.approverStakeholderId) {
     return actor.id === review.approverStakeholderId ? null : BRAND_APPROVER_REFUSAL;
   }
   if (asset.claimIds.length > 0) {
-    const signers = actor.role === FULL_REVIEWER_ROLE ? [FULL_REVIEWER_ROLE] : CLAIM_SIGNERS;
-    return signOffBlock(review.signOffs ?? [], actor, signers);
+    /* Report R06 and N4: one ordered route, Creative Lead, then VP of Brand, then Claims Counsel
+       where a conflict puts Counsel on it. Without a conflict Counsel may add a signature but
+       never releases the asset. The legal reviewer reads as Claims Counsel, as on the claim route. */
+    const route = claimReviewSigners(review);
+    const counsel = (text: string | null) => text?.replace(`the ${FULL_REVIEWER_ROLE}`, 'Claims Counsel') ?? null;
+    if (actor.role === FULL_REVIEWER_ROLE && !route.includes(FULL_REVIEWER_ROLE)) return counsel(signOffBlock(review.signOffs ?? [], actor, [FULL_REVIEWER_ROLE]));
+    return counsel(orderedSignOffBlock(review.signOffs ?? [], actor, route, (r) => (r === FULL_REVIEWER_ROLE ? 'Claims Counsel' : r)));
   }
   return canDecideReview(actor.role) ? null : 'A Creative Lead decides assets for release.';
 }
@@ -853,18 +1020,22 @@ export function reviewDecisionBlock(
  * DAM-002. Where a review stands once someone has signed: "Signed by Creative Lead,
  * Enterprise Marketing, Oct 31 · waiting on VP of Brand". Null before the first signature.
  */
-export function signedLine(review: Pick<AssetReview, 'state' | 'signOffs'>, personName: (id: string) => string): string | null {
+export function signedLine(review: Pick<AssetReview, 'state' | 'signOffs'> & Partial<Pick<AssetReview, 'conflicts'>>, personName: (id: string) => string): string | null {
   const signOffs = review.signOffs ?? [];
   if (review.state !== 'In review' || signOffs.length === 0) return null;
   const signed = signOffs.map((s) => `${personName(s.stakeholderId)}, ${fmtDateShort(s.on)}`).join('; ');
-  const waiting = stillToSign(signOffs, CLAIM_SIGNERS);
+  const waiting = stillToSign(signOffs, claimReviewSigners(review)).map((role) => (role === FULL_REVIEWER_ROLE ? 'Claims Counsel' : role));
   return waiting.length > 0 ? `Signed by ${signed} · waiting on ${waiting.join(' and ')}` : `Signed by ${signed}`;
 }
 
 export type ReviewOutcome =
   | { ok: false; error: string }
-  /** `released` means the asset is approved. Otherwise it waits on the second approver. */
-  | { ok: true; patch: Partial<AssetReview>; released: boolean; waitingOn: string[] };
+  /**
+   * `released` means the asset is approved. Otherwise it waits on the second approver.
+   * XC-001: `event` names the decision row (uploader and brand owner told) on a release or a
+   * send back, and the request row (the next signer told) on a signature that leaves it waiting.
+   */
+  | { ok: true; patch: Partial<AssetReview>; released: boolean; waitingOn: string[]; event: DecisionEvent };
 
 /** DAM-002. What an approval over a conflict is confirmed on: "with 1 open conflict". */
 export const conflictApprovalObject = (conflicts: number): string =>
@@ -888,7 +1059,7 @@ export function conflictApprovalProblem(review: Pick<AssetReview, 'conflicts'>, 
 /** A claim holds the asset in review until both approvers have signed, whoever else signs. */
 export function decideAssetReview(
   review: AssetReview,
-  asset: Pick<ManagedAsset, 'claimIds'>,
+  asset: Pick<ManagedAsset, 'claimIds'> & { uploadedByStakeholderId?: string },
   decision: Extract<ReviewState, 'Approved' | 'Sent back'>,
   actor: ReviewActor,
   note: string,
@@ -898,16 +1069,19 @@ export function decideAssetReview(
   if (blocked) return { ok: false, error: blocked };
   const unexplained = decision === 'Approved' ? conflictApprovalProblem(review, note) : null;
   if (unexplained) return { ok: false, error: unexplained };
+  const decided: DecisionEvent = { notice: ASSET_DECISION_PREFIX, kind: 'decided', subjectId: review.assetId, actorId: actor.id, outcome: decision };
   if (decision !== 'Approved' || asset.claimIds.length === 0) {
-    return { ok: true, patch: decideReview(decision, actor.id, note, on), released: decision === 'Approved', waitingOn: [] };
+    return { ok: true, patch: decideReview(decision, actor.id, note, on), released: decision === 'Approved', waitingOn: [], event: decided };
   }
   const signOffs = [...(review.signOffs ?? []), { role: actor.role, stakeholderId: actor.id, on, ...(note.trim() ? { note: note.trim() } : {}) }];
-  const released = allSigned(signOffs, CLAIM_SIGNERS);
+  const signers = claimReviewSigners(review);
+  const released = allSigned(signOffs, signers);
   return {
     ok: true,
     patch: released ? { ...decideReview(decision, actor.id, note, on), signOffs } : { signOffs },
     released,
-    waitingOn: stillToSign(signOffs, CLAIM_SIGNERS),
+    waitingOn: stillToSign(signOffs, signers),
+    event: released ? decided : { notice: ASSET_REQUEST_PREFIX, kind: 'waiting', subjectId: review.assetId, actorId: actor.id, outcome: 'Signed' },
   };
 }
 
@@ -962,7 +1136,8 @@ export function campaignEnded(campaign: Pick<Campaign, 'status' | 'endDate'>, to
 /* FR-6.3.05 Retirement                                                */
 /* ------------------------------------------------------------------ */
 
-export type RetirementReason = 'Claim expired' | 'Claim withdrawn' | 'Campaign ended' | 'Manual';
+/** R54. 'Rights lapsed': the usage rights (a talent or model release) ended. */
+export type RetirementReason = 'Claim expired' | 'Claim withdrawn' | 'Rights lapsed' | 'Campaign ended' | 'Manual';
 export type ConfirmationDecision = 'Waiting' | 'Confirmed' | 'Declined';
 export type RetirementState = 'Waiting on owner' | 'Retired' | 'Declined';
 
@@ -1024,7 +1199,14 @@ function candidateFor(asset: ManagedAsset, ctx: RetirementContext, today: string
           liveCampaignIds,
         };
   }
-  if (linked.length === 0 || !linked.every((c) => campaignEnded(c, today))) return null;
+  /* R54: past its rights date (a talent or model release ended) the asset may not run while
+     a campaign still uses it. One the register already reads as expired is out of circulation. */
+  const ended = linked.length > 0 && linked.every((c) => campaignEnded(c, today));
+  if (!ended && asset.status !== 'Expired' && asset.expiryDate && asset.expiryDate < today) {
+    const rights = asset.usageRights ? ` (${asset.usageRights})` : '';
+    return { assetId: asset.id, reason: 'Rights lapsed', detail: `Usage rights ended on ${fmtDate(asset.expiryDate)}${rights}.`, liveCampaignIds };
+  }
+  if (!ended) return null;
   const last = [...linked].sort((a, b) => (a.endDate < b.endDate ? 1 : -1))[0];
   return { assetId: asset.id, reason: 'Campaign ended', detail: `${last.id} ended on ${fmtDate(last.endDate)}.`, liveCampaignIds };
 }
@@ -1195,6 +1377,51 @@ export function campaignAssetWarnings(
       ? [{ assetId: asset.id, assetName: asset.name, status }]
       : [];
   });
+}
+
+/** Live content: out, or cleared to go out. A rights hold takes it back to Rework. */
+const LIVE_CONTENT: readonly Content['status'][] = ['Approved', 'Published'];
+
+export interface RightsLapsePlan {
+  contentPatches: { id: string; patch: Pick<Content, 'status' | 'updatedAt'> }[];
+  holds: ClaimHold[];
+  notices: Notification[];
+}
+
+/**
+ * R54. Once an asset's usage rights have ended, every live content item that embeds it is
+ * held (back to Rework, "Held: usage rights ended (AST-010)") and its owner is told, so the
+ * talent's image stops running while the retirement waits on campaign owners.
+ */
+export function rightsLapseHolds(
+  asset: Pick<ManagedAsset, 'id' | 'name' | 'expiryDate'>,
+  usage: UsageIndex,
+  contents: readonly Pick<Content, 'id' | 'title' | 'status' | 'currentVersionId' | 'ownerStakeholderId'>[],
+  actorId: string,
+  at: string = DEMO_NOW_ISO,
+): RightsLapsePlan {
+  const linked = new Set((usage.get(asset.id) ?? []).map((link) => link.contentId));
+  const live = contents.filter((c) => linked.has(c.id) && LIVE_CONTENT.includes(c.status));
+  const label = `Held: usage rights ended (${asset.id})`;
+  const reason = `${asset.name} (${asset.id}): usage rights ended on ${fmtDate(asset.expiryDate)}.`;
+  return {
+    contentPatches: live.map((c) => ({ id: c.id, patch: { status: 'Rework', updatedAt: at } })),
+    holds: live.map((c) => ({
+      id: `HLD-${asset.id}-${c.id}`, claimId: '', subjectEntity: 'Content', subjectId: c.id,
+      ...(c.currentVersionId ? { heldVersionId: c.currentVersionId } : {}),
+      previousStatus: c.status, heldAt: at, heldByStakeholderId: actorId, reason, label,
+    })),
+    notices: live
+      .filter((c) => c.ownerStakeholderId && c.ownerStakeholderId !== actorId)
+      .map((c) => notifyItem({
+        id: `NTF-RIGHTS-${asset.id}-${c.id}`,
+        to: c.ownerStakeholderId,
+        subjectEntity: 'Content',
+        subjectId: c.id,
+        message: `${reason} ${c.title} (${c.id}) uses it and is held until the asset is replaced.`,
+        at,
+      })),
+  };
 }
 
 /** The soonest date after `today` from a list, for the simulated clock. */

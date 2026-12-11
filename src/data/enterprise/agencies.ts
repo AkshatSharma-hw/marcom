@@ -16,6 +16,7 @@
  */
 
 import { shownToHeld } from '@/lib/money';
+import { amountProblem } from '@/lib/approvalLimits';
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO, TODAY } from '@/data/selectors/campaignSelectors';
 import type { Campaign, Notification, SeedDB } from '@/data/types';
@@ -34,6 +35,7 @@ import {
   type CellRef, type GovernedTileView, type ScorecardCell, type ScorecardContext,
 } from './scorecard';
 import { stableFraction } from './strategy';
+import { OWN_DECISION_REFUSAL, isOwnDecision, verdictNoteProblem, type ReviewVerdict } from './orgApproval';
 import type { BusinessModel, EnterpriseDB, KpiDefinition } from './types';
 
 export const AGENCY_COLLECTIONS = {
@@ -115,6 +117,18 @@ export interface AgencyRecord {
   renewalDate: string;
   /** ISO date. Empty when none is set. */
   exitDate: string;
+  /**
+   * Report R30. A rate change waiting on approval: the fee terms stay as they were until
+   * someone other than the person who raised it approves it.
+   */
+  pendingFeeTerms?: PendingRateChange;
+}
+
+/** Report R30. A change to an agency's fee terms, held until another person approves it. */
+export interface PendingRateChange {
+  terms: string;
+  raisedByStakeholderId: string;
+  raisedAt: string;
 }
 
 export const hasContract = (record: Pick<AgencyRecord, 'contractReference'>): boolean => record.contractReference.trim() !== '';
@@ -146,6 +160,16 @@ export const canDecideFee = (
 ): boolean =>
   (actor.stakeholderId !== '' && actor.stakeholderId === record.ownerStakeholderId) ||
   (record.majorPartner && actor.role === MAJOR_PARTNER_ROLE);
+
+/**
+ * Report R30. Who may release a fee: whoever decides it, procurement (the Chief Executive)
+ * and the Marketing Finance Analyst, so a fee whose outcome the agency manager confirmed is
+ * released by someone else.
+ */
+export const canReleaseFee = (
+  record: Pick<AgencyRecord, 'ownerStakeholderId' | 'majorPartner'>,
+  actor: Pick<AgencyActor, 'role' | 'stakeholderId'>,
+): boolean => canDecideFee(record, actor) || actor.role === FINANCE_ROLE || actor.role === PROCUREMENT_ROLE;
 
 const feeDeciders = (record: Pick<AgencyRecord, 'majorPartner'>): string =>
   record.majorPartner ? 'the agency manager or the CMO' : 'the agency manager';
@@ -207,15 +231,40 @@ export function validateAgencyDraft(draft: AgencyDraft, modelOf: (brandId: strin
 }
 
 /** What this actor may change. A contract or status they do not hold stays as it was. */
-export function agencyPatch(draft: AgencyDraft, before: AgencyRecord, role: AppRole): Partial<AgencyRecord> {
+export function agencyPatch(draft: AgencyDraft, before: AgencyRecord, role: AppRole, actorId = '', at: string = DEMO_NOW_ISO): Partial<AgencyRecord> {
+  /* Report R30: a changed rate is held for someone else's approval; the terms stay as they were. */
+  const terms = draft.feeTerms.trim();
+  const rateChanged = terms !== before.feeTerms.trim();
   return {
     ...draft,
     name: draft.name.trim(),
-    feeTerms: draft.feeTerms.trim(),
+    feeTerms: before.feeTerms,
+    pendingFeeTerms: rateChanged ? { terms, raisedByStakeholderId: actorId, raisedAt: at } : before.pendingFeeTerms,
     contractReference: canEditContract(role) ? draft.contractReference.trim() : before.contractReference,
     status: canChangeStatus(before, role) ? draft.status : before.status,
     majorPartner: MAJOR_PARTNER_ROLES.includes(role) ? draft.majorPartner : before.majorPartner,
   };
+}
+
+/**
+ * Report R63. A new agency starts under review, with no contract: its people have no
+ * access (src/lib/agencyAccess.ts) until procurement enters the contract.
+ */
+export const blankAgencyDraft = (ownerStakeholderId: string): AgencyDraft => ({
+  name: '', contractReference: '', scope: [], feeTerms: '', ownerStakeholderId,
+  status: 'Under review', majorPartner: false, renewalDate: '', exitDate: '',
+});
+
+/** Report R63. Who adds an agency to the roster: the agency manager and the CMO. */
+export const canAddAgency = (role: AppRole): boolean => AGENCY_EDIT_ROLES.includes(role);
+
+/**
+ * Report R63. What procurement changes on a record it does not otherwise edit: the
+ * contract reference and its dates, nothing else. Anyone without the contract gets nothing.
+ */
+export function contractPatch(draft: Pick<AgencyDraft, 'contractReference' | 'renewalDate' | 'exitDate'>, role: AppRole): Partial<AgencyRecord> {
+  if (!canEditContract(role)) return {};
+  return { contractReference: draft.contractReference.trim(), renewalDate: draft.renewalDate, exitDate: draft.exitDate };
 }
 
 /* ------------------------------------------------------------------ */
@@ -362,6 +411,79 @@ export interface AgencyFee {
   releaseNote?: string;
   /** AGY-001. Released while still held, before its outcome was confirmed; the CMO was told. */
   releasedBeforeOutcome?: boolean;
+  /**
+   * Report R30. Who added the fee. A fee added in the app waits on approval by someone else
+   * (the CMO or procurement) before its outcome can be confirmed or it can be released.
+   * Seeded fees carry none and stand approved.
+   */
+  addedByStakeholderId?: string;
+  approvedByStakeholderId?: string;
+  approvedAt?: string;
+  /** Report R30, R39. Set when the approver sends the fee back or rejects it, with the reason. */
+  approvalReturn?: { verdict: Exclude<ReviewVerdict, 'Approved'>; byStakeholderId: string; note: string; at: string };
+}
+
+/** Report R30. Who approves a fee or a rate change: the CMO or procurement, never the person who added it. */
+export const FEE_APPROVER_ROLES: readonly AppRole[] = [MAJOR_PARTNER_ROLE, PROCUREMENT_ROLE];
+
+/** Report R30. A fee added in the app that nobody else has approved yet. */
+export const feeAwaitsApproval = (fee: Pick<AgencyFee, 'addedByStakeholderId' | 'approvedByStakeholderId'>): boolean =>
+  Boolean(fee.addedByStakeholderId) && !fee.approvedByStakeholderId;
+
+export const FEE_AWAITS_APPROVAL = 'This fee waits on approval by the CMO or procurement, someone other than the person who added it.';
+
+/** Report R30. Why this person cannot decide this fee's approval, or null. */
+export function feeApprovalBlock(
+  fee: Pick<AgencyFee, 'addedByStakeholderId' | 'approvedByStakeholderId' | 'approvalReturn'>,
+  actor: Pick<AgencyActor, 'role' | 'stakeholderId'>,
+): string | null {
+  if (!feeAwaitsApproval(fee)) return 'This fee is not waiting on approval.';
+  if (fee.approvalReturn?.verdict === 'Rejected') return 'This fee was rejected.';
+  if (isOwnDecision(actor.stakeholderId, fee.addedByStakeholderId)) return OWN_DECISION_REFUSAL;
+  return FEE_APPROVER_ROLES.includes(actor.role) ? null : 'Only the CMO or procurement approves an agency fee.';
+}
+
+/** Report R30, R39. Approve, send back or reject a fee someone else added; the last two say why. */
+export function decideFeeApproval(
+  fee: AgencyFee,
+  verdict: ReviewVerdict,
+  actor: Pick<AgencyActor, 'role' | 'stakeholderId'>,
+  note: string,
+  at: string = DEMO_NOW_ISO,
+): FeeResult {
+  const blocked = feeApprovalBlock(fee, actor);
+  if (blocked) return { ok: false, reason: blocked };
+  const problem = verdictNoteProblem(verdict, note);
+  if (problem) return { ok: false, reason: problem };
+  return verdict === 'Approved'
+    ? { ok: true, patch: { approvedByStakeholderId: actor.stakeholderId, approvedAt: at, approvalReturn: undefined } }
+    : { ok: true, patch: { approvalReturn: { verdict, byStakeholderId: actor.stakeholderId, note: note.trim(), at } } };
+}
+
+/** Report R30. Why this person cannot decide the agency's pending rate change, or null. */
+export function rateChangeBlock(
+  record: Pick<AgencyRecord, 'pendingFeeTerms'>,
+  actor: Pick<AgencyActor, 'role' | 'stakeholderId'>,
+): string | null {
+  if (!record.pendingFeeTerms) return 'No rate change is waiting.';
+  if (isOwnDecision(actor.stakeholderId, record.pendingFeeTerms.raisedByStakeholderId)) return OWN_DECISION_REFUSAL;
+  return FEE_APPROVER_ROLES.includes(actor.role) ? null : 'Only the CMO or procurement approves a rate change.';
+}
+
+/** Report R30. Approving applies the new terms; rejecting (with a reason) leaves the old ones. */
+export function decideRateChange(
+  record: Pick<AgencyRecord, 'pendingFeeTerms' | 'feeTerms'>,
+  verdict: 'Approved' | 'Rejected',
+  actor: Pick<AgencyActor, 'role' | 'stakeholderId'>,
+  note: string,
+): { ok: true; patch: Partial<AgencyRecord> } | { ok: false; reason: string } {
+  const blocked = rateChangeBlock(record, actor);
+  if (blocked) return { ok: false, reason: blocked };
+  const problem = verdictNoteProblem(verdict, note);
+  if (problem) return { ok: false, reason: problem };
+  return verdict === 'Approved'
+    ? { ok: true, patch: { feeTerms: record.pendingFeeTerms?.terms ?? record.feeTerms, pendingFeeTerms: undefined } }
+    : { ok: true, patch: { pendingFeeTerms: undefined } };
 }
 
 export type KpiDirection = KpiDefinition['direction'];
@@ -411,6 +533,7 @@ export function confirmOutcome(
   at: string = DEMO_NOW_ISO,
 ): FeeResult {
   if (!canDecideFee(record, actor)) return { ok: false, reason: `Only ${feeDeciders(record)} can confirm this outcome.` };
+  if (feeAwaitsApproval(fee)) return { ok: false, reason: FEE_AWAITS_APPROVAL };
   if (outcomeConfirmed(fee)) return { ok: false, reason: 'This outcome is already confirmed.' };
   const gap = outcomeGap(cell);
   return gap ? { ok: false, reason: gap } : { ok: true, patch: { confirmedByStakeholderId: actor.stakeholderId, confirmedAt: at } };
@@ -428,7 +551,12 @@ export function releaseFee(
   at: string = DEMO_NOW_ISO,
   note: string = '',
 ): FeeResult {
-  if (!canDecideFee(record, actor)) return { ok: false, reason: `Only ${feeDeciders(record)} can release this fee.` };
+  if (!canReleaseFee(record, actor)) return { ok: false, reason: `Only ${feeDeciders(record)}, procurement or the Marketing Finance Analyst can release this fee.` };
+  if (feeAwaitsApproval(fee)) return { ok: false, reason: FEE_AWAITS_APPROVAL };
+  /* Report R30: the person who confirmed the outcome does not also release the payment. */
+  if (isOwnDecision(actor.stakeholderId, fee.confirmedByStakeholderId)) {
+    return { ok: false, reason: 'You confirmed this outcome, so someone else releases the fee.' };
+  }
   const state = feeState(fee, cell, direction);
   /* AGY-001 (decided): a held fee may be released before its outcome is confirmed, with a reason. */
   if (state === 'Held') {
@@ -541,14 +669,21 @@ export function validateFeeDraft(draft: FeeDraft, record: Pick<AgencyRecord, 'sc
   if (!draft.periodId) errors.periodId = 'Choose a period.';
   if (!isNumber(draft.target) || Number(draft.target) <= 0) errors.target = 'Enter a target above zero.';
   if (!isNumber(draft.amount) || Number(draft.amount) <= 0) errors.amount = 'Enter an amount above zero.';
+  else {
+    /* Report R30: a fee of any size was accepted; the shared single-amount ceiling applies here too. */
+    const tooBig = amountProblem(Math.round(shownToHeld(Number(draft.amount), 'USD')));
+    if (tooBig) errors.amount = tooBig;
+  }
   return errors;
 }
 
-export const feeFromDraft = (agencyId: string, draft: FeeDraft): Omit<AgencyFee, 'id'> => ({
+/** Report R30: a fee added in the app names who added it, so it waits on someone else's approval. */
+export const feeFromDraft = (agencyId: string, draft: FeeDraft, addedByStakeholderId?: string): Omit<AgencyFee, 'id'> => ({
   agencyId, brandId: draft.brandId, label: draft.label.trim(), kpiId: draft.kpiId, periodId: draft.periodId,
   target: Number(draft.target), amount: Math.round(shownToHeld(Number(draft.amount), 'USD')),
   submittedValue: null, submittedNote: '', submittedByStakeholderId: '', submittedAt: '',
   confirmedByStakeholderId: '', confirmedAt: '', releasedByStakeholderId: '', releasedAt: '',
+  ...(addedByStakeholderId ? { addedByStakeholderId } : {}),
 });
 
 /* ------------------------------------------------------------------ */

@@ -17,6 +17,7 @@ import { FINANCE_COLLECTIONS, type BudgetLine } from '@/data/enterprise/finance'
 import { defaultIdeaOwner, ideaPlanLinks, requestFromIdea } from '@/data/enterprise/ideaPlan';
 import { leadReviewFor } from '@/data/enterprise/orgApproval';
 import { NEUTRAL_SCORES, type PlanLine, type PlanRequest } from '@/data/enterprise/planning';
+import { GATE_COLLECTION } from '@/data/enterprise/stageGates';
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO } from '@/data/selectors/campaignSelectors';
 import type { AppRole, Campaign, Idea, Notification } from '@/data/types';
@@ -55,6 +56,8 @@ const promote = () => {
 beforeEach(() => {
   localStorage.clear();
   installPageStubs();
+  /* Report R41: an idea is promoted on a standing Go at its stage gate. */
+  storeRows(GATE_COLLECTION, [{ id: 'GTD-1', ideaId: IDEA.id, gate: 'G0', verdict: 'Go', decidedByStakeholderId: CMO, decidedOn: '2026-12-01', reason: '' }]);
 });
 
 afterEach(() => {

@@ -30,6 +30,8 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { nextId, useAuditLogger, useCollection } from "@/store/DataStore";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
+import { canSeeTradeView, getTradePlanSeed, tradePlansInReach } from "@/data/enterprise/tradePlan";
 
 export function useChannelsEnv(pickedBrandId: string | null) {
   const creative = getChannelCreativeSeed();
@@ -39,7 +41,7 @@ export function useChannelsEnv(pickedBrandId: string | null) {
   const db = useLiveDB();
   const wholeAudiences = useWholeLiveDB().audiences;
   const view = useAccessView();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const log = useAuditLogger();
   const { brandId: scopeBrandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<ChannelScope>(
@@ -56,7 +58,7 @@ export function useChannelsEnv(pickedBrandId: string | null) {
   const signoffs = useHeldCollection<ChannelSignoff>(CHANNEL_COLLECTIONS.signoffs, seed.signoffs);
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? "";
   const actorBrandIds = me?.brandIds ?? [];
 
@@ -224,12 +226,18 @@ export function useChannelsEnv(pickedBrandId: string | null) {
     return done;
   };
 
+  /* CHAN-008: the trade plans of the markets this person reaches, for the trade roles. */
+  const trade = getTradePlanSeed();
+  const showsTrade = canSeeTradeView(role, trade);
+  const tradePlans = showsTrade ? tradePlansInReach(trade.plans, view.regionIds) : [];
+
   const actor = { id: actorId, role };
   const raisersOf = (channelId: string) => channelRaisers(plan, channelId);
 
   return {
     seed, edb, db, role, scope, me, actorId, actorBrandIds,
     channels, segments, lines, budgets, splits, limits, signoffs,
+    showsTrade, tradePlans, tradeLines: trade.lines,
     heldBrandIds, brandOptions, brandId, model, currency, rows, plan, limit, budgetRows, selectable, offered,
     scopeLabel: scopeText(scope, db),
     registerRows: registerRows(

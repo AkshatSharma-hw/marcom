@@ -32,12 +32,14 @@ import { getPackDB, getSeedDB } from '@/data/seed';
 import { DEMO_NOW_ISO, DEMO_NOW_MS } from '@/data/selectors/campaignSelectors';
 import type { Approval, Content, ContentVersion, Notification, Stakeholder } from '@/data/types';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ApprovalDetail from '@/pages/ApprovalDetail';
 import ApprovalGovernancePage from '@/pages/ApprovalGovernancePage';
 import ApprovalsInbox from '@/pages/ApprovalsInbox';
 import { useApprovalDecisions } from '@/lib/useApprovalDecisions';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));

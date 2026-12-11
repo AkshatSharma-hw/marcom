@@ -8,8 +8,11 @@
  *  - Event cards grouped Upcoming (endDate >= TODAY) then Past, each showing
  *    the type chip, venue, date range, region, owner, linked campaign, and the
  *    campaign's communications scheduled inside the event window.
- *  - Per-card expand: a simple run-of-show derived from the campaign's
+ *  - Per-card expand: the event's own run of show (EVT-001: time slots with an
+ *    owner and a status, editable by the event roles), then the campaign's
  *    activities overlapping the event dates.
+ *  - EVT-004: field roles see the events they are named on; sales roles the
+ *    trade events held to meet their accounts.
  *
  * Scope: region filters directly on the event; brand and business unit filter
  * through the linked campaign. Events without a campaign cannot express
@@ -27,10 +30,18 @@ import {
   ListOrdered,
   MapPin,
   Megaphone,
+  Pencil,
+  Plus,
+  Store,
   User,
+  Users,
 } from "lucide-react";
 
 import { useLiveDB, useStoreScope, useStoreScopedDB } from "@/data/useLiveDB";
+import { canEditEvent, canWriteEvents, eventsForViewer, stafferLine, type RunOfShowSlot } from "@/data/enterprise/events";
+import { EventDialog, RunOfShowAgenda } from "@/components/events/EventEditing";
+import { useEventStore } from "@/components/events/useEventStore";
+import { Button } from "@/components/ui/button";
 import { scopeLabelOf } from "@/data/enterprise/scopeLabel";
 import { TODAY } from "@/data/selectors";
 import { TRADE_EVENT_TYPES, type Campaign, type Event, type SeedDB } from "@/data/types";
@@ -105,13 +116,21 @@ function EventCard({
   db,
   event,
   campaign,
+  slots,
 }: {
   db: SeedDB;
   event: Event;
   campaign?: Campaign;
+  slots: readonly RunOfShowSlot[];
 }) {
   const [open, setOpen] = useState(false);
-  const { role } = useRole();
+  const [editing, setEditing] = useState(false);
+  const { role, userId } = useRole();
+  /* EVT-001: an event role edits an event in its scope, and its run of show. */
+  const actor = db.stakeholders.find((s) => s.id === userId);
+  const editable = canEditEvent(role, actor, event, campaign?.brandId);
+  const personName = (id: string): string => db.stakeholders.find((s) => s.id === id)?.name ?? id;
+  const agendaCount = slots.filter((s) => s.eventId === event.id).length;
 
   const regionName =
     db.regions.find((r) => r.id === event.regionId)?.name ?? event.regionId;
@@ -154,9 +173,27 @@ function EventCard({
                   {owner.name}
                 </span>
               )}
+              {(event.staff ?? []).length > 0 && (
+                <span className="inline-flex items-center gap-1" data-testid="event-staff">
+                  <Users className="h-3.5 w-3.5" />
+                  {(event.staff ?? []).map((s) => stafferLine(s, personName)).join(", ")}
+                </span>
+              )}
+              {(event.accountNames ?? []).length > 0 && (
+                <span className="inline-flex items-center gap-1" data-testid="event-accounts">
+                  <Store className="h-3.5 w-3.5" />
+                  Accounts: {(event.accountNames ?? []).join(", ")}
+                </span>
+              )}
             </div>
           </div>
-          <div className="text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {editable && (
+              <Button size="sm" variant="outline" className="h-7" onClick={() => setEditing(true)}>
+                <Pencil className="mr-1 h-3 w-3" aria-hidden="true" />
+                Edit event
+              </Button>
+            )}
             {campaign ? (
               <Link
                 to={`/campaigns/${campaign.id}`}
@@ -211,12 +248,18 @@ function EventCard({
                   open && "rotate-180",
                 )}
               />
-              Run of show ({activities.length})
+              Run of show ({agendaCount})
             </button>
           </CollapsibleTrigger>
           <CollapsibleContent>
+            <div className="mt-2">
+              <RunOfShowAgenda event={event} slots={slots} canEdit={editable} personName={personName} />
+            </div>
+            <div className="mt-3 text-[11px] uppercase tracking-wider text-muted-foreground">
+              Campaign activities in the event window ({activities.length})
+            </div>
             {activities.length === 0 ? (
-              <p className="mt-2 text-xs text-muted-foreground">
+              <p className="mt-1 text-xs text-muted-foreground">
                 No campaign activities overlap this event&apos;s dates.
               </p>
             ) : (
@@ -240,6 +283,7 @@ function EventCard({
           </CollapsibleContent>
         </Collapsible>
       </CardContent>
+      {editing && <EventDialog db={db} event={event} onClose={() => setEditing(false)} />}
     </Card>
   );
 }
@@ -253,8 +297,10 @@ export default function EventsPage() {
   const db = useStoreScopedDB(useLiveDB());
   const { storeNames } = useStoreScope();
   const { brandId, businessUnitId, regionId } = useScope();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const [layout, setLayout] = useState<EventsLayout>("cards");
+  const [creating, setCreating] = useState(false);
+  const { slots } = useEventStore();
 
   const campaignById = useMemo(
     () => new Map(db.campaigns.map((c) => [c.id, c])),
@@ -266,7 +312,8 @@ export default function EventsPage() {
 
   /* Scope: region on the event itself; brand/BU via the linked campaign. */
   const events = useMemo(() => {
-    return db.events
+    /* EVT-004: a field role's events are the ones it is named on; a sales role's, the trade events with account links. */
+    return eventsForViewer(db.events, role, userId ?? "")
       .filter((event) => {
         if (
           agencyScope &&
@@ -295,7 +342,7 @@ export default function EventsPage() {
         (a, b) =>
           a.startDate.localeCompare(b.startDate, DEFAULT_LOCALE) || a.name.localeCompare(b.name, DEFAULT_LOCALE),
       );
-  }, [db, campaignById, agencyScope, brandId, businessUnitId, regionId]);
+  }, [db, campaignById, agencyScope, brandId, businessUnitId, regionId, role, userId]);
 
   const upcoming = events.filter((e) => e.endDate >= TODAY);
   const past = events
@@ -325,7 +372,16 @@ export default function EventsPage() {
       <PageHeader
         title="Events"
         description={storeNames.length > 0 ? `${eventKinds} at your stores. Scope: ${scopeLabelOf({ brandId, businessUnitId, regionId }, db, undefined, storeNames)}` : tradeEvents ? eventKinds : `${eventKinds} across the portfolio`}
+        actions={
+          canWriteEvents(role) ? (
+            <Button size="sm" onClick={() => setCreating(true)}>
+              <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              New event
+            </Button>
+          ) : undefined
+        }
       />
+      {creating && <EventDialog db={db} onClose={() => setCreating(false)} />}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <KpiTile
@@ -427,6 +483,7 @@ export default function EventsPage() {
                   <EventCard
                     key={event.id}
                     db={db}
+                    slots={slots.records}
                     event={event}
                     campaign={
                       event.campaignId
@@ -455,6 +512,7 @@ export default function EventsPage() {
                   <EventCard
                     key={event.id}
                     db={db}
+                    slots={slots.records}
                     event={event}
                     campaign={
                       event.campaignId

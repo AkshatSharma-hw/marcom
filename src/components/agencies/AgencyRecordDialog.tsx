@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { businessModelOf } from "@/data/enterprise";
 import {
-  AGENCY_MANAGER_ROLE, AGENCY_STATUSES, MAJOR_PARTNER_ROLE, MAJOR_PARTNER_ROLES, canChangeStatus, canEditContract, draftFromAgency,
+  AGENCY_MANAGER_ROLE, AGENCY_STATUSES, MAJOR_PARTNER_ROLE, MAJOR_PARTNER_ROLES, blankAgencyDraft, canChangeStatus, canEditContract, draftFromAgency,
   servicesForModel, validateAgencyDraft,
   type AgencyDraft, type AgencyRecord, type AgencyService,
 } from "@/data/enterprise/agencies";
@@ -20,8 +20,13 @@ import type { DraftErrors } from "@/data/enterprise/programs";
 import { LockedPick } from "./shared";
 import type { AgenciesEnv } from "./useAgenciesEnv";
 
-export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv; record: AgencyRecord; onClose: () => void }) {
-  const [draft, setDraft] = useState<AgencyDraft>(() => draftFromAgency(record));
+/**
+ * Report R63. `record` null adds an agency (it starts under review, with no contract unless
+ * the CMO enters one). Procurement, which holds contracts but edits no other field, opens
+ * a record with only its contract reference and dates open.
+ */
+export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv; record: AgencyRecord | null; onClose: () => void }) {
+  const [draft, setDraft] = useState<AgencyDraft>(() => (record ? draftFromAgency(record) : blankAgencyDraft(env.actor.stakeholderId)));
   const [errors, setErrors] = useState<DraftErrors>({});
   const change = (patch: Partial<AgencyDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const modelOf = (brandId: string) => businessModelOf(brandId, env.edb);
@@ -30,7 +35,9 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
     (s) => !s.agencyId && (s.role === AGENCY_MANAGER_ROLE || s.role === MAJOR_PARTNER_ROLE || s.id === draft.ownerStakeholderId),
   );
   const contractEditable = canEditContract(env.role);
-  const statusEditable = canChangeStatus(record, env.role);
+  /* Procurement's view of a record it does not edit: the contract and its dates only. */
+  const contractOnly = record !== null && !env.canEdit(record);
+  const statusEditable = record !== null && !contractOnly && canChangeStatus(record, env.role);
 
   const lineOf = (brandId: string) => draft.scope.find((l) => l.brandId === brandId);
   const toggleBrand = (brandId: string, on: boolean) =>
@@ -42,9 +49,29 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
     });
 
   const save = () => {
+    if (contractOnly && record) {
+      const found: DraftErrors = draft.contractReference.trim() === "" ? { contractReference: "Enter the signed contract's reference." } : {};
+      setErrors(found);
+      if (Object.keys(found).length > 0) return;
+      if (env.saveContract(record, draft)) {
+        toast.success(`Contract saved on ${record.name}.`);
+        onClose();
+      }
+      return;
+    }
     const found = validateAgencyDraft(draft, modelOf);
+    if (!record && env.records.records.some((r) => r.name.trim().toLowerCase() === draft.name.trim().toLowerCase())) {
+      found.name = `${draft.name.trim()} is already on the roster.`;
+    }
     setErrors(found);
     if (Object.keys(found).length > 0) return;
+    if (!record) {
+      const id = env.addRecord(draft);
+      if (!id) return;
+      toast.success(`${draft.name.trim()} added as ${id}, under review. Its people have no access until procurement enters the contract.`);
+      onClose();
+      return;
+    }
     env.saveRecord(record, draft);
     toast.success(`${draft.name.trim()} saved.`);
     onClose();
@@ -54,28 +81,34 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{record.name}</DialogTitle>
-          <DialogDescription>The agency's contract, scope, fee terms and dates.</DialogDescription>
+          <DialogTitle>{record ? record.name : "Add agency"}</DialogTitle>
+          <DialogDescription>
+            {contractOnly
+              ? "Procurement holds the contract: its reference and its dates. The rest of the record is the agency manager's."
+              : record
+                ? "The agency's contract, scope, fee terms and dates."
+                : "A new agency starts under review. Its people get no access until procurement enters the signed contract."}
+          </DialogDescription>
         </DialogHeader>
         <ErrorSummary errors={errors} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Field id="agency-name" label="Name" error={errors.name}>
-            <Input id="agency-name" value={draft.name} onChange={(e) => change({ name: e.target.value })} />
+            <Input id="agency-name" value={draft.name} disabled={contractOnly} onChange={(e) => change({ name: e.target.value })} />
           </Field>
           <LockedPick
-            id="agency-owner" label="Owner" value={draft.ownerStakeholderId} error={errors.ownerStakeholderId}
+            id="agency-owner" label="Owner" value={draft.ownerStakeholderId} error={errors.ownerStakeholderId} disabled={contractOnly}
             options={owners.map((s) => ({ value: s.id, label: `${s.name}, ${s.role}` }))}
             onChange={(ownerStakeholderId) => change({ ownerStakeholderId })}
           />
           <Field
-            id="agency-contract" label="Contract reference"
-            hint={contractEditable ? "An agency without one cannot receive new campaign tasks." : "Procurement holds this field: the Executive role, with the CMO entering it on this page."}
+            id="agency-contract" label="Contract reference" error={errors.contractReference}
+            hint={contractEditable ? "An agency without one cannot receive new campaign tasks, and its people have no access." : "Procurement holds this field: the Executive role, with the CMO entering it on this page."}
           >
             <Input id="agency-contract" value={draft.contractReference} disabled={!contractEditable} onChange={(e) => change({ contractReference: e.target.value })} />
           </Field>
           <LockedPick
             id="agency-status" label="Status" value={draft.status} disabled={!statusEditable}
-            hint={statusEditable ? undefined : "This is a major partner, so its status is the CMO's decision."}
+            hint={statusEditable ? undefined : !record ? "A new agency starts under review." : contractOnly ? "The agency manager sets the status." : "This is a major partner, so its status is the CMO's decision."}
             options={AGENCY_STATUSES.map((s) => ({ value: s, label: s }))}
             onChange={(status) => change({ status: status as AgencyDraft["status"] })}
           />
@@ -87,12 +120,12 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
           </Field>
           <div className="sm:col-span-2">
             <Field id="agency-fees" label="Fee terms" error={errors.feeTerms}>
-              <Textarea id="agency-fees" rows={2} value={draft.feeTerms} onChange={(e) => change({ feeTerms: e.target.value })} />
+              <Textarea id="agency-fees" rows={2} value={draft.feeTerms} disabled={contractOnly} onChange={(e) => change({ feeTerms: e.target.value })} />
             </Field>
           </div>
           <div className="flex items-center gap-2 sm:col-span-2">
             <Checkbox
-              id="agency-major" checked={draft.majorPartner} disabled={!MAJOR_PARTNER_ROLES.includes(env.role)}
+              id="agency-major" checked={draft.majorPartner} disabled={!record || contractOnly || !MAJOR_PARTNER_ROLES.includes(env.role)}
               onCheckedChange={(on) => change({ majorPartner: on === true })}
             />
             <Label htmlFor="agency-major">Major partner: the CMO decides its status</Label>
@@ -106,7 +139,7 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
                 <div key={brand.id} className="space-y-1">
                   <div className="flex items-center gap-2">
                     <Checkbox
-                      id={`agency-brand-${brand.id}`} checked={line !== undefined}
+                      id={`agency-brand-${brand.id}`} checked={line !== undefined} disabled={contractOnly}
                       onCheckedChange={(on) => toggleBrand(brand.id, on === true)}
                     />
                     <Label htmlFor={`agency-brand-${brand.id}`}>{brand.name}</Label>
@@ -117,7 +150,7 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
                       {servicesForModel(modelOf(brand.id)).map((service) => (
                         <div key={service} className="flex items-center gap-1.5">
                           <Checkbox
-                            id={`agency-service-${brand.id}-${service}`} checked={line.services.includes(service)}
+                            id={`agency-service-${brand.id}-${service}`} checked={line.services.includes(service)} disabled={contractOnly}
                             onCheckedChange={(on) => toggleService(brand.id, service, on === true)}
                           />
                           <Label htmlFor={`agency-service-${brand.id}-${service}`} className="font-normal">{service}</Label>
@@ -132,7 +165,7 @@ export function AgencyRecordDialog({ env, record, onClose }: { env: AgenciesEnv;
         </Field>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={save}>Save record</Button>
+          <Button onClick={save}>{contractOnly ? "Save contract" : record ? "Save record" : "Add agency"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

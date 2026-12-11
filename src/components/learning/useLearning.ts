@@ -14,6 +14,7 @@ import { brandLabel } from "@/data/enterprise/accessUsers";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
 import { useCollection } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /** The module's shared reads. Each tab takes what it needs from here. */
 export function useLearning() {
@@ -36,7 +37,7 @@ export function useLearning() {
   const options = useMemo(() => tagOptions(db, edb, focusAreas), [db, edb, focusAreas]);
   const stopContext: StopContext = { programs, decisions, stopRecords: stopRecords.records };
   /* The signed-in person, so one of several in a role files and approves as themselves (LRN-003). */
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   /* Not held: bell items reach people whatever they hold. */
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const access = learningAccess(db, role);

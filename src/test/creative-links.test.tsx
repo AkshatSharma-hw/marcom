@@ -16,8 +16,8 @@ import type { CreativeAsset } from '@/data/enterprise/creative';
 import { buildUsageIndex, campaignAssetWarnings } from '@/data/enterprise/dam';
 import { getSeedDB } from '@/data/seed';
 import { RoleProvider } from '@/lib/rbac';
-import { ScopeProvider } from '@/lib/scope';
-import { DataProvider } from '@/store/DataStore';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import { DataProvider } from '@/store/DataProvider';
 
 const db = getSeedDB();
 const assets = getChannelCreativeSeed().assets;

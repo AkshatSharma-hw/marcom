@@ -17,6 +17,7 @@ import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { getSeedDB } from "@/data/seed";
 import type { Campaign, ChannelExecution, Communication, SeedDB } from "@/data/types";
 import { canDo, canReachPath, useRole } from "@/lib/rbac";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 import { useScope } from "@/lib/scope";
 import { applyScope, segmentSize, TODAY } from "@/data/selectors";
 import { fmtDate, plural } from "@/lib/format";
@@ -123,7 +124,7 @@ function isEmployeeCampaign(db: SeedDB, campaign: Campaign): boolean {
 export default function InternalCommsPage() {
   const db = useLiveDB();
   const { brandId, businessUnitId, regionId } = useScope();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const communications = useHeldCollection<Communication>(
     "communications",
     getSeedDB().communications,
@@ -270,7 +271,8 @@ export default function InternalCommsPage() {
   /* INT-001: a new employee message starts typed internal, to the employee audience, on the intranet. */
   const employeeAudience = db.audiences.find((a) => a.audienceKind === "employee");
   const intranetIds = db.channels.filter((c) => INTERNAL_CHANNEL_KINDS.includes(c.channelKind)).map((c) => c.id);
-  const me = db.stakeholders.find((s) => s.role === role);
+  /* The signed-in person owns a new message, not the first holder of the role. */
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const createMessage = (draft: {
     subject: string; commsType: Communication["commsType"]; classification: Communication["classification"];
     audienceId: string; body?: string; channelId?: string;

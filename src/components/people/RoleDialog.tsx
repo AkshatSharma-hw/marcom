@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  DISCIPLINES, businessUnitOfBrand, canRaiseRole, draftFromRole, emptyRoleDraft, hiringManagers, linkableGaps, roleFromDraft, roleRaisedNotice, skillsForModel,
+  DISCIPLINES, businessUnitOfBrand, canRaiseRole, draftFromRole, emptyRoleDraft, hiringManagerOptions, linkableGaps, roleFromDraft, roleRaisedNotice, skillsForModel,
   validateRoleDraft, type OpenRole, type RoleDraft,
 } from "@/data/enterprise/people";
 import { getSeedDB } from "@/data/seed";
@@ -26,22 +26,29 @@ export function RoleDialog({ env, role, onClose }: { env: PeopleEnv; role: OpenR
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const { currentUser } = useRole();
   const brands = env.db.brands.filter((b) => env.brandIds.includes(b.id) && canRaiseRole(actor, b.id));
+  /* CAMP-002: the brand's own Brand Managers, the Head of Brand and the CMO; the signed-in
+     person is the default when they are one of them. */
+  const managersOf = (brandId: string) => hiringManagerOptions(seed.people, env.brandManagers, brandId);
+  const defaultManager = (brandId: string) => {
+    const managers = managersOf(brandId);
+    /* PEOPLE-004: anyone else raises for the brand's head of brand, who manages the brand teams. */
+    const head = actor.role === "Brand Manager" ? managers.find((p) => p.appRole === "Brand Manager" && seed.people.some((x) => x.id === p.id)) : undefined;
+    return (managers.find((p) => p.id === env.selfId) ?? head ?? managers[0])?.id ?? "";
+  };
   const [draft, setDraft] = useState<RoleDraft>(() => {
     if (role) return draftFromRole(role);
     const brandId = brands[0]?.id ?? "";
-    const managers = hiringManagers(seed.people, brandId);
-    /* PEOPLE-004: a Brand Manager off the roster raises for the brand's head of brand, who manages the brand teams. */
-    const head = actor.role === "Brand Manager" ? managers.find((p) => p.appRole === "Brand Manager") : undefined;
-    const manager = managers.find((p) => p.id === actor.personId) ?? head ?? managers[0];
-    return emptyRoleDraft(brandId, manager?.id ?? "");
+    return emptyRoleDraft(brandId, defaultManager(brandId));
   });
   const [errors, setErrors] = useState<DraftErrors>({});
   const change = (patch: Partial<RoleDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
-  const managers = hiringManagers(seed.people, draft.brandId);
+  const managers = managersOf(draft.brandId);
   const gaps = linkableGaps(allViews, draft.brandId);
-  const ctx = { views: allViews, people: seed.people, actorId: actor.personId, previous: role ?? undefined };
-  const isManager = actor.personId === draft.hiringManagerId;
+  /* A Brand Manager off the roster who names itself writes the justification as the hiring manager. */
+  const actorId = actor.personId ?? (env.selfId && env.selfId === draft.hiringManagerId ? env.selfId : null);
+  const ctx = { views: allViews, people: [...seed.people, ...managers.filter((m) => !seed.people.some((p) => p.id === m.id))], actorId, previous: role ?? undefined };
+  const isManager = actorId !== null && actorId === draft.hiringManagerId;
   const managerName = env.personName(draft.hiringManagerId);
   const disciplines = new Set(skillsForModel(env.modelOf(draft.brandId)).map((s) => s.disciplineId));
 
@@ -55,6 +62,7 @@ export function RoleDialog({ env, role, onClose }: { env: PeopleEnv; role: OpenR
     const record = role || !unit ? drafted : { ...drafted, businessUnitId: unit };
     if (role) {
       env.roles.updateIn(role.id, record);
+      env.tellHiringMove(role, { ...role, ...record });
       toast.success(`${record.title} saved`);
       onClose();
       return;
@@ -64,11 +72,11 @@ export function RoleDialog({ env, role, onClose }: { env: PeopleEnv; role: OpenR
     if (!id) return;
     const notice = roleRaisedNotice({
       roleId: id, title: record.title, brandName: env.brandName(record.brandId), hiringManagerId: record.hiringManagerId,
-      actorId: actor.personId, actorName: currentUser.name, justified: Boolean(record.justifiedById),
+      actorId: actorId ?? env.selfId, actorName: currentUser.name, justified: Boolean(record.justifiedById),
     });
     if (notice) notifications.createIn(notice);
     toast.success(
-      record.hiringManagerId && record.hiringManagerId !== actor.personId
+      record.hiringManagerId && record.hiringManagerId !== (actorId ?? env.selfId)
         ? `${record.title} raised. Waiting on ${managerName} (hiring manager).`
         : `${record.title} raised.`,
     );
@@ -92,7 +100,7 @@ export function RoleDialog({ env, role, onClose }: { env: PeopleEnv; role: OpenR
               id="people-role-brand"
               label="Brand"
               value={draft.brandId}
-              onChange={(brandId) => change({ brandId, gapId: "", disciplineId: "", hiringManagerId: hiringManagers(seed.people, brandId)[0]?.id ?? "" })}
+              onChange={(brandId) => change({ brandId, gapId: "", disciplineId: "", hiringManagerId: defaultManager(brandId) })}
               options={(role ? env.db.brands.filter((b) => b.id === role.brandId) : brands).map((b) => ({ value: b.id, label: b.name }))}
               error={errors.brandId}
             />

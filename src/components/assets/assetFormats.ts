@@ -27,3 +27,17 @@ export const mediaFormat = (mediaType: string): DesignFormat =>
 
 export const standaloneFormat = (mediaType: string): DesignFormat =>
   (MEDIA_STANDALONE_FORMAT as Record<string, DesignFormat | undefined>)[mediaType] ?? "document";
+
+/**
+ * ASSET-007. What an image is used as, read from its file name, so a row's thumbnail says
+ * "Packshot thumbnail" rather than calling every image a social post. Renders and concepts
+ * are display renders; pack shots, sized packs and label close-ups are packshots; the rest
+ * are lifestyle images. Other media keep their format's name.
+ */
+export function thumbnailUseOf(filename: string, mediaType: string, kind?: string): string | undefined {
+  if (mediaType !== "image") return undefined;
+  const name = filename.toLowerCase();
+  if (/render|concept|mock-?up/.test(name)) return "Display render";
+  if (kind === "Pack shot" || kind === "Pack" || /pack-?shot|\d+(ml|g|l)\b|close-?up|label/.test(name)) return "Packshot";
+  return "Lifestyle image";
+}

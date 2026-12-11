@@ -1,49 +1,27 @@
-import {
-  createContext,
-  useContext,
-  useState,
-  useEffect,
-  useRef,
-  useCallback,
-  useMemo,
-  type ReactNode,
-} from "react";
+/**
+ * The record store's provider: the React state and the localStorage round-trip.
+ * The context, the hooks and `nextId` are in src/store/DataStore.ts; this file holds
+ * only the component, so fast refresh can reload it.
+ */
+
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from "react";
+import { toast } from "sonner";
 
 import { activeDemoPackId } from "@/lib/demoPack";
-import {
-  appendAudit,
-  collectionForEntity,
-  describeCollection,
-  diffFields,
-  personalFieldsOf,
-  parseAuditLog,
-  type AuditDraft,
-} from "@/lib/auditTrail";
+import { appendAudit, describeCollection, diffFields, personalFieldsOf, parseAuditLog, type AuditDraft } from "@/lib/auditTrail";
 import { useRole } from "@/lib/rbac";
-import { toast } from "sonner";
 import { ReadOnlyViewError } from "@/lib/viewAs";
+import { sealStore, storeIntegrity, storeSealKeyOf, type StoreIntegrity } from "@/lib/signInSession";
 import type { AuditRecord } from "@/data/types";
-
-/**
- * Client-side record store for the MarComm demo.
- *
- * There is no backend and no network layer in this app — every screen ships
- * with its data as a module-level seed array. This store gives Save/Delete
- * buttons somewhere to write to, and persists to localStorage so records
- * survive a reload.
- *
- * Collections are *self-registering*: a screen passes its existing seed array
- * to `useCollection` and gets back live records plus CRUD helpers. Nothing is
- * copied into storage until it is actually mutated, so untouched modules keep
- * rendering their original seed and the payload stays small.
- *
- * Every mutation also writes an `AuditRecord` (src/data/types.ts) into a
- * durable, append-only trail persisted in the same payload as the records. The
- * shape and the append rules live in src/lib/auditTrail.ts; this file owns the
- * React state and the storage round-trip.
- *
- * Ported from the sibling governance app (ui/governance/src/app/store/DataStore.tsx).
- */
+import {
+  DataContext,
+  currentSystemActor,
+  nextId,
+  toEntry,
+  type AuditEvent,
+  type Collections,
+  type StoredRow,
+} from "@/store/DataStore";
 
 /**
  * Persisted state is scoped to the active demo pack.
@@ -56,115 +34,19 @@ import type { AuditRecord } from "@/data/types";
 const STORAGE_KEY = `marcomm-store:${activeDemoPackId()}`;
 const VERSION = "v1"; // bump to discard saved data after a breaking seed change
 
-/** Every record the store manages must carry a stable string id. */
-export interface StoreRecord {
-  id: string;
-}
-
-type StoredRow = StoreRecord & Record<string, unknown>;
-type Collections = Record<string, StoredRow[]>;
-
-/**
- * Flat view of one audit record, as the audit surfaces consume it.
- *
- * This is a projection, not the source of truth — the persisted trail holds
- * full `AuditRecord`s. It stays because RecordAuditTrail, AgentActivityRail and
- * the crisis timeline all key off `recordId`/`ts`, and because those surfaces
- * merge these entries with seeded `AuditRecord`s: keeping the projection means
- * their merge keeps working unchanged now that the entries survive a reload.
- *
- * `action` covers the two trail-level events as well as the CRUD verbs —
- * a cap trim and a store reset are things that happened to the record set and
- * are recorded rather than performed silently.
- */
-export interface AuditEntry {
-  id: string;
-  ts: number;
-  collection: string;
-  recordId: string;
-  action: "create" | "update" | "delete" | "reset" | "trim";
-  label: string;
-}
-
-/** Action-string suffix → the verb the flat projection exposes. */
-const ENTRY_ACTIONS: Record<string, AuditEntry["action"]> = {
-  created: "create",
-  updated: "update",
-  deleted: "delete",
-  reset: "reset",
-  trimmed: "trim",
-};
-
-/** `AuditRecord` → `AuditEntry`; lossless because entity ↔ collection is 1:1. */
-function toEntry(record: AuditRecord): AuditEntry {
-  const suffix = record.action.slice(record.action.lastIndexOf(".") + 1);
-  return {
-    id: record.id,
-    ts: Date.parse(record.at),
-    collection: collectionForEntity(record.entityType),
-    recordId: record.entityId,
-    action: ENTRY_ACTIONS[suffix] ?? "update",
-    label: record.detail,
-  };
-}
-
-/** ACCESS-001. An audit entry that is not a record change, such as "Viewed as". */
-export type AuditEvent = Omit<AuditDraft, "actorStakeholderId">;
-
-interface DataContextValue {
-  /** Append one event to the durable trail, as the signed-in person. */
-  recordEvent: (event: AuditEvent) => void;
-  data: Collections;
-  seeded: (collectionId: string, seed: StoredRow[]) => StoredRow[];
-  createIn: (
-    collectionId: string,
-    seed: StoredRow[],
-    record: Partial<StoredRow>,
-    idPrefix?: string
-  ) => string;
-  updateIn: (
-    collectionId: string,
-    seed: StoredRow[],
-    recordId: string,
-    patch: Partial<StoredRow>
-  ) => void;
-  removeFrom: (collectionId: string, seed: StoredRow[], recordId: string) => void;
-  resetCollection: (collectionId: string) => void;
-  resetAll: () => void;
-  audit: AuditEntry[];
-  /** The durable trail itself, in the shape every audit surface already reads. */
-  auditRecords: AuditRecord[];
-}
-
-const DataContext = createContext<DataContextValue | null>(null);
-
-/* The random `uid()` that used to id audit entries is gone: a durable trail
-   needs ids that are stable across reloads and orderable against each other,
-   which is what auditTrail.ts's `ADT-RT-nnnn` sequence provides. */
-
-/** Next sequential id following the convention already present in a collection. */
-export function nextId(
-  records: ReadonlyArray<{ id?: unknown; code?: unknown }>,
-  prefix = "REC-"
-): string {
-  let learnedPrefix = prefix;
-  let width = 3;
-  let max = 0;
-  for (const r of records) {
-    const raw = String(r?.code ?? r?.id ?? "");
-    const m = raw.match(/^(.*?)(\d+)$/);
-    if (m) {
-      learnedPrefix = m[1];
-      width = Math.max(width, m[2].length);
-      max = Math.max(max, parseInt(m[2], 10));
-    }
-  }
-  return `${learnedPrefix}${String(max + 1).padStart(width, "0")}`;
-}
-
 interface PersistedState {
   data: Collections;
   audit: AuditRecord[];
+  integrity: StoreIntegrity;
+}
+
+/** R09. The saved payload against the seal the app wrote beside it. */
+function integrityOf(raw: string | null, auditCount: number): StoreIntegrity {
+  try {
+    return storeIntegrity(raw, auditCount, localStorage.getItem(storeSealKeyOf()));
+  } catch {
+    return "intact";
+  }
 }
 
 /**
@@ -177,9 +59,10 @@ interface PersistedState {
  * makes drift hardest to spot.
  */
 function loadInitial(): PersistedState {
-  const empty: PersistedState = { data: {}, audit: [] };
+  const empty: PersistedState = { data: {}, audit: [], integrity: "intact" };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...empty, integrity: integrityOf(null, 0) };
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
       if (
@@ -189,11 +72,14 @@ function loadInitial(): PersistedState {
         typeof (parsed as { data?: unknown }).data === "object" &&
         (parsed as { data?: unknown }).data !== null
       ) {
+        const audit = parseAuditLog((parsed as { audit?: unknown }).audit);
         return {
           data: (parsed as { data: Collections }).data,
-          audit: parseAuditLog((parsed as { audit?: unknown }).audit),
+          audit,
+          integrity: integrityOf(raw, audit.length),
         };
       }
+      return { ...empty, integrity: integrityOf(raw, 0) };
     }
   } catch {
     /* corrupt or unavailable storage — fall back to seeds */
@@ -207,6 +93,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
   /* Oldest-first, and only ever appended to — see appendAudit(). Deliberately
      no setter is exposed that can edit or remove an entry. */
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>(initial.audit);
+  /* R09. Read once at load: what the app writes from here on is sealed as it goes, so
+     the finding stays on screen for the session rather than clearing on the next save. */
+  const [integrity] = useState<StoreIntegrity>(initial.integrity);
   // Lazy persistence: nothing is written to localStorage until a mutation
   // (create/update/remove/reset) actually happens in this session.
   const dirty = useRef(false);
@@ -232,10 +121,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!dirty.current) return;
     try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ __v: VERSION, data, audit: auditRecords })
-      );
+      const payload = JSON.stringify({ __v: VERSION, data, audit: auditRecords });
+      localStorage.setItem(STORAGE_KEY, payload);
+      /* R09. Sealed with its audit count, so an edit or a wiped trail shows on reload. */
+      sealStore(localStorage, payload, auditRecords.length);
     } catch {
       /* quota exceeded — keep working in memory */
     }
@@ -249,10 +138,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
    * cannot depend on which call site got there first.
    */
   const record = useCallback(
-    (draft: Omit<AuditDraft, "actorStakeholderId">) =>
+    (draft: Omit<AuditDraft, "actorStakeholderId">) => {
+      /* Report R10: read at the call, so an automatic change is filed as the system's. */
+      const actor = currentSystemActor() ?? userId;
       setAuditRecords((log) =>
-        appendAudit(log, { ...draft, actorStakeholderId: userId })
-      ),
+        appendAudit(log, { ...draft, actorStakeholderId: actor })
+      );
+    },
     [userId]
   );
 
@@ -434,6 +326,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       resetAll,
       audit,
       auditRecords,
+      integrity,
     }),
     [
       recordEvent,
@@ -446,89 +339,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       resetAll,
       audit,
       auditRecords,
+      integrity,
     ]
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
-}
-
-function useStore(): DataContextValue {
-  const ctx = useContext(DataContext);
-  if (!ctx) throw new Error("useCollection must be used inside <DataProvider>");
-  return ctx;
-}
-
-/**
- * Live rows when a store is mounted, else the seed. For read-only labels that can
- * also render in a test or a frame without the app's providers.
- */
-export function useOptionalRecords<T extends StoreRecord>(collectionId: string, seed: T[]): T[] {
-  const ctx = useContext(DataContext);
-  return (ctx ? ctx.seeded(collectionId, seed as unknown as StoredRow[]) : seed) as unknown as T[];
-}
-
-export interface Collection<T extends StoreRecord> {
-  /** Live records — saved copy if the collection has been touched, else the seed. */
-  records: T[];
-  /** Create a record; id is derived via nextId() when omitted. Returns the id. */
-  createIn: (record: Omit<T, "id"> & { id?: string }, idPrefix?: string) => string;
-  updateIn: (recordId: string, patch: Partial<T>) => void;
-  removeFrom: (recordId: string) => void;
-  /** Discard local edits for this collection and fall back to the shipped seed. */
-  resetCollection: () => void;
-  /** Discard local edits for every collection. */
-  resetAll: () => void;
-  audit: AuditEntry[];
-}
-
-/**
- * Register a screen's seed data with the store and get live records + CRUD back.
- *
- * @param collectionId stable collection key, e.g. "campaigns"
- * @param seed         the array the screen previously rendered directly
- */
-export function useCollection<T extends StoreRecord>(
-  collectionId: string,
-  seed: T[]
-): Collection<T> {
-  const store = useStore();
-  const seedRows = seed as unknown as StoredRow[];
-  const records = store.seeded(collectionId, seedRows) as unknown as T[];
-
-  return useMemo(
-    () => ({
-      records,
-      createIn: (record: Omit<T, "id"> & { id?: string }, idPrefix?: string) =>
-        store.createIn(collectionId, seedRows, record as Partial<StoredRow>, idPrefix),
-      updateIn: (recordId: string, patch: Partial<T>) =>
-        store.updateIn(collectionId, seedRows, recordId, patch as Partial<StoredRow>),
-      removeFrom: (recordId: string) =>
-        store.removeFrom(collectionId, seedRows, recordId),
-      resetCollection: () => store.resetCollection(collectionId),
-      resetAll: store.resetAll,
-      audit: store.audit,
-    }),
-    [records, collectionId, seedRows, store]
-  );
-}
-
-/** ACCESS-001. Writes one non-record event to the audit trail as the signed-in person. */
-export function useAuditLogger(): (event: AuditEvent) => void {
-  return useStore().recordEvent;
-}
-
-/** Flat, newest-first view of the durable trail. */
-export function useAuditTrail(): AuditEntry[] {
-  return useStore().audit;
-}
-
-/**
- * The durable trail as `AuditRecord`s, oldest-first.
- *
- * Same shape as `db.auditRecords`, so a surface can concatenate the seeded
- * history with what this session wrote and sort the result by `at` without
- * translating between two event vocabularies.
- */
-export function useAuditRecords(): AuditRecord[] {
-  return useStore().auditRecords;
 }

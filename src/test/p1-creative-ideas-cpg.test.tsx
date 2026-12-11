@@ -29,6 +29,7 @@ import ExperimentsPage from '@/pages/ExperimentsPage';
 import IdeaDetail from '@/pages/IdeaDetail';
 import IdeationHub from '@/pages/IdeationHub';
 import { installPageStubs, mountPage, storeRows, storedRows } from './sweep/orgMount';
+import { GATE_COLLECTION } from '@/data/enterprise/stageGates';
 
 vi.hoisted(() => vi.stubEnv('VITE_DEMO_PACK', 'cpg'));
 vi.setConfig({ testTimeout: 90_000 });
@@ -220,6 +221,8 @@ describe('CRE-014 and IDEA-003: one brief store', () => {
   });
 
   it('as CMO, Promote IDE-009 writes the brief to Briefs & testing, where it is listed as a draft on its campaign', async () => {
+    /* Report R41: the idea carries a standing Go at its stage gate. */
+    storeRows(GATE_COLLECTION, [{ id: 'GTD-1', ideaId: 'IDE-009', gate: 'G0', verdict: 'Go', decidedByStakeholderId: 'STK-O02', decidedOn: '2026-12-01', reason: '' }]);
     mountAs(IdeationHub, '/ideas', CMO);
     const row = document.getElementById('idea-IDE-009') as HTMLElement;
     fireEvent.click(within(row).getByRole('button', { name: 'Promote to campaign' }));

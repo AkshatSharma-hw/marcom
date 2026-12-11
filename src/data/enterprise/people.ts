@@ -20,6 +20,7 @@ import { reasonProblem } from '@/lib/decisionConfirm';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { fmtDate, plural } from '@/lib/format';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
+import { notifyEach } from '@/lib/notify';
 import type { AppRole } from '@/lib/rbac';
 import { businessModelOf, getEnterpriseDB } from './index';
 import { scopedBrandIds } from './privacy';
@@ -510,6 +511,32 @@ export function hiringManagers(people: readonly Person[], brandId: string): Pers
   return people.filter((p) => p.appRole && FUNCTIONAL_HEAD_ROLES.includes(p.appRole) && p.brandIds.includes(brandId));
 }
 
+/** A signed-in person off the roster, read as a person of the module (a one-brand Brand Manager). */
+export function personFromStakeholder(s: { id: string; name: string; role: AppRole; email: string; businessUnitId: string; regionId: string; brandIds: readonly string[] }): Person {
+  const profile = s.role === 'Agency User' ? { disciplineId: 'brand' as DisciplineId, level: 3 } : ROLE_PROFILES[s.role];
+  return {
+    id: s.id, name: s.name, title: s.role, email: s.email, appRole: s.role,
+    businessUnitId: s.businessUnitId, regionId: s.regionId, brandIds: [...s.brandIds], ...profile,
+  };
+}
+
+/**
+ * CAMP-002, the owner rule on "Raise a role". The hiring managers of a brand's role: its own
+ * Brand Managers (the one-brand people the access overlay seats, off the roster) first, then
+ * the functional heads on the roster (the Head of Brand, the CMO). The signed-in Brand Manager
+ * is the default and can name itself for its own brand's role.
+ */
+export function hiringManagerOptions(
+  people: readonly Person[],
+  brandManagers: readonly Person[],
+  brandId: string,
+): Person[] {
+  const own = brandManagers
+    .filter((p) => p.appRole === 'Brand Manager' && p.brandIds.includes(brandId) && !people.some((x) => x.id === p.id))
+    .sort((a, b) => a.brandIds.length - b.brandIds.length || a.name.localeCompare(b.name, DEFAULT_LOCALE));
+  return [...own, ...hiringManagers(people, brandId)];
+}
+
 /* ------------------------------------------------------------------ */
 /* Notices (PEOPLE-001, PEOPLE-003, PEOPLE-004)                        */
 /* ------------------------------------------------------------------ */
@@ -613,6 +640,88 @@ export function planSentNotices(input: {
     out.push(peopleNotice(`PLS-${input.plan.id}`, subject.id, subject.id, `Your development plan was sent to HR for approval on ${fmtDate(at)}.`, at));
   }
   return out;
+}
+
+/**
+ * U-73. HR approving a plan closes the loop PEOPLE-001 opened: the line manager who sent
+ * it ("Development plan for <person> was approved by <HR> on Oct 31, 2026.") and the
+ * person, when they sign in ("Your development plan was approved by <HR> on …"). Never
+ * the approver.
+ */
+export function planApprovedNotices(input: {
+  plan: Pick<DevelopmentPlan, 'id' | 'personId'>;
+  approverId: string | null;
+  lineManagers: LineManagerMap;
+  people: readonly Person[];
+  at?: string;
+}): Notification[] {
+  const at = input.at ?? DEMO_NOW_ISO;
+  const nameOf = (id: string | null) => input.people.find((p) => p.id === id)?.name ?? 'HR';
+  const by = `${nameOf(input.approverId)} on ${fmtDate(at)}`;
+  const out: Notification[] = [];
+  const managerId = input.lineManagers[input.plan.personId];
+  if (managerId && managerId !== input.approverId) {
+    out.push(peopleNotice(`PLA-${input.plan.id}`, managerId, input.plan.personId,
+      `Development plan for ${nameOf(input.plan.personId)} was approved by ${by}.`, at));
+  }
+  const subject = input.people.find((p) => p.id === input.plan.personId);
+  if (subject?.appRole && subject.id !== input.approverId) {
+    out.push(peopleNotice(`PLA-${input.plan.id}`, subject.id, subject.id, `Your development plan was approved by ${by}.`, at));
+  }
+  return out;
+}
+
+/** Gap noted 7 Dec (U-73). A hiring role moved on, or handed to another hiring manager, opens the hiring plan. */
+export const HIRING_MOVE_PREFIX = 'NTF-HIR-';
+
+/**
+ * Gap noted 7 Dec (U-73). Moving a hiring role tells the people it moves: the hiring manager
+ * (both of them when the role changes hands, the one moved in and the one moved out), each
+ * one's line manager, and HR (the Chief Executive), who approves requisitions. Never the
+ * person who moved it, and never a seeded team member with no bell. For example
+ * "Corporate Communications Lead, Meridian moved the role 'Sparkle Dish shopper insights
+ * manager' (Sparkle Dish) from Sourcing to Interviewing on Oct 31, 2026."
+ */
+export function hiringMoveNotices(input: {
+  before: Pick<OpenRole, 'id' | 'title' | 'status' | 'hiringManagerId'>;
+  after: Pick<OpenRole, 'status' | 'startDate' | 'hiringManagerId' | 'title'>;
+  actorId: string | null;
+  actorName: string;
+  brandName: string;
+  people: readonly Person[];
+  lineManagers: LineManagerMap;
+  nameOf: (id: string) => string;
+  at?: string;
+}): Notification[] {
+  const { before, after, people, lineManagers } = input;
+  const at = input.at ?? DEMO_NOW_ISO;
+  const handedOver = before.hiringManagerId !== after.hiringManagerId;
+  const movedOn = before.status !== after.status;
+  if (!handedOver && !movedOn) return [];
+  const role = `the role '${after.title}' (${input.brandName})`;
+  const parts: string[] = [];
+  if (movedOn) {
+    const starts = after.status === 'Start date set' && after.startDate ? `, starting ${fmtDate(after.startDate)}` : '';
+    parts.push(`${input.actorName} moved ${role} from ${before.status} to ${after.status}${starts} on ${fmtDate(at)}.`);
+  }
+  if (handedOver) {
+    const from = before.hiringManagerId ? ` in place of ${input.nameOf(before.hiringManagerId)}` : '';
+    parts.push(`${input.actorName} made ${input.nameOf(after.hiringManagerId)} the hiring manager of ${role}${from} on ${fmtDate(at)}.`);
+  }
+  const moved = [after.hiringManagerId, handedOver ? before.hiringManagerId : null].filter((id): id is string => !!id);
+  /* A roster member with no app identity has no bell; someone off the roster (a brand's own Brand Manager) does. */
+  const hasBell = (id: string): boolean => people.find((p) => p.id === id)?.appRole !== null;
+  const recipients = [...moved, ...moved.map((id) => lineManagers[id]), planApproverOf(people)?.id].filter(
+    (id): id is string => !!id && hasBell(id),
+  );
+  const key = movedOn ? after.status.replace(/\s+/g, '') : `HM-${after.hiringManagerId}`;
+  return notifyEach(recipients, input.actorId, (to) => `${HIRING_MOVE_PREFIX}${before.id}-${key}-${to}`, {
+    subjectEntity: 'Stakeholder',
+    subjectId: before.id,
+    message: parts.join(' '),
+    kind: 'assignment',
+    at,
+  });
 }
 
 /**

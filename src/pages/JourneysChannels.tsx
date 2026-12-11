@@ -34,6 +34,7 @@ import {
   ledgerEntryForPush,
   mergeSendLedger,
   openingSendLedger,
+  readableOptInPct,
   type SendGateDecision,
   type SendLedgerEntry,
 } from "@/data/selectors/sendGate";
@@ -387,14 +388,16 @@ function buildHandoff(
         .filter((c) => c.segmentId === segment.id)
         .filter((c) => kindSet.size === 0 || kindSet.has(c.channelKind))
         .slice()
-        .sort((a, b) => a.optedInPct - b.optedInPct);
+        .sort((a, b) => (readableOptInPct(a) ?? -1) - (readableOptInPct(b) ?? -1));
+      /* R46: an unreadable share sorts first and binds, so the segment hands off nobody. */
       const binding = summaries[0] ?? null;
+      const bindingPct = readableOptInPct(binding);
       const population = segmentSize(db, segment.id);
-      const consented = binding ? Math.floor((population * binding.optedInPct) / 100) : 0;
+      const consented = bindingPct === null ? 0 : Math.floor((population * bindingPct) / 100);
       return {
         segment,
         population,
-        consentedPct: binding?.optedInPct ?? null,
+        consentedPct: bindingPct,
         consentKind: binding?.channelKind ?? null,
         consented,
         suppressed,

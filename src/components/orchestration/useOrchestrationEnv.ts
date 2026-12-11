@@ -16,7 +16,7 @@ import {
   type EnforcementLogEntry, type Individual,
 } from "@/data/enterprise/customerData";
 import {
-  ORCHESTRATION_COLLECTIONS, advanceClock, brandClockDay, canCreateJourneys, canEditJourneys, canReviewConsent, capEditRefusal,
+  ORCHESTRATION_COLLECTIONS, advanceClock, brandClockDay, canCreateJourneys, canEditJourneys, canReviewConsent, capEditRefusal, journeyFreezeRefusal,
   flattenLedger, journeyDeleteRefusal, journeyDeletedNotices, journeyEditRefusal,
   getOrchestrationSeed, holdoutUnit, journeyInScope, orchestrationContext, orchestrationTiles, resumeOnEvent, sendBatchOf,
   sequentialIds, simulateBlockers, type AccountEvent, type CapPolicy, type JourneyRun, type OrchestrationContext,
@@ -33,6 +33,7 @@ import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import type { Notification } from "@/data/types";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /* The privacy module merges its seeded history for display, so the store only
    ever holds live rows. Every writer has to pass this same empty seed. */
@@ -47,7 +48,7 @@ export function useOrchestrationEnv() {
   const { accounts, contacts } = getAccountsSeed();
   const edb = useHeldSeed(getEnterpriseDB());
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);
 
@@ -92,11 +93,13 @@ export function useOrchestrationEnv() {
         accountEvents: accountEvents.records,
         capPolicies: capPolicies.records,
         ledger: ledgerRows,
+        /* R42: the live incidents, so a crisis freeze holds a journey here as on Journeys & channels. */
+        incidents: db.crisisIncidents,
       }),
     [
       edb, individuals.records, relationships.records, consent.records, notices.records, accounts, contacts,
       audiences.records, seed.shares, personas, channels.records, assets.records, merges.records, accountEvents.records,
-      capPolicies.records, ledgerRows,
+      capPolicies.records, ledgerRows, db.crisisIncidents,
     ],
   );
 
@@ -108,7 +111,7 @@ export function useOrchestrationEnv() {
     (r) => scopedIds.has(r.journeyId) && (!regionId || r.regionId === regionId),
   );
 
-  const actor = db.stakeholders.find((s) => s.role === role);
+  const actor = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = actor?.id ?? "";
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
@@ -177,7 +180,9 @@ export function useOrchestrationEnv() {
       const journey = journeys.records.find((j) => j.id === journeyId);
       if (!journey) return;
       const reviewOnly = Object.keys(patch).every((key) => key === "consentReview");
-      const refusal = reviewOnly && canReviewConsent(role) ? null : editRefusal(journey);
+      /* R42: nothing puts a frozen journey back to sending, whichever button asked. */
+      const frozen = patch.status === "Active" ? journeyFreezeRefusal({ ...journey, ...patch }, context) : null;
+      const refusal = frozen ?? (reviewOnly && canReviewConsent(role) ? null : editRefusal(journey));
       if (refused(`${journey.name} not changed`, refusal)) return;
       journeys.updateIn(journeyId, patch);
     },

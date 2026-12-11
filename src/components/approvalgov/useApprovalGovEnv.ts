@@ -20,7 +20,8 @@ import { assetInputOf } from "@/data/enterprise/guardrails";
 import type { DraftErrors } from "@/data/enterprise/programs";
 import { scopeText } from "@/data/enterprise/programs";
 import { getSeedDB } from "@/data/seed";
-import type { Content, ContentVersion } from "@/data/types";
+import type { Content, ContentVersion, Notification } from "@/data/types";
+import { contentStageNotice } from "@/lib/contentRoute";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { SLA_BOARD_ROLES, useApprovalDecisions } from "@/lib/useApprovalDecisions";
@@ -28,6 +29,7 @@ import { useExecutionDecision } from "./useExecutionDecision";
 import { useGovData } from "./useGovData";
 import { useHeldCollection } from "@/data/useLiveDB";
 import { useCollection } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 const NO_CHAIN_CHANGES: ChainChange[] = [];
 
@@ -63,8 +65,9 @@ export function useApprovalGovEnv() {
   const { db, edb, ctx, chains, items, pauses, nowIso, nowMs } = gov;
 
   /* AGOV-004: the signed-in person, so a one-brand Brand Manager is not taken for the Head of Brand. */
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const chainChanges = useCollection<ChainChange>(CHAIN_CHANGE_COLLECTION, NO_CHAIN_CHANGES);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const actor: GovActor = { role, stakeholderId: me?.id ?? "", brandIds: me?.brandIds ?? [] };
 
   /* SC-04 first, then the scope switcher. */
@@ -149,6 +152,13 @@ export function useApprovalGovEnv() {
     if (result.ok === false) return result;
     items.createIn(result.item);
     for (const approval of result.rows) gov.approvals.createIn(approval);
+    /* U-24, as CONT-005 for later stages: the reviewer the raise opens on is told on their bell. */
+    for (const approval of result.rows) {
+      if (!approval.approverStakeholderId || approval.approverStakeholderId === actor.stakeholderId) continue;
+      const stage = db.workflowStages.find((s) => s.id === approval.workflowStageId) ?? { name: "review" };
+      const notice = contentStageNotice({ approvalId: approval.id, approverId: approval.approverStakeholderId, content: { id: row.id, title: row.title }, stage, now: nowIso });
+      if (!notifications.records.some((n) => n.id === notice.id)) notifications.createIn(notice);
+    }
     if (row.entity === "Content") {
       gov.contents.updateIn(row.id, { status: "In Review", updatedAt: nowIso });
       if (row.version) contentVersions.updateIn(row.version.id, { approvalId: result.rows[0]?.id, updatedAt: nowIso });

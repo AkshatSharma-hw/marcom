@@ -10,7 +10,7 @@
  *
  * Adding a locale consumer? Add its route prefix here in the same change.
  *
- * Kept out of scope.tsx deliberately: these are pure values with no dependency
+ * Kept out of scope.ts deliberately: these are pure values with no dependency
  * on React, and a component module is the wrong home for them.
  */
 

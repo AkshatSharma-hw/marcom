@@ -23,11 +23,11 @@ import { withOrgRights } from '@/lib/orgRoles';
 import { placementBlock } from '@/lib/assetRights';
 import { missingAssetMetadata, type ManagedAsset } from './channelCreative';
 import {
-  DAM_MANAGER_ROLE, FULL_REVIEWER_ROLE, TEMPLATE_OWNER_ROLE, assetStage, canDecideReview, reviewDecisionBlock, reviewOfVersion,
+  DAM_MANAGER_ROLE, FULL_REVIEWER_ROLE, TEMPLATE_OWNER_ROLE, assetStage, canDecideReview, claimReviewSigners, reviewDecisionBlock, reviewOfVersion,
   type AssetReview, type AssetStage, type ReviewActor,
 } from './dam';
 import type { ExecutionApproval } from './execution';
-import { CLAIM_SIGNERS, narrowestHolder, stillToSign } from './orgApproval';
+import { narrowestHolder, stillToSign } from './orgApproval';
 
 /* ------------------------------------------------------------------ */
 /* One id sequence                                                     */
@@ -62,7 +62,7 @@ export function nextAssetId(...lists: readonly (readonly { id: string }[])[]): s
 
 /** Lifecycle order, which is the order the library's status cards read in. */
 export const LIBRARY_STATUSES = [
-  'Uploaded', 'Cataloged', 'Pending approval', 'Rejected', 'Approved', 'In Use', 'Expired', 'Archived',
+  'Uploaded', 'Cataloged', 'Pending approval', 'Rejected', 'Approved', 'In Use', 'Held', 'Expired', 'Archived',
 ] as const;
 export type LibraryStatus = (typeof LIBRARY_STATUSES)[number];
 
@@ -77,6 +77,7 @@ export function libraryStatusOf(stage: AssetStage, placed: boolean): LibraryStat
     case 'In full review': return 'Pending approval';
     case 'Sent back': return 'Rejected';
     case 'Approved': return placed ? 'In Use' : 'Approved';
+    case 'Held': return 'Held';
     case 'Expired': return 'Expired';
     case 'Retired': return 'Archived';
   }
@@ -143,19 +144,22 @@ export const reviewDueAt = (review: Pick<AssetReview, 'submittedOn'>): string =>
  * Creative Lead and then the VP of Brand, as on /dam. With no claim, the brand's Brand
  * Manager it was sent to (WF-004). Otherwise a Creative Lead.
  * Each is the narrowest holder of the brand in that role, or the role when nobody holds it.
+ * XC-001: `exceptIds` (the submitter and the uploader, who never decide their own asset)
+ * are passed over, so a bell item never asks someone to approve their own work.
  */
 export function reviewWaitsOn(
-  review: Pick<AssetReview, 'signOffs' | 'approverStakeholderId'>,
+  review: Pick<AssetReview, 'signOffs' | 'approverStakeholderId'> & Partial<Pick<AssetReview, 'conflicts'>>,
   asset: Pick<ManagedAsset, 'brandId' | 'claimIds'>,
   people: readonly Person[],
+  exceptIds: readonly (string | undefined)[] = [],
 ): { role: string; stakeholderId: string; name: string }[] {
   if (asset.claimIds.length === 0 && review.approverStakeholderId) {
     const approver = people.find((p) => p.id === review.approverStakeholderId);
     return [{ role: approver?.role ?? 'Brand Manager', stakeholderId: review.approverStakeholderId, name: approver?.name ?? 'Brand Manager' }];
   }
-  const roles = asset.claimIds.length > 0 ? stillToSign(review.signOffs ?? [], CLAIM_SIGNERS) : ['Creative Lead'];
+  const roles = asset.claimIds.length > 0 ? stillToSign(review.signOffs ?? [], claimReviewSigners(review)) : ['Creative Lead'];
   return roles.map((role) => {
-    const found = narrowestHolder(people.filter((p) => p.role === role && p.brandIds.includes(asset.brandId)));
+    const found = narrowestHolder(people.filter((p) => p.role === role && p.brandIds.includes(asset.brandId) && !exceptIds.includes(p.id)));
     return { role, stakeholderId: found?.id ?? '', name: found?.name ?? role };
   });
 }

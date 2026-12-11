@@ -29,6 +29,7 @@ import type {
 import { campaignRoi } from "@/data/selectors";
 import { demoMonthDay } from "@/lib/demoClock";
 import { fmtDate } from "@/lib/format";
+import { greenHitMessage, scanGreenWording } from "@/data/enterprise/guardrails";
 import type {
   AIContext,
   AIDraft,
@@ -57,59 +58,149 @@ function isBrief(input: Brief | Content): input is Brief {
   return "objective" in input && "keyMessages" in input;
 }
 
-/** Channel-appropriate closing line per content type — fixed vocabulary. */
-const CLOSING_BY_TYPE: Record<ContentType, string> = {
-  email: "Tap through to claim the offer before the window closes.",
-  post: "Follow along and share your take — the conversation starts now.",
-  PR: "Full details and media assets are available in the online newsroom.",
-  script: "Thank you for everything you do — more updates to follow soon.",
-  page: "Explore the full story and next steps on the page below.",
-  "shelf-talker": "Offer dates and participating stores are on the shelf edge.",
-};
+/* ------------------------------------------------------------------ */
+/* Draft generation (XC-018)                                           */
+/* ------------------------------------------------------------------ */
 
-/* ------------------------------------------------------------------ */
-/* Draft generation                                                    */
-/* ------------------------------------------------------------------ */
+/*
+ * One rule for every draft: it is built only from the item's own brand, audience, type,
+ * dates and the brief's key messages (the approved messaging). It never carries internal
+ * fields (the brief's objective, trade targets, tiers, channel mix, notes, ids) and no
+ * generic closing: the draft ends with the last brand message. While the brand has an active
+ * incident, offer, urgency and price language is taken out and the draft is marked for legal
+ * review. An employee piece is written to employees, not as a shopper script.
+ */
+
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+] as const;
+const MONTH_WORD = new RegExp(`\\b(${MONTHS.join("|")})\\b`, "i");
+
+/** Offer, urgency and price wording: none of it goes out while the brand has an active incident. */
+const OFFER_LANGUAGE =
+  /\b(\d+\s?%\s?off|off\b|offer|offers|discount|deal|deals|save|saving|savings|sale|price|prices|priced|price-off|multi-buy|buy now|shop now|hurry|limited time|while stocks last|claim the|before the window closes|free gift|bogo)\b/i;
+
+/** Lines that read as internal working notes, never as copy. */
+const INTERNAL_LANGUAGE =
+  /\b(objective|target|trade intensity|tier|channel mix|mostly through|kpi|brief|in place of|test a\b|we will test|route for approval)\b|\b[A-Z]{2,4}-\d{2,4}\b/;
+
+/** Employee pieces: the content type the internal communications use, or an employee title. */
+const EMPLOYEE_TITLE = /\b(employee|employees|internal|all-hands|leadership note|team note|staff)\b/i;
+
+function activeIncidentOf(db: SeedDB, brandId: string | undefined) {
+  if (!brandId) return undefined;
+  return db.crisisIncidents.find((i) => i.status === "Active" && i.affectedBrandIds.includes(brandId));
+}
+
+/** The marker a draft carries while its brand has an active incident. */
+export function incidentDraftMarker(incidentId: string): string {
+  return `Incident ${incidentId} active: legal review required`;
+}
+
+const clean = (text: string): string => text.trim().replace(/\s+/g, " ").replace(/[.!?]+$/, "");
+
+/**
+ * The item's own offer period, when its title names a month ("December price-off shelf
+ * talker" runs "this December"). A key message dated in another month is the brief's
+ * earlier window, not this item's, so its dates are dropped.
+ */
+function periodOf(title: string): string | undefined {
+  const month = MONTH_WORD.exec(title)?.[1];
+  if (!month) return undefined;
+  const proper = MONTHS.find((m) => m.toLowerCase() === month.toLowerCase()) ?? month;
+  return `this ${proper}`;
+}
+
+/** A message with its date window removed when it names another month than the item's. */
+function withoutForeignDates(message: string, period: string | undefined): string {
+  if (!period) return message;
+  const own = period.replace(/^this /, "").toLowerCase();
+  const month = MONTH_WORD.exec(message)?.[1];
+  if (!month || month.toLowerCase() === own) return message;
+  /* "At ValuePoint Discount, 5 to 25 October" → "At ValuePoint Discount". */
+  return clean(message.replace(new RegExp(`,?\\s*(from\\s+)?(\\d{1,2}(\\s+(to|-|–)\\s+\\d{1,2})?\\s+)?${month}(\\s+\\d{4})?`, "i"), ""));
+}
+
+/**
+ * The body from the key messages: an offer on a product and a retailer read as one line
+ * ("Sparkle Dish 500 ml: 10% off this December at ValuePoint Discount."); every other
+ * message is its own sentence.
+ */
+function composeMessages(messages: readonly string[], period: string | undefined): string[] {
+  let lines = messages.map(clean).filter(Boolean).map((m) => withoutForeignDates(m, period));
+  const offerAt = lines.findIndex((m) => /^\d+\s?%\s?off\s+\S/i.test(m));
+  const retailerAt = lines.findIndex((m) => /^at\s+\S/i.test(m));
+  const out: string[] = [];
+  if (offerAt >= 0) {
+    const [, offer, product] = /^(\d+\s?%\s?off)\s+(.+)$/i.exec(lines[offerAt]) ?? [];
+    const retailer = retailerAt >= 0 ? lines[retailerAt].replace(/^at\s+/i, "") : "";
+    out.push(`${product}: ${offer}${period ? ` ${period}` : ""}${retailer ? ` at ${retailer}` : ""}.`);
+    lines = lines.filter((_, i) => i !== offerAt && i !== retailerAt);
+  }
+  return [...out, ...lines.map((m) => `${m}.`)];
+}
+
+interface DraftParts {
+  brandId?: string;
+  title: string;
+  messages: readonly string[];
+  employee: boolean;
+}
+
+/** The governed body: the record's brand, no internal text, no closing, the incident rule. */
+function governedBody(parts: DraftParts, db: SeedDB): string {
+  const brand = db.brands.find((b) => b.id === parts.brandId);
+  const otherBrands = db.brands.filter((b) => b.id !== parts.brandId).map((b) => b.name.toLowerCase());
+  const period = periodOf(parts.title);
+  const incident = activeIncidentOf(db, parts.brandId);
+  let lines = composeMessages(parts.messages, period)
+    .filter((line) => !INTERNAL_LANGUAGE.test(line))
+    /* Only this record's brand: a line about another brand is not this item's copy. */
+    .filter((line) => !otherBrands.some((name) => line.toLowerCase().includes(name)));
+  if (incident) lines = lines.filter((line) => !OFFER_LANGUAGE.test(line));
+  const subject = clean(parts.employee ? parts.title.replace(/^(employee|internal|team|leadership)\s+(note|update|message)s?:\s*/i, "") : parts.title);
+  if (parts.employee) {
+    const opener = `Team, here is the latest on ${lowerFirstWord(subject)}.`;
+    const body = [opener, ...lines].join(" ");
+    return incident ? `${incidentDraftMarker(incident.id)}. ${body}` : body;
+  }
+  if (lines.length === 0) {
+    const named = brand && !subject.toLowerCase().includes(brand.name.toLowerCase()) ? `${brand.name}: ${subject}` : subject;
+    lines = [`${named}.`];
+  }
+  const body = lines.join(" ");
+  return incident ? `${incidentDraftMarker(incident.id)}. ${body}` : body;
+}
+
+function lowerFirstWord(text: string): string {
+  /* Keep brand names and acronyms as they are; lower only a plain leading word. */
+  return /^[A-Z][a-z]+\b/.test(text) && !/^[A-Z][a-z]+ [A-Z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
+/** The brief is this item's own only when it is about the same brand. */
+function briefBrandId(brief: Brief, db: SeedDB): string | undefined {
+  return db.campaigns.find((c) => c.id === brief.campaignId)?.brandId;
+}
 
 function draftFromBrief(brief: Brief, ctx: AIContext): AIDraft {
-  const campaign = ctx.db.campaigns.find((c) => c.id === brief.campaignId);
-  const messages = brief.keyMessages.slice(0, 2).join(" ");
-  const body = [
-    `${firstSentence(brief.objective)}`,
-    messages,
-    `Drafted for ${campaign?.name ?? brief.title} — refine and route for approval.`,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const body = governedBody(
+    { brandId: briefBrandId(brief, ctx.db), title: brief.title, messages: brief.keyMessages, employee: false },
+    ctx.db,
+  );
   return { title: `AI draft — ${brief.title}`, body };
 }
 
 function draftFromContent(content: Content, ctx: AIContext): AIDraft {
-  const brief = content.briefId
-    ? ctx.db.briefs.find((b) => b.id === content.briefId)
-    : undefined;
-  if (brief) {
-    const campaign = ctx.db.campaigns.find((c) => c.id === brief.campaignId);
-    const body = [
-      firstSentence(brief.objective),
-      brief.keyMessages[0] ?? "",
-      brief.keyMessages[1] ?? "",
-      CLOSING_BY_TYPE[content.contentType],
-    ]
-      .filter(Boolean)
-      .join(" ");
-    return {
-      title: `AI draft — ${content.title}${campaign ? ` (${campaign.name})` : ""}`,
-      body,
-    };
-  }
-  const brand = ctx.db.brands.find((b) => b.id === content.brandId);
-  const body = [
-    `${content.title} — a fresh ${content.contentType} draft for ${brand?.name ?? content.brandId}.`,
-    "This draft restates the current approved messaging in a tighter, channel-ready form.",
-    CLOSING_BY_TYPE[content.contentType],
-  ].join(" ");
-  return { title: `AI draft — ${content.title}`, body };
+  const found = content.briefId ? ctx.db.briefs.find((b) => b.id === content.briefId) : undefined;
+  const brief = found && (briefBrandId(found, ctx.db) ?? content.brandId) === content.brandId ? found : undefined;
+  const employee = content.contentType === "script" || EMPLOYEE_TITLE.test(content.title);
+  const body = governedBody(
+    { brandId: content.brandId, title: content.title, messages: brief?.keyMessages ?? [], employee },
+    ctx.db,
+  );
+  const campaign = brief ? ctx.db.campaigns.find((c) => c.id === brief.campaignId) : undefined;
+  return { title: `AI draft — ${content.title}${campaign ? ` (${campaign.name})` : ""}`, body };
 }
 
 /* ------------------------------------------------------------------ */
@@ -871,8 +962,36 @@ function reviewContent(
     }
   }
 
+  /* -- R50 · environmental and packaging claims --------------------- */
+  // A pack whose policy of that name exists (Meridian's POL-004) gets the green-claims
+  // check under it, never the alt-text check that the default pack files as POL-004.
+  const environmental = policies.find((p) => /environment|green claim/i.test(p.name));
+  if (environmental) {
+    const hits = scanGreenWording(text);
+    for (const hit of hits) {
+      findings.push({
+        ruleId: "environmental-claim",
+        confidence: 0.9,
+        policyId: environmental.id,
+        severity: environmental.enforcement === "block" ? "block" : "warn",
+        message: greenHitMessage(hit),
+        remediation: "Attach the study or certificate as an approved Environmental claim and cite it, or remove the wording.",
+      });
+    }
+    if (hits.length === 0) {
+      findings.push({
+        ruleId: "environmental-claim",
+        confidence: 0.9,
+        policyId: environmental.id,
+        severity: "pass",
+        message: "No environmental or packaging claims detected.",
+        remediation: "No action — the copy makes no green claim.",
+      });
+    }
+  }
+
   /* -- POL-004 · accessibility alt-text ----------------------------- */
-  if (policyById.has("POL-004")) {
+  if (policyById.has("POL-004") && environmental?.id !== "POL-004") {
     const mediaMention = /\b(image|chart|graph|infographic|photo|diagram)s?\b/i.exec(
       input.body,
     );
@@ -1283,10 +1402,7 @@ function baseDraft(input: Brief | Content, ctx: AIContext): AIDraft {
   return isBrief(input) ? draftFromBrief(input, ctx) : draftFromContent(input, ctx);
 }
 
-/** Closing line for the source item: content types have one, briefs do not. */
-function closingFor(input: Brief | Content): string {
-  return isBrief(input) ? "" : CLOSING_BY_TYPE[input.contentType];
-}
+
 
 function personaVariant(
   input: Brief | Content,
@@ -1306,7 +1422,7 @@ function personaVariant(
     `Written for ${persona.name} — ${firstSentence(persona.demographics)}`,
     `Lead with what they ask for first: ${lowerFirst(need)}.`,
     `Their pattern: ${lowerFirst(firstSentence(persona.behavioral))}`,
-    closingFor(input),
+    /* XC-018: no generic closing line; the draft ends with its last brand message. */
   ]
     .filter(Boolean)
     .join(" ");

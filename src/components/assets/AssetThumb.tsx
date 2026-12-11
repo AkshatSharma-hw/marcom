@@ -10,9 +10,11 @@
 import { MediaThumb } from "@/components/dam/shared";
 import { DesignThumb } from "@/components/platform/DesignPreview";
 import type { MediaType } from "@/data/types";
-import { mediaFormat } from "./assetFormats";
+import { mediaFormat, thumbnailUseOf } from "./assetFormats";
 
-export function AssetThumb({ id, mediaType, className }: { id: string; mediaType: MediaType; className?: string }) {
+/** ASSET-007: with the file name, an image's thumbnail is named by its use ("Packshot thumbnail"). */
+export function AssetThumb({ id, mediaType, filename, className }: { id: string; mediaType: MediaType; filename?: string; className?: string }) {
   if (mediaType === "audio") return <MediaThumb mediaType="audio" className={className} />;
-  return <DesignThumb format={mediaFormat(mediaType)} seed={id} className={className} />;
+  const use = filename ? thumbnailUseOf(filename, mediaType) : undefined;
+  return <DesignThumb format={mediaFormat(mediaType)} seed={id} formatLabel={use} className={className} />;
 }

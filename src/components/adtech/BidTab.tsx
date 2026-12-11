@@ -51,7 +51,7 @@ export function BidTab({ env, onOpenControls }: { env: AdtechEnv; onOpenControls
     { key: "bid", label: "Bid ceiling", right: true, money: (l) => env.currencyFor(l.brandId), moneyDigits: 2, sort: (l) => l.bidAmount, csv: (l) => l.bidAmount, cell: (l) => fmtBid(l.bidAmount, env.currencyFor(l.brandId)) },
     { key: "daily", label: "Daily cap", right: true, money: (l) => env.currencyFor(l.brandId), sort: (l) => l.dailyCap, csv: (l) => l.dailyCap, cell: (l) => fmtMoney(l.dailyCap, env.currencyFor(l.brandId)) },
     { key: "frequency", label: "Frequency cap", right: true, sort: (l) => l.frequencyCap, csv: (l) => l.frequencyCap, cell: (l) => `${l.frequencyCap} a week` },
-    { key: "status", label: "Status", sort: (l) => l.status, csv: (l) => l.status, cell: (l) => <LineStatusBadge status={l.status} /> },
+    { key: "status", label: "Status", sort: (l) => l.status, csv: (l) => l.status, cell: (l) => <LineStatusBadge status={l.status} frozen={env.freezeOf(l)} /> },
     {
       key: "actions",
       label: "Actions",

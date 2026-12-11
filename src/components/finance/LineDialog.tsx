@@ -12,7 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { selectableChannels } from "@/data/enterprise/channelCreative";
 import {
-  ALL_REGIONS, BUDGET_CATEGORIES, draftFromLine, emptyLineDraft, financeModel, hasErrors, lineFromDraft, nextFinanceId,
+  ALL_REGIONS, BUDGET_CATEGORIES, draftFromLine, emptyLineDraft, financeModel, hasErrors, lineEditProblem, lineFromDraft, nextFinanceId,
   validateLineDraft,
   type BudgetCategory, type BudgetLine, type DraftErrors, type LineDraft,
 } from "@/data/enterprise/finance";
@@ -38,10 +38,15 @@ export function LineDialog({ env, line, onClose }: { env: FinanceEnv; line?: Bud
   const save = () => {
     const found = validateLineDraft(draft, { lines: env.lines, id: line?.id });
     if (!env.canEditLine(draft.brandId)) found.brandId = "You hold no budget rights on this brand.";
+    const id = line?.id ?? nextFinanceId("BGL", env.storedLines.records);
+    const built = lineFromDraft(draft, id, model, currency, line);
+    /* An amount left as it was shown keeps the held figure, so a save that changes no money changes none. */
+    const record = line && draft.amount === draftFromLine(line, env.currencyOfBrand(line.brandId)).amount ? { ...built, amount: line.amount } : built;
+    /* Report R01: an approved line's money goes back through approval as a move, not an edit. */
+    const reapproval = found.amount ? null : lineEditProblem(line, record);
+    if (reapproval) found.amount = reapproval;
     setErrors(found);
     if (hasErrors(found)) return;
-    const id = line?.id ?? nextFinanceId("BGL", env.storedLines.records);
-    const record = lineFromDraft(draft, id, model, currency, line);
     if (line) env.storedLines.updateIn(line.id, record);
     /* A new line is a draft, so it holds no forecast until it is approved. */
     else env.storedLines.createIn({ ...record, raisedByStakeholderId: env.actorId });

@@ -84,11 +84,13 @@ import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
 import { fmtDate } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import type { DemoPackId } from '@/lib/demoPack';
 import { MarketControls } from '@/components/admin/DemoControls';
 import MarketIntelligencePage from '@/pages/MarketIntelligencePage';
-import { DataProvider, useCollection, useAuditRecords } from '@/store/DataStore';
+import { useCollection, useAuditRecords } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const PACKS: DemoPackId[] = ['default', 'renewable', 'cloud', 'lifesciences'];
@@ -489,7 +491,7 @@ describe('M3.1 rules', () => {
     });
 
     it('touches only the proposal on rejection', () => {
-      const patch = rejectProposal(actor, 'No', TODAY);
+      const patch = rejectProposal(open, actor, 'No', TODAY).proposal;
       expect(patch).toEqual({ status: 'Rejected', reviewerStakeholderId: actor, decidedOn: TODAY, decisionReason: 'No' });
       expect(Object.keys(patch)).not.toContain('value');
     });
@@ -886,7 +888,8 @@ describe('M3.1 page', () => {
       const added = view.feed[0];
       expect(added).toMatchObject({ provider: 'Klue', date: TODAY, reviewed: false });
       expect(flagOf(added.id)).not.toBeNull();
-      expect(screen.getByText(/these changes are simulated local records/)).toBeInTheDocument();
+      /* XC-013: the feed note names its sources; the demo wording is in the one shell banner. */
+      expect(screen.getByText(/land here\./)).toBeInTheDocument();
     });
 
     it('gives a read-only role a disabled tick and no edit button', () => {

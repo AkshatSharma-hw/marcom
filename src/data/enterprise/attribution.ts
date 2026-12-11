@@ -98,6 +98,7 @@ import {
 import { splitExact, stableFraction } from './strategy';
 import type { BusinessModel, EnterpriseDB, MeasureUnit, ModelApplicability } from './types';
 import { term, unitWord } from './vocabulary';
+import { OWN_DECISION_REFUSAL, isOwnDecision, verdictNoteProblem, type ReviewVerdict } from './orgApproval';
 
 export const ATTRIBUTION_COLLECTIONS = {
   settings: 'attribution.settings',
@@ -1130,6 +1131,21 @@ export interface MmmChannelResult {
   signal: ChannelSignal;
 }
 
+/**
+ * Report R62. What a reader without spend rights may not have of a channel result: the
+ * spend itself and every figure spend can be worked back from. Contribution divided by
+ * sales per unit of spend is the spend (EUR 1,107,204 / 4.947 is about EUR 224k), and the
+ * interval brackets the contribution, so all four are masked together, on screen, in the
+ * sort and in the CSV. The share of sales stays: it names no amount.
+ */
+export const MMM_SPEND_DERIVED_FIELDS = ['spend', 'contribution', 'contributionLow', 'contributionHigh', 'returnOnSpend'] as const;
+export type MmmSpendDerivedField = (typeof MMM_SPEND_DERIVED_FIELDS)[number];
+
+/** A channel result's figure for a reader: the value, or null where spend is hidden from them. */
+export function mmmFigure(result: Pick<MmmChannelResult, MmmSpendDerivedField>, field: MmmSpendDerivedField, spendHidden: boolean): number | null {
+  return spendHidden ? null : result[field];
+}
+
 export interface MmmDriver {
   term: 'Baseline' | 'Price' | 'Distribution' | 'Seasonality';
   coefficient: number;
@@ -1138,7 +1154,8 @@ export interface MmmDriver {
   high: number;
 }
 
-export type RunStatus = 'Awaiting approval' | 'Approved';
+/** Report R39: a run can also be sent back for changes or rejected, with a reason. */
+export type RunStatus = 'Awaiting approval' | 'Approved' | 'Changes requested' | 'Rejected';
 
 export interface MmmRun {
   id: string;
@@ -1152,6 +1169,9 @@ export interface MmmRun {
   status: RunStatus;
   approvedBy: string;
   approvedOn: string;
+  /** Report R39. Why the run was sent back or rejected, and by whom. */
+  decisionNote?: string;
+  decidedBy?: string;
   validatedBy: string;
   validatedOn: string;
   adstockDecay: number;
@@ -1264,6 +1284,32 @@ export const approvalPatch = (actorId: string, at: string = TODAY): Pick<MmmRun,
   approvedBy: actorId,
   approvedOn: at,
 });
+
+/**
+ * Report R38, R39. Why this person cannot decide this run, or null: the analytics director
+ * decides, never the person who ran it.
+ */
+export function runDecisionBlock(run: Pick<MmmRun, 'status' | 'ranBy'>, actor: { id: string; role: AppRole }): string | null {
+  if (run.status !== 'Awaiting approval') return 'This run is not waiting on a decision.';
+  if (isOwnDecision(actor.id, run.ranBy)) return OWN_DECISION_REFUSAL;
+  return canApproveRun(actor.role) ? null : 'Only the analytics director decides a model run.';
+}
+
+/** Report R39. Approve a run, send it back for changes or reject it; the last two say why. */
+export function decideRun(
+  run: Pick<MmmRun, 'status' | 'ranBy'>,
+  verdict: ReviewVerdict,
+  actor: { id: string; role: AppRole },
+  note: string,
+  at: string = TODAY,
+): { ok: true; patch: Partial<MmmRun> } | { ok: false; error: string } {
+  const blocked = runDecisionBlock(run, actor);
+  if (blocked) return { ok: false, error: blocked };
+  const problem = verdictNoteProblem(verdict, note);
+  if (problem) return { ok: false, error: problem };
+  if (verdict === 'Approved') return { ok: true, patch: approvalPatch(actor.id, at) };
+  return { ok: true, patch: { status: verdict, decisionNote: note.trim(), decidedBy: actor.id } };
+}
 
 export const validationPatch = (actorId: string, at: string = TODAY): Pick<MmmRun, 'validatedBy' | 'validatedOn'> => ({
   validatedBy: actorId,
@@ -1657,6 +1703,29 @@ export interface FigureAdjustment {
   enteredBy: string;
   /** ISO date */
   enteredOn: string;
+  /** Report R33. The second person who confirmed the figure; cleared when it is edited. */
+  confirmedBy?: string;
+  confirmedOn?: string;
+}
+
+/**
+ * Report R33. A manual figure stays within this share of the brand's modelled sales, either
+ * way, and a second person with publishing rights confirms it before it can be published.
+ */
+export const ADJUSTMENT_LIMIT_PCT = 10;
+
+/** Report R33. The largest manual figure for a brand, either way: a share of its approved model's sales. */
+export function adjustmentBound(brandId: string, runs: readonly Pick<MmmRun, 'brandId' | 'status' | 'totalSales'>[]): number | null {
+  const run = runs.find((r) => r.brandId === brandId && r.status === 'Approved');
+  return run ? Math.round((Math.abs(run.totalSales) * ADJUSTMENT_LIMIT_PCT) / 100) : null;
+}
+
+/** Report R33. Why this person cannot confirm the figure, or null. */
+export function confirmAdjustmentRefusal(adjustment: Pick<FigureAdjustment, 'enteredBy' | 'confirmedBy'>, role: AppRole, actorId: string): string | null {
+  if (!canPublishFigures(role)) return 'Only the data analyst or the analytics director confirms figures.';
+  if (adjustment.confirmedBy) return 'This figure is confirmed already.';
+  if (isOwnDecision(actorId, adjustment.enteredBy)) return 'A second person confirms a manual figure: not the one who entered it.';
+  return null;
 }
 
 export interface PublishableFigure {
@@ -1675,6 +1744,9 @@ export interface PublishableFigure {
   runId: string;
   manualLabel: ConfidenceLabel | null;
   rationale: string;
+  /** Report R33. A manual figure's bound, either way, and its second person. */
+  bound?: number | null;
+  confirmedBy?: string;
 }
 
 /** What reached the scorecard. Later changes to the model leave it as it was. */
@@ -1723,7 +1795,7 @@ export function figureConfidence(
 }
 
 export interface FigureBlocker {
-  field: 'role' | 'figure' | 'unit' | 'kpiId' | 'confidence' | 'rationale' | 'run' | 'published';
+  field: 'role' | 'figure' | 'unit' | 'kpiId' | 'confidence' | 'rationale' | 'run' | 'published' | 'confirmation';
   message: string;
 }
 
@@ -1751,6 +1823,12 @@ export function figureBlockers(figure: PublishableFigure, ctx: PublishContext): 
   if (figure.kind === 'Adjustment') {
     if (label && label !== 'Judgement') blockers.push({ field: 'confidence', message: 'A manual figure can only carry the Judgement label.' });
     if (!figure.rationale.trim()) blockers.push({ field: 'rationale', message: 'Say what the judgement rests on.' });
+    /* Report R33: bounded, and confirmed by a second person, before it reaches the scorecard. */
+    if (figure.value !== null && !Number.isFinite(figure.value)) blockers.push({ field: 'figure', message: 'The figure is not a number.' });
+    else if (figure.value !== null && figure.bound != null && Math.abs(figure.value) > figure.bound) {
+      blockers.push({ field: 'figure', message: `A manual figure stays within ${ADJUSTMENT_LIMIT_PCT}% of the brand's modelled sales, either way.` });
+    }
+    if (!figure.confirmedBy) blockers.push({ field: 'confirmation', message: 'A second person confirms a manual figure before it is published.' });
   }
   if (figure.runId && ctx.runs.find((r) => r.id === figure.runId)?.status !== 'Approved') {
     blockers.push({ field: 'run', message: 'The analytics director has not approved this model run.' });
@@ -1803,15 +1881,22 @@ export interface AdjustmentDraft {
   rationale: string;
 }
 
-/** Saving a draft needs a title and a sound number. The label is the publish gate's job. */
-export function validateAdjustment(draft: AdjustmentDraft): DraftErrors {
+/**
+ * Saving a draft needs a title and a sound number. The label is the publish gate's job.
+ * Report R33: a plain number within the brand's bound, when one is known.
+ */
+export function validateAdjustment(draft: AdjustmentDraft, bound: number | null = null): DraftErrors {
   const errors: DraftErrors = {};
   if (!draft.title.trim()) errors.title = 'Name the figure.';
-  if (draft.value.trim() === '' || !Number.isFinite(Number(draft.value))) errors.value = 'Enter the figure as a number.';
+  const text = draft.value.trim();
+  if (!/^-?\d+(\.\d+)?$/.test(text) || !Number.isFinite(Number(text))) errors.value = 'Enter the figure as a number.';
+  else if (bound !== null && Math.abs(Number(text)) > bound) {
+    errors.value = `A manual figure stays within ${ADJUSTMENT_LIMIT_PCT}% of the brand's modelled sales, either way.`;
+  }
   return errors;
 }
 
-export function figureFromAdjustment(adjustment: FigureAdjustment): PublishableFigure {
+export function figureFromAdjustment(adjustment: FigureAdjustment, bound: number | null = null): PublishableFigure {
   return {
     id: adjustment.id,
     kind: 'Adjustment',
@@ -1825,6 +1910,8 @@ export function figureFromAdjustment(adjustment: FigureAdjustment): PublishableF
     runId: '',
     manualLabel: adjustment.label,
     rationale: adjustment.rationale,
+    bound,
+    ...(adjustment.confirmedBy ? { confirmedBy: adjustment.confirmedBy } : {}),
   };
 }
 
@@ -1983,7 +2070,7 @@ export function attributionTiles(input: {
     {
       ...base,
       name: 'Conversions credited',
-      definition: 'Conversions in the period credited to a channel, read through attributionTotals so the channel pages show the same figure.',
+      definition: 'Conversions in the period credited to a channel; the channel pages show the same figure.',
       formula: 'Delivery credit + connector conversions + AdTech conversions',
       unitLabel: `conversions, ${modelName.toLowerCase()} model`,
       valueText: Math.round(credited).toLocaleString(DEFAULT_LOCALE),

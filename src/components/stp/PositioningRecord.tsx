@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { ApprovalState, Positioning, ProofLink } from "@/data/enterprise/brandMarket";
+import { segmentOfBrand } from "@/data/enterprise/creative";
 import {
   approvalBlockers, canApprovePositioning, conceptTestFrom, draftChanged, draftFromPositioning, emptyPositioningDraft,
   hasErrors, offeredProof, positioningFromDraft, positioningSentence, proofLinkProblem, sendToTestBlockers,
@@ -173,7 +174,10 @@ export function PositioningRecord({ env, positioning, onCreated, onClose }: Reco
               onChange={(targetSegmentId) =>
                 change({ targetSegmentId, target: draft.target.trim() ? draft.target : env.segmentName(targetSegmentId) })
               }
-              options={env.scopedSegments.map((s) => ({ value: s.id, label: s.isTarget ? `${s.name} (target)` : s.name }))}
+              options={env.scopedSegments
+                /* CRE-015: only the record's brand's segments (a stored pick stays listed). */
+                .filter((s) => !draft.brandId || segmentOfBrand(s, draft.brandId) || s.id === positioning?.targetSegmentId)
+                .map((s) => ({ value: s.id, label: s.isTarget ? `${s.name} (target)` : s.name }))}
               hint={segment && segment.personaIds.length > 0 ? `Personas: ${segment.personaIds.map(env.personaLabel).join(", ")}` : undefined}
               error={errors.targetSegmentId}
             />

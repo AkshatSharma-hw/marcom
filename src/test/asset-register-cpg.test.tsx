@@ -74,7 +74,9 @@ const remountLibrary = async (role: string, brandId?: string) => {
 };
 /* AST-019 runs in the UK, where CLM-007 is not valid since GRD-004, so DAM-002 asks each approver why. */
 const confirmOverConflict = async () => {
-  const confirm = await screen.findByTestId('decision-confirm');
+  /* R52: a claim asset is now seeded inside its claim's markets, so there may be no conflict to confirm. */
+  const confirm = screen.queryByTestId('decision-confirm');
+  if (!confirm) return;
   fireEvent.change(within(confirm).getByLabelText(/Reason/), { target: { value: 'UK placement is not using the claim line.' } });
   fireEvent.click(within(confirm).getByRole('button', { name: /^Approve/ }));
 };
@@ -132,6 +134,9 @@ describe('ASSET-006: one asset register on Meridian', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /Upload asset/ })[0]);
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Filename'), { target: { value: 'g4-silk-one-wash-key-visual.jpg' } });
+    /* DAM-005: the asset type is chosen on upload, never defaulted. */
+    fireEvent.keyDown(within(dialog).getByRole('combobox', { name: 'Asset type' }), { key: 'ArrowDown' });
+    fireEvent.click(screen.getAllByRole('option')[0]);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Upload asset' }));
 
     const row = await waitFor(() => rowOf('g4-silk-one-wash-key-visual.jpg'));
@@ -238,7 +243,8 @@ describe('ASSET-001: Submit for approval routes to the brand approver', () => {
     const review = submitted(designer.id);
     expect(review).toMatchObject({ route: 'Full review', state: 'In review' });
     expect(checklistBlock(review, record('AST-019'), { id: lead.id, role: 'Creative Lead' })).toBeNull();
-    expect(checklistBlock(review, record('AST-019'), { id: vp.id, role: 'VP of Brand' })).toBeNull();
+    /* N4: the VP of Brand signs after the Creative Lead, never first. */
+    expect(checklistBlock(review, record('AST-019'), { id: vp.id, role: 'VP of Brand' })).toBe('Waiting on Creative Lead.');
     /* The Graphic Designer raised it, so is refused on that ground first. */
     expect(checklistBlock(review, record('AST-019'), { id: designer.id, role: 'Graphic Designer' as AppRole })).toBe(OWN_DECISION_REFUSAL);
     const others = [

@@ -17,7 +17,7 @@ import type {
   SeedDB,
 } from '@/data/types';
 import { lifecycleStageFor } from '@/lib/lifecycle';
-import { statusTone } from '@/components/marcomm/StatusBadge';
+import { statusTone } from '@/components/marcomm/statusTone';
 import {
   campaignsInScope,
   pipelineByStatus,

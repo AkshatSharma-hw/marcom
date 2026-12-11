@@ -79,9 +79,11 @@ import { TODAY } from '@/data/selectors/campaignSelectors';
 import { diffFields } from '@/lib/auditTrail';
 import type { DemoPackId } from '@/lib/demoPack';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import PeoplePage from '@/pages/PeoplePage';
-import { DataProvider, useAuditTrail, useCollection } from '@/store/DataStore';
+import { useAuditTrail, useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));

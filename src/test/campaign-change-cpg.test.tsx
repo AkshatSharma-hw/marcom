@@ -26,7 +26,8 @@ import {
 import { activeDemoPackId } from '@/lib/demoPack';
 import { orgRoleHas } from '@/lib/orgRoles';
 import { canDo, type AppRole } from '@/lib/rbac';
-import CampaignDetail, { CAMPAIGN_WRITE_ROLES } from '@/pages/CampaignDetail';
+import CampaignDetail from '@/pages/CampaignDetail';
+import { CAMPAIGN_WRITE_ROLES } from '@/lib/campaignRules';
 import ExecutionPage from '@/pages/ExecutionPage';
 import { installPageStubs, mountPage, storedRows } from './sweep/orgMount';
 

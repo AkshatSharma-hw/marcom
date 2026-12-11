@@ -132,6 +132,7 @@ import {
   type CopilotConfidence,
   type CopilotCreatedRecord,
 } from "@/services/copilot";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /** How many turns of session context the conversation keeps (FR-CP-02). */
 const MAX_TURNS = 12;
@@ -413,7 +414,7 @@ function AgentBubble({
 /* ------------------------------------------------------------------ */
 
 export function CopilotPanel() {
-  const { role, currentUser } = useRole();
+  const { role, currentUser, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -475,8 +476,8 @@ export function CopilotPanel() {
   // The signed-in identity maps to the seed stakeholder holding that role —
   // the same join the approvals inbox uses, so "pending on me" agrees with it.
   const stakeholderId = useMemo(
-    () => db.stakeholders.find((s) => s.role === role)?.id,
-    [db.stakeholders, role],
+    () => signedInPersonIn(db.stakeholders, role, userId)?.id,
+    [db.stakeholders, role, userId],
   );
 
   const scope = useMemo(() => ({ brandId, businessUnitId, regionId }), [brandId, businessUnitId, regionId]);

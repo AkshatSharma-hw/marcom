@@ -28,7 +28,8 @@
 import { MASKED_FIELD } from '@/lib/restricted';
 import { getPackDB } from '@/data/seed';
 import { campaignHealth, DEMO_NOW_ISO, type CampaignHealth, TODAY } from '@/data/selectors/campaignSelectors';
-import type { Campaign, SeedDB, Stakeholder } from '@/data/types';
+import type { Campaign, Notification, SeedDB, Stakeholder } from '@/data/types';
+import { notifyEach, type DecisionEvent } from '@/lib/notifyItem';
 import { agencyScopeForRole, scopeForAgencyUser, type AgencyScope } from '@/lib/agencyScope';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { fmtCurrency, fmtDate } from '@/lib/format';
@@ -291,13 +292,27 @@ export function removeFromList(source: ContextSource, role: AppRole, actorId: st
  * the source goes off the list only when every one has. A decline puts it back on the
  * list. Nobody decides a removal they asked for.
  */
+/**
+ * XC-001. A source decision, with its event on the AI context sources row: decided (the
+ * person who asked is told) or, for a removal with one approval of two, waiting (the
+ * approver roles still to sign are told). `sourceDecisionNotices` writes them.
+ */
+export type SourceDecision = { patch?: Partial<ContextSource>; error: SourceRequestError; event?: DecisionEvent };
+
+/** XC-001. Bell items about a source decision and an output review decision. */
+export const AI_SOURCE_NOTICE_PREFIX = 'NTF-AIS-';
+export const AI_OUTPUT_NOTICE_PREFIX = 'NTF-AIO-';
+
+const sourceEvent = (source: Pick<ContextSource, 'id'>, actorId: string, outcome: string, waiting = false): DecisionEvent =>
+  ({ notice: AI_SOURCE_NOTICE_PREFIX, kind: waiting ? 'waiting' : 'decided', subjectId: source.id, actorId, outcome });
+
 export function decideRemoval(
   source: ContextSource,
   decision: 'Approve' | 'Decline',
   role: AppRole,
   actorId: string,
   note: string,
-): { patch?: Partial<ContextSource>; error: SourceRequestError } {
+): SourceDecision {
   if (!canDecideRemoval(role)) return { error: `Only the ${REMOVAL_APPROVER_ROLES.join(' and the ')} can approve taking ${sourceName(source.id)} off the list.` };
   const removal = source.removal;
   if (!removal || source.status !== 'Awaiting approval') return { error: 'This source has no removal awaiting approval.' };
@@ -305,13 +320,21 @@ export function decideRemoval(
   if (removal.approvals.some((a) => a.role === role)) return { error: `The ${role} has already approved this removal.` };
   if (decision === 'Decline') {
     if (note.trim() === '') return { error: 'Say why it is declined.' };
-    return { patch: { status: 'On list', removal: undefined, decidedBy: actorId, decidedOn: TODAY, note: note.trim() }, error: null };
+    return {
+      patch: { status: 'On list', removal: undefined, decidedBy: actorId, decidedOn: TODAY, note: note.trim() },
+      error: null,
+      event: sourceEvent(source, actorId, 'Removal declined'),
+    };
   }
   const approvals = [...removal.approvals, { role, by: actorId, on: TODAY }];
   if (REMOVAL_APPROVER_ROLES.every((r) => approvals.some((a) => a.role === r))) {
-    return { patch: { status: 'Off list', removal: undefined, decidedBy: actorId, decidedOn: TODAY, note: removal.note }, error: null };
+    return {
+      patch: { status: 'Off list', removal: undefined, decidedBy: actorId, decidedOn: TODAY, note: removal.note },
+      error: null,
+      event: sourceEvent(source, actorId, 'Removed'),
+    };
   }
-  return { patch: { removal: { ...removal, approvals } }, error: null };
+  return { patch: { removal: { ...removal, approvals } }, error: null, event: sourceEvent(source, actorId, 'Removal approved', true) };
 }
 
 export function decideListing(
@@ -320,7 +343,7 @@ export function decideListing(
   role: AppRole,
   actorId: string,
   note: string,
-): { patch?: Partial<ContextSource>; error: SourceRequestError } {
+): SourceDecision {
   if (source.removal) return decideRemoval(source, decision, role, actorId, note);
   if (!canApproveSources(role)) return { error: `Only the ${DATA_GOVERNANCE_ROLE} can approve a source.` };
   if (source.status !== 'Awaiting approval') return { error: 'This source is not awaiting approval.' };
@@ -328,7 +351,72 @@ export function decideListing(
   return {
     patch: { status: decision === 'Approve' ? 'On list' : 'Off list', decidedBy: actorId, decidedOn: TODAY, note: note.trim() },
     error: null,
+    event: sourceEvent(source, actorId, decision === 'Approve' ? 'Listed' : 'Declined'),
   };
+}
+
+const withStop = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/**
+ * XC-001. The bell items a source decision raises. Decided: the person who asked for the
+ * listing or the removal ("Claim library is on the AI context list. Approved by <name>.").
+ * A removal still waiting: each holder of an approver role yet to sign ("Taking Budget
+ * ledger off the AI context list waits on your approval. Approved by <name> for the
+ * Platform Admin."). Never the person who decided, never the one who asked to be asked.
+ */
+export function sourceDecisionNotices(input: {
+  before: ContextSource;
+  after: ContextSource;
+  event: DecisionEvent;
+  deciderName: string;
+  deciderRole: AppRole;
+  people: readonly Pick<Stakeholder, 'id' | 'role'>[];
+  at?: string;
+}): Notification[] {
+  const { before, after, event, deciderName, deciderRole, people } = input;
+  const name = sourceName(before.id);
+  const id = (to: string) => `${AI_SOURCE_NOTICE_PREFIX}${before.id}-${event.outcome.toLowerCase().replace(/\s+/g, '-')}-${to}`;
+  const base = { subjectEntity: 'AIReview' as const, subjectId: before.id, at: input.at };
+  if (event.kind === 'waiting') {
+    const roles = removalWaitingFor(after);
+    const askerId = before.removal?.requestedBy;
+    return notifyEach(people.filter((p) => roles.includes(p.role as AppRole) && p.id !== askerId).map((p) => p.id), event.actorId, id, {
+      ...base,
+      kind: 'approval-due',
+      message: `Taking ${name} off the AI context list waits on your approval. Approved by ${deciderName} for the ${deciderRole}.`,
+    });
+  }
+  const askerId = before.removal ? before.removal.requestedBy : before.requestedBy;
+  const reason = after.note?.trim() ? ` ${withStop(after.note.trim())}` : '';
+  const message =
+    event.outcome === 'Listed' ? `${name} is on the AI context list. Approved by ${deciderName}.`
+      : event.outcome === 'Removed' ? `${name} is off the AI context list. Removal approved by ${deciderName}.`
+        : event.outcome === 'Removal declined' ? `Taking ${name} off the AI context list was declined by ${deciderName}:${reason}`
+          : `${name} was not added to the AI context list. Declined by ${deciderName}:${reason}`;
+  return notifyEach([askerId], event.actorId, id, { ...base, message });
+}
+
+/**
+ * XC-001. "Your claims answer was approved by <name>; it can now be copied into an asset."
+ * or "… was rejected by <name>: <note>". To the person who asked, never the reviewer.
+ */
+export function outputDecisionNotice(input: {
+  review: Pick<OutputReview, 'id' | 'requestedBy' | 'topics'>;
+  event: DecisionEvent;
+  deciderName: string;
+  note: string;
+  at?: string;
+}): Notification | null {
+  const { review, event, deciderName } = input;
+  const what = review.topics.length > 0 ? `${review.topics.join(' and ')} answer` : 'assistant answer';
+  const note = input.note.trim();
+  const message = event.outcome === 'Approved'
+    ? `Your ${what} (${review.id}) was approved by ${deciderName}; it can now be copied into an asset.`
+    : `Your ${what} (${review.id}) was rejected by ${deciderName}: ${withStop(note)} It cannot be used.`;
+  const [notice] = notifyEach([review.requestedBy], event.actorId, (to) => `${AI_OUTPUT_NOTICE_PREFIX}${review.id}-${to}`, {
+    subjectEntity: 'AIReview', subjectId: review.id, message, at: input.at,
+  });
+  return notice ?? null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -965,17 +1053,22 @@ export function reviewBlocker(review: OutputReview, access: AssistantAccess): st
   return null;
 }
 
+/** XC-001: `event` names the output review row; the person who asked is told (`outputDecisionNotice`). */
 export function decideOutput(
   review: OutputReview,
   decision: 'Approved' | 'Rejected',
   note: string,
   access: AssistantAccess,
   nowIso: string = DEMO_NOW_ISO,
-): { patch?: Partial<OutputReview>; error: string | null } {
+): { patch?: Partial<OutputReview>; error: string | null; event?: DecisionEvent } {
   const blocked = reviewBlocker(review, access);
   if (blocked) return { error: blocked };
   if (decision === 'Rejected' && note.trim() === '') return { error: 'Say what is wrong with this output.' };
-  return { patch: { status: decision, reviewerId: access.stakeholderId, reviewedAt: nowIso, note: note.trim() }, error: null };
+  return {
+    patch: { status: decision, reviewerId: access.stakeholderId, reviewedAt: nowIso, note: note.trim() },
+    error: null,
+    event: { notice: AI_OUTPUT_NOTICE_PREFIX, kind: 'decided', subjectId: review.id, actorId: access.stakeholderId, outcome: decision },
+  };
 }
 
 export const reviewInScope = (row: { brandIds: readonly string[] }, scope: AssistantScope): boolean =>

@@ -45,7 +45,8 @@ const budgets = storeBudgetSeed(PACK);
 
 const submitted = (id: string, name: string, euros: number): PlanRequest => ({
   ...seedRequests[0],
-  id, name, status: 'Submitted', locked: false, brandId,
+  /* Report R59: requests carry a market; a store request is the India store's. */
+  id, name, status: 'Submitted', locked: false, brandId, regionIds: ['REG-IN'],
   requestedBudget: eur(euros),
   ownerStakeholderId: coordinator.id,
   requesterStakeholderId: coordinator.id,

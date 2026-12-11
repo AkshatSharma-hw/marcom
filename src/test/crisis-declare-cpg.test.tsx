@@ -12,6 +12,7 @@ import { GovernanceRoute } from '@/components/governance/GovernanceRoute';
 import { NotificationPopover } from '@/components/marcomm/NotificationPopover';
 import { routablePeople } from '@/data/enterprise/access';
 import {
+  DECLARE_BRAND_REFUSAL,
   DECLARE_ROLE_REFUSAL,
   DECLARE_SCOPE_REFUSAL,
   canOfferDeclare,
@@ -97,7 +98,9 @@ describe('GOV-001: the rules', () => {
     const draft = { brandId: SPARKLE, regionId: BR };
     for (const p of [corpComms, cmo, counsel, prBrazil]) expect(declareRefusal(p, draft, people, db.regions), p.name).toBeNull();
     expect(declareRefusal(admin, draft, people, db.regions)).toBe(DECLARE_ROLE_REFUSAL);
-    expect(declareRefusal(prUs, draft, people, db.regions)).toBe(`${prBrazil.name} leads PR for BR, so only they can declare an incident there.`);
+    // Report R60: a declarer holds the brand first; the PR Manager, US does not hold Sparkle Dish.
+    expect(declareRefusal(prUs, draft, people, db.regions)).toBe(DECLARE_BRAND_REFUSAL);
+    expect(declareRefusal(prUs, { brandId: brandOf('Silk Hair'), regionId: BR }, people, db.regions)).toBe(`${prBrazil.name} leads PR for BR, so only they can declare an incident there.`);
     expect(declareRefusal(prUs, { brandId: brandOf('Hearth Tea'), regionId: US }, people, db.regions)).toBeNull();
     expect(declareRefusal(corpComms, { brandId: '', regionId: IN }, people, db.regions)).toBe(DECLARE_SCOPE_REFUSAL);
     expect(canOfferDeclare('Platform Admin')).toBe(false);
@@ -175,20 +178,20 @@ describe('GOV-001: declaring on /governance', () => {
     fireEvent.click(submit);
   };
 
-  it('asks first, naming COM-001 and COM-023, and pauses nothing until confirmed', async () => {
+  /* Report R43: an India incident freezes the India send only; COM-023 is the UK festive social. */
+  it('asks first, naming COM-001 (India only), and pauses nothing until confirmed', async () => {
     await declareSparkleDish();
     const confirm = screen.getByTestId('decision-confirm');
-    expect(confirm).toHaveTextContent(
-      'COM-001 Multi-buy season: festive social (Live), COM-023 Festive stock-up social (Live) will be paused',
-    );
-    expect(confirm).toHaveTextContent('Declare Label misprint and freeze 2 live sends (COM-001, COM-023)?');
+    expect(confirm).toHaveTextContent('COM-001 Multi-buy season: festive social (Live) will be paused');
+    expect(confirm).toHaveTextContent('Declare Label misprint and freeze 1 live send (COM-001)?');
+    expect(confirm).not.toHaveTextContent('COM-023');
     fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
     // Back on the form, nothing written.
     expect(screen.getByRole('dialog')).toHaveTextContent('Declare incident');
     expect(storedRows<CrisisIncident>('crisisIncidents').some((i) => i.title === 'Label misprint')).toBe(false);
   });
 
-  it('assembles the war room, pauses the two sends and notifies every member', async () => {
+  it('assembles the war room, pauses the India send and notifies every member', async () => {
     await declareSparkleDish();
     fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Declare' }));
 
@@ -210,7 +213,7 @@ describe('GOV-001: declaring on /governance', () => {
       });
     });
     const comms = storedRows<Communication>('communications');
-    expect(comms.filter((c) => c.status === 'Paused' && ['COM-001', 'COM-023'].includes(c.id)).map((c) => c.id).sort()).toEqual(['COM-001', 'COM-023']);
+    expect(comms.filter((c) => c.status === 'Paused' && ['COM-001', 'COM-023'].includes(c.id)).map((c) => c.id)).toEqual(['COM-001']);
 
     // The war-room line only: WF-006 adds owner, Claims Counsel and watcher lines on the same incident.
     const notices = storedRows<Notification>('notifications').filter((n) => n.id.startsWith('NTF-CRI-CRI-003-'));

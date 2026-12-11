@@ -86,10 +86,12 @@ describe('AGY-002 and AGY-003: the rules', () => {
     const asAdmin = { role: 'Platform Admin', stakeholderId: admin.id } as const;
     expect(confirmOutcome(outcomeFee, saltmarsh, cell, asAdmin)).toEqual({ ok: false, reason: 'Only the agency manager or the CMO can confirm this outcome.' });
     const confirmed = { ...outcomeFee, confirmedByStakeholderId: manager.id, confirmedAt: DEMO_NOW_ISO };
-    expect(releaseFee(confirmed, saltmarsh, cell, 'up', asAdmin)).toEqual({ ok: false, reason: 'Only the agency manager or the CMO can release this fee.' });
-    expect(releaseFee(confirmed, rioVerde, cell, 'up', { role: 'CMO', stakeholderId: cmo.id })).toEqual({ ok: false, reason: 'Only the agency manager can release this fee.' });
-    expect(releaseFee(confirmed, saltmarsh, cell, 'up', { role: 'Campaign Manager', stakeholderId: manager.id }, 'T', ' Paid on the Q3 run ')).toEqual({
-      ok: true, patch: { releasedByStakeholderId: manager.id, releasedAt: 'T', releaseNote: 'Paid on the Q3 run' },
+    expect(releaseFee(confirmed, saltmarsh, cell, 'up', asAdmin)).toEqual({ ok: false, reason: 'Only the agency manager or the CMO, procurement or the Marketing Finance Analyst can release this fee.' });
+    expect(releaseFee(confirmed, rioVerde, cell, 'up', { role: 'CMO', stakeholderId: cmo.id })).toEqual({ ok: false, reason: 'Only the agency manager, procurement or the Marketing Finance Analyst can release this fee.' });
+    /* Report R30: the manager confirmed the outcome, so the manager does not also release it. */
+    expect(releaseFee(confirmed, saltmarsh, cell, 'up', { role: 'Campaign Manager', stakeholderId: manager.id })).toMatchObject({ ok: false });
+    expect(releaseFee(confirmed, saltmarsh, cell, 'up', { role: 'CMO', stakeholderId: cmo.id }, 'T', ' Paid on the Q3 run ')).toEqual({
+      ok: true, patch: { releasedByStakeholderId: cmo.id, releasedAt: 'T', releaseNote: 'Paid on the Q3 run' },
     });
   });
 
@@ -174,12 +176,17 @@ describe('AGY-002 and AGY-003 on /agencies', () => {
     expect(screen.queryByRole('button', { name: /^Mark done/ })).toBeNull();
   });
 
-  it('as the Campaign Manager, Release asks with the amount, and the Finance Analyst and Account Director are told', async () => {
+  it('as the Campaign Manager confirming and the CMO releasing (R30), Release asks with the amount, and the Finance Analyst and Account Director are told', async () => {
     signIn(manager.id);
     mountPage(AgenciesPage, '/agencies?tab=fees', 'Campaign Manager', watchers);
     await screen.findAllByTestId('agencies-fees-row');
     fireEvent.click(within(feeRow()).getByRole('button', { name: `Confirm outcome for ${outcomeFee.label}` }));
     expect(within(feeRow()).getByText('Payable')).toBeInTheDocument();
+    /* Report R30: the Campaign Manager confirmed the outcome, so the CMO (Saltmarsh is a major partner) releases it. */
+    cleanup();
+    signIn(cmo.id);
+    mountPage(AgenciesPage, '/agencies?tab=fees', 'CMO', watchers);
+    await screen.findAllByTestId('agencies-fees-row');
     fireEvent.click(within(feeRow()).getByRole('button', { name: `Release ${outcomeFee.label}` }));
 
     const confirm = screen.getByTestId('decision-confirm');
@@ -190,9 +197,9 @@ describe('AGY-002 and AGY-003 on /agencies', () => {
     fireEvent.click(within(confirm).getByRole('button', { name: 'Release' }));
     await waitFor(() => expect(within(feeRow()).getByText('Released')).toBeInTheDocument());
 
-    const line = `${outcomeFee.label} for Saltmarsh Creative was released by ${manager.name} on Oct 31, 2026: ${amount}.`;
+    const line = `${outcomeFee.label} for Saltmarsh Creative was released by ${cmo.name} on Oct 31, 2026: ${amount}.`;
     const notices = storedRows<Notification>('notifications').filter((n) => n.message === line);
-    expect(notices.map((n) => n.recipientStakeholderId).sort()).toEqual([finance.id, accountDirector.id].sort());
+    expect(notices.map((n) => n.recipientStakeholderId).sort()).toEqual([manager.id, finance.id, accountDirector.id].sort());
     cleanup();
 
     for (const [person, role] of [[finance, 'Finance Analyst'], [accountDirector, 'Agency User']] as const) {

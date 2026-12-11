@@ -1,11 +1,15 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { DemoBanner } from "@/components/layout/DemoBanner";
 import { lazy, Suspense, useState, useEffect } from "react";
 import { Menu } from "lucide-react";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { Topbar } from "@/components/layout/Topbar";
 import { AccessRemoved } from "@/components/access/AccessRemoved";
+import { AgencyAccessEnded } from "@/components/access/AgencyAccessEnded";
+import { useAgencyAccessEnded } from "@/components/access/useAgencyAccessEnded";
 import { ScopeGate } from "@/components/access/ScopeGate";
 import { ViewAsBar } from "@/components/access/ViewAs";
+import { StoreIntegrityBar } from "@/components/access/StoreIntegrityBar";
 import { EmbeddedScopeBar } from "@/components/layout/EmbeddedScopeBar";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -55,6 +59,8 @@ export function AppLayout() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const isMobile = useIsMobile();
   const { removed } = useAccessView();
+  /* Report R18: an agency whose access ended (Inactive, no contract) opens no page. */
+  const agencyEnded = useAgencyAccessEnded();
 
   // Auto-close panels when route changes to a page without help registered
   useEffect(() => {
@@ -113,13 +119,16 @@ export function AppLayout() {
         {/* Framed by a host, the top bar is gone but the scope filters are
             still MarCom's to offer: nothing in the host replaces them. */}
         {!IS_MENU_VISIBLE && <EmbeddedScopeBar />}
+        {/* XC-013: the one demo-data line, in place of the wording the pages used to carry. */}
+        <DemoBanner />
         <ViewAsBar />
+        <StoreIntegrityBar />
         <ScopeGate />
         <div className="flex-1 overflow-y-auto max-md:[&>*]:!p-4">
           {/* Route-level error isolation: a crash on one page never takes down
               the shell; keying by pathname lets navigation recover it. */}
           <ErrorBoundary key={pathname}>
-            {removed ? <AccessRemoved /> : <GuardedPage />}
+            {removed ? <AccessRemoved /> : agencyEnded && pathname !== "/my-access" ? <AgencyAccessEnded reason={agencyEnded} /> : <GuardedPage />}
           </ErrorBoundary>
         </div>
       </main>

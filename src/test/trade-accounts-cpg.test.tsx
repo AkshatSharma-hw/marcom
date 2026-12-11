@@ -34,9 +34,9 @@ import { TODAY } from '@/data/selectors/campaignSelectors';
 import { NOT_ROUTED_TO_YOU, OWN_DECISION_REFUSAL, canDecideStep, stepDecisionRefusal, stepWaitingLine } from '@/data/enterprise/orgApproval';
 import { canSeeNav, RoleProvider, type AppRole } from '@/lib/rbac';
 import { NAV_LABELS, navLabelsFor } from '@/lib/navLabels';
-import { ScopeProvider } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AccountsPage from '@/pages/AccountsPage';
-import { DataProvider } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { installPageStubs, storedRows } from './sweep/orgMount';
 
 /* The store picks its key when it loads, so Meridian must be running before any import. */

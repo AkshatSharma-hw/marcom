@@ -40,7 +40,7 @@ function Figure({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ImpactTable({ env, pct }: { env: FinanceEnv; pct: number }) {
-  const next = totalFromPct(env.revenue, pct);
+  const next = totalFromPct(env.liveRevenue, pct);
   const rows = totalImpact(env.total, next, env.lines, env.allMoves);
   return (
     <div className="space-y-2" data-testid="total-impact">
@@ -170,7 +170,7 @@ export function TotalTab({ env }: { env: FinanceEnv }) {
   const gap = env.pct - env.benchmark.pct;
 
   const save = () => {
-    const found = validateTotalDraft(draft, { revenue: env.revenue, currentPct: env.pct, allocated, open: Boolean(pending) });
+    const found = validateTotalDraft(draft, { revenue: env.liveRevenue, currentPct: env.pct, allocated, open: Boolean(pending) });
     setErrors(found);
     if (hasErrors(found) || !env.canProposeTotal) return;
     if (returned) {
@@ -187,6 +187,8 @@ export function TotalTab({ env }: { env: FinanceEnv }) {
       fiscalYear: env.fiscalYear,
       currentPct: env.pct,
       proposerId: env.actorId,
+      /* Report R23: the change is approved on the planning revenue as it reads now. */
+      revenue: env.liveRevenue,
     });
     env.totalChanges.createIn(change);
     /* WF-005 step 5: the CFO is asked in the bell. */
@@ -251,6 +253,12 @@ export function TotalTab({ env }: { env: FinanceEnv }) {
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <Figure label="Revenue, planning model"><Money held={env.revenue} /></Figure>
+              {/* Report R23: a revenue change reaches the total only through a change the CFO approves. */}
+              {Math.round(env.liveRevenue) !== Math.round(env.revenue) && (
+                <p className="col-span-2 text-xs text-muted-foreground" data-testid="total-revenue-moved">
+                  Planning revenue now reads <Money held={env.liveRevenue} />. The total stays on the revenue it was approved against until the CFO approves a change.
+                </p>
+              )}
               <Figure label="Total budget"><span data-testid="total-amount"><Money held={env.total} /></span></Figure>
               <Figure label="Set at"><span data-testid="total-pct">{fmtPctValue(env.pct)}</span></Figure>
               {/* FIN-015: the plan is never benchmarked against itself. */}
@@ -299,7 +307,7 @@ export function TotalTab({ env }: { env: FinanceEnv }) {
               <Input id="total-pct-input" inputMode="decimal" value={draft.pct} onChange={(e) => setDraft((d) => ({ ...d, pct: e.target.value }))} />
             </Field>
             {previewable && (
-              <p data-testid="total-next" className="text-sm">New total: <Money held={totalFromPct(env.revenue, pct)} /></p>
+              <p data-testid="total-next" className="text-sm">New total: <Money held={totalFromPct(env.liveRevenue, pct)} /></p>
             )}
             {env.canProposeTotal ? (
               <>

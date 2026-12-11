@@ -5,7 +5,8 @@ import { toast } from "sonner";
 
 import { getEnterpriseDB } from "@/data/enterprise";
 import {
-  AGENCY_COLLECTIONS, agencyInScope, agencyPatch, agencyVisibleTo, canCompleteManagerTask, canDecideFee, canEditAgency,
+  AGENCY_COLLECTIONS, agencyInScope, agencyPatch, agencyVisibleTo, canAddAgency, canCompleteManagerTask, canDecideFee, canEditAgency, canReleaseFee,
+  canEditContract, contractPatch, decideFeeApproval, decideRateChange, feeApprovalBlock, rateChangeBlock,
   completeManagerTask, confirmOutcome, feeCellRef, feeFromDraft, feeHoldReason, feeState, getAgenciesSeed, managerTaskList,
   releaseFee, releaseNotices, scorecardFromDraft, staleReminders, submitResult, taskDoneText,
   type AgencyActor, type CompleteTaskResult, type AgencyDraft, type AgencyFee, type AgencyListScope, type AgencyManagerTask, type AgencyRecord,
@@ -17,6 +18,7 @@ import {
 } from "@/data/enterprise/execution";
 import { LOOP_COLLECTIONS, getLoopSeed, type LoopTest } from "@/data/enterprise/loop";
 import { scopeText } from "@/data/enterprise/programs";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 import {
   SCORECARD_COLLECTIONS, SCORECARD_PERIODS, cellFor, currencyOf, currentKpi, getScorecardSeed, scorecardAccess,
   type GovernedKpi, type JudgementFigure, type RefreshRun, type ScorecardContext,
@@ -30,6 +32,7 @@ import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
 import { useCollection } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function useAgenciesEnv() {
   const seed = getAgenciesSeed();
@@ -52,7 +55,7 @@ export function useAgenciesEnv() {
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
   /* The signed-in person, not the first holder of their role (AGY-002, AGY-003). */
-  const me = db.stakeholders.find((s) => s.id === userId && s.role === role) ?? db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actor: AgencyActor = { role, stakeholderId: me?.id ?? "", brandIds: me?.brandIds ?? [] };
 
   /* Every figure, not the viewer's cut: a fee's state cannot depend on who is looking.
@@ -91,6 +94,10 @@ export function useAgenciesEnv() {
         figureVisible: access.brandIds === null || access.brandIds.has(fee.brandId),
         /* AGY-002: the agency manager, and the CMO on a major partner. Nobody else sees the buttons. */
         decidable: record !== undefined && canDecideFee(record, actor),
+        /* Report R30: the finance analyst releases too, so the person who confirmed need not. */
+        releasable: record !== undefined && canReleaseFee(record, actor),
+        /* Report R30: an added fee waits on the CMO or procurement, never its adder. */
+        approvable: feeApprovalBlock(fee, actor) === null,
       };
     });
 
@@ -115,8 +122,33 @@ export function useAgenciesEnv() {
     canEdit: (record: AgencyRecord) => canEditAgency(record, actor),
     recordOf: (id: string) => records.records.find((r) => r.id === id),
 
+    /** Report R63: a new agency on the roster, under review and without a contract. */
+    canAdd: canAddAgency(role),
+    canEditContract: canEditContract(role),
+    addRecord: (draft: AgencyDraft): string | null => {
+      if (!canAddAgency(role)) {
+        toast.error("Only the agency manager or the CMO adds an agency.");
+        return null;
+      }
+      const { status: _status, majorPartner: _major, ...fields } = draft;
+      return records.createIn({
+        ...fields, name: draft.name.trim(), feeTerms: draft.feeTerms.trim(),
+        contractReference: canEditContract(role) ? draft.contractReference.trim() : "",
+        status: "Under review", majorPartner: false,
+      }, "AGY-");
+    },
+    /** Report R63: procurement enters the contract on a record it does not otherwise edit. */
+    saveContract: (record: AgencyRecord, draft: AgencyDraft): boolean => {
+      const patch = contractPatch(draft, role);
+      if (Object.keys(patch).length === 0) {
+        toast.error("Procurement (the Executive) or the CMO holds the contract.");
+        return false;
+      }
+      records.updateIn(record.id, patch);
+      return true;
+    },
     saveRecord: (record: AgencyRecord, draft: AgencyDraft) => {
-      const patch = agencyPatch(draft, record, role);
+      const patch = agencyPatch(draft, record, role, actor.stakeholderId);
       records.updateIn(record.id, patch);
       for (const task of staleReminders({ ...record, ...patch }, managerTasks.records)) {
         managerTasks.updateIn(task.id, { status: "Done" });
@@ -127,7 +159,23 @@ export function useAgenciesEnv() {
       if (scorecards.records.some((c) => c.id === card.id)) scorecards.updateIn(card.id, card);
       else scorecards.createIn(card);
     },
-    createFee: (agencyId: string, draft: FeeDraft) => fees.createIn(feeFromDraft(agencyId, draft), "FEE-"),
+    createFee: (agencyId: string, draft: FeeDraft) => fees.createIn(feeFromDraft(agencyId, draft, actor.stakeholderId), "FEE-"),
+    /** Report R30, R39. Approve, send back or reject a fee someone else added. */
+    decideFeeApproval: (fee: AgencyFee, verdict: ReviewVerdict, note: string): FeeResult =>
+      announce(decideFeeApproval(fee, verdict, actor, note), fee,
+        verdict === "Approved" ? `${fee.label} approved.` : verdict === "Rejected" ? `${fee.label} rejected.` : `${fee.label} sent back for changes.`),
+    /** Report R30. Approve or reject a rate change someone else raised. */
+    decideRateChange: (record: AgencyRecord, verdict: "Approved" | "Rejected", note: string): string | null => {
+      const result = decideRateChange(record, verdict, actor, note);
+      if (result.ok === false) {
+        toast.error(result.reason);
+        return result.reason;
+      }
+      records.updateIn(record.id, result.patch);
+      toast.success(verdict === "Approved" ? `New fee terms for ${record.name} approved.` : `Rate change for ${record.name} rejected.`);
+      return null;
+    },
+    rateChangeBlock: (record: AgencyRecord) => rateChangeBlock(record, actor),
     confirmFee: (row: { fee: AgencyFee; cell: Parameters<typeof confirmOutcome>[2] }): FeeResult => {
       const record = records.records.find((r) => r.id === row.fee.agencyId);
       if (!record) return announce({ ok: false, reason: "This fee's agency is no longer on the roster." }, row.fee, "");

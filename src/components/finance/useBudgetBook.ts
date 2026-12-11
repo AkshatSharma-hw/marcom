@@ -10,7 +10,7 @@ import { useMemo } from "react";
 import { getEnterpriseDB } from "@/data/enterprise";
 import { budgetBook, type BookScope } from "@/data/enterprise/budgetBook";
 import {
-  FINANCE_COLLECTIONS, getFinanceSeed, liveLines, planningRevenue, standingPct, totalFromPct,
+  FINANCE_COLLECTIONS, getFinanceSeed, liveLines, standingTotal,
   type BrandAllocation, type BudgetLine, type BudgetMove, type TotalChange,
 } from "@/data/enterprise/finance";
 import { getPlanningSeed, type PlanLine } from "@/data/enterprise/planning";
@@ -36,7 +36,7 @@ export function useBudgetBook() {
 
   /* The /finance total: the standing share of planning revenue (useFinanceEnv). */
   const total = useMemo(
-    () => totalFromPct(planningRevenue(edb.cascadeNodes, new Map(overrides.map((o) => [o.id, o.target]))), standingPct(totalChanges)),
+    () => standingTotal(edb.cascadeNodes, new Map(overrides.map((o) => [o.id, o.target])), totalChanges).total,
     [edb.cascadeNodes, overrides, totalChanges],
   );
 

@@ -81,10 +81,12 @@ import { getPackDB, getSeedDB } from '@/data/seed';
 import type { Campaign, SeedDB } from '@/data/types';
 import type { DemoPackId } from '@/lib/demoPack';
 import { RoleProvider, useRole as useRoleForTest, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AiContextPage from '@/pages/AiContextPage';
 import { pageContextForPath, routeIntent, type CopilotAnswer, type CopilotContext } from '@/services/copilot';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));

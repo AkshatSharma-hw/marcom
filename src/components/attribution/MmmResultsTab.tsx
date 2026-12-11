@@ -18,7 +18,7 @@ import { CardHeading } from "@/components/platform/CardHeading";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   MMM_CONFIDENCE_PCT, RECONCILIATION_LEVEL_PTS, compareMmmWithMta, currentRun, defaultModelOf, figureConfidence, figureKpi,
-  modelLabel, responseCurve, runsNewestFirst,
+  mmmFigure, modelLabel, responseCurve, runsNewestFirst,
   type MmmChannelResult, type MtaComparisonRow,
 } from "@/data/enterprise/attribution";
 import { MASK } from "@/data/enterprise/accessMasking";
@@ -52,19 +52,25 @@ export function MmmResultsTab(props: { env: AttributionEnv; setId: string; onSet
   const comparison = compareMmmWithMta({ run, mtaCredit: env.mtaCreditFor(run.brandId), modelName: modelLabel(defaultKey), nameOf: env.channelName });
   const flagged = comparison.filter((r) => r.flagged).length;
 
+  /* Report R62: spend, and every figure spend can be worked back from, masked together for a
+     reader without spend rights: on screen, in the sort (an order would leak them) and in the CSV. */
+  const hidden = env.spendHidden;
+  const fig = (r: MmmChannelResult, field: Parameters<typeof mmmFigure>[1]) => mmmFigure(r, field, hidden);
   const contributionColumns: Column<MmmChannelResult & { id: string }>[] = [
     { key: "channel", label: "Channel", cell: (r) => <span className="font-medium">{env.channelName(r.channelId)}</span>, sort: (r) => env.channelName(r.channelId), csv: (r) => env.channelName(r.channelId) },
-    { key: "spend", label: "Spend", right: true, money: run.currency, cell: (r) => <Money value={r.spend} currency={run.currency} hidden={env.spendHidden} />, sort: (r) => (env.spendHidden ? 0 : r.spend), csv: (r) => (env.spendHidden ? MASK : r.spend) },
-    { key: "contribution", label: "Contribution", right: true, money: run.currency, cell: (r) => <Money value={r.contribution} currency={run.currency} />, sort: (r) => r.contribution, csv: (r) => r.contribution },
+    { key: "spend", label: "Spend", right: true, money: run.currency, cell: (r) => <Money value={r.spend} currency={run.currency} hidden={hidden} />, sort: (r) => fig(r, "spend") ?? 0, csv: (r) => fig(r, "spend") ?? MASK },
+    { key: "contribution", label: "Contribution", right: true, money: run.currency, cell: (r) => <Money value={r.contribution} currency={run.currency} hidden={hidden} />, sort: (r) => fig(r, "contribution") ?? 0, csv: (r) => fig(r, "contribution") ?? MASK },
     {
       key: "interval",
       label: `${MMM_CONFIDENCE_PCT}% interval`,
       right: true,
-      cell: (r) => <span data-testid="interval" data-low={r.contributionLow} data-high={r.contributionHigh}><Money value={r.contributionLow} currency={run.currency} /> to <Money value={r.contributionHigh} currency={run.currency} /></span>,
-      csv: (r) => `${r.contributionLow} to ${r.contributionHigh}`,
+      cell: (r) => hidden
+        ? <span data-testid="interval"><Money value={0} currency={run.currency} hidden /></span>
+        : <span data-testid="interval" data-low={r.contributionLow} data-high={r.contributionHigh}><Money value={r.contributionLow} currency={run.currency} /> to <Money value={r.contributionHigh} currency={run.currency} /></span>,
+      csv: (r) => (hidden ? MASK : `${r.contributionLow} to ${r.contributionHigh}`),
     },
     { key: "share", label: "Share of sales", right: true, cell: (r) => pct(r.sharePct), sort: (r) => r.sharePct, csv: (r) => pct(r.sharePct) },
-    { key: "return", label: "Sales per unit of spend", right: true, cell: (r) => r.returnOnSpend.toFixed(2), sort: (r) => r.returnOnSpend, csv: (r) => r.returnOnSpend },
+    { key: "return", label: "Sales per unit of spend", right: true, cell: (r) => (hidden ? MASK : r.returnOnSpend.toFixed(2)), sort: (r) => fig(r, "returnOnSpend") ?? 0, csv: (r) => fig(r, "returnOnSpend") ?? MASK },
     { key: "signal", label: "Reading", cell: (r) => <SignalBadge signal={r.signal} />, sort: (r) => r.signal, csv: (r) => r.signal },
     { key: "label", label: "Label", cell: () => <ConfidenceChip label={label} />, csv: () => label ?? "" },
   ];
@@ -146,9 +152,9 @@ export function MmmResultsTab(props: { env: AttributionEnv; setId: string; onSet
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chart} layout="vertical" margin={{ top: 4, right: 16, bottom: 0, left: 8 }}>
                   <CartesianGrid horizontal={false} stroke="hsl(var(--border))" />
-                  <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={fmtCompact} />
+                  <XAxis type="number" tick={env.spendHidden ? false : { fontSize: 11 }} tickFormatter={fmtCompact} />
                   <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={140} />
-                  <Tooltip formatter={(value: number) => money(value)} />
+                  <Tooltip formatter={(value: number) => (env.spendHidden ? MASK : money(value))} />
                   <ReferenceLine x={0} stroke={CHART_MUTED} />
                   <Bar isAnimationActive={false} dataKey="contribution" name="Contribution" fill={CHART_PRIMARY} radius={[0, 6, 6, 0]} barSize={12}>
                     <ErrorBar dataKey="error" width={4} strokeWidth={1.5} stroke={CHART_MUTED} direction="x" />

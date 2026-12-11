@@ -26,6 +26,7 @@ import { cn } from "@/lib/utils";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
 import { useWarRoomIncidents } from "@/components/governance/useWarRoomIncidents";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 /** The seed dataset is frozen around the demo's today; relative times anchor to its midday. */
 const DEMO_NOW = Date.parse(`${TODAY}T12:00:00Z`);
@@ -68,9 +69,7 @@ export function NotificationPopover() {
 
   // The signed-in person: `db.stakeholders` seats them first among their role
   // (see stakeholdersFor), so each of several people in one role gets their own.
-  const stakeholder =
-    db.stakeholders.find((s) => s.id === userId && s.role === role) ??
-    db.stakeholders.find((s) => s.role === role);
+  const stakeholder = signedInPersonIn(db.stakeholders, role, userId);
 
   /* The live store for writes, and `db` for reads, so an unheld brand's subject stays out. */
   const mine = db.notifications

@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { statusTone } from '@/components/marcomm/StatusBadge';
+import { statusTone } from '@/components/marcomm/statusTone';
 import { businessModelOf, channelsForBrand, getEnterpriseDB, kpisForBrand } from '@/data/enterprise';
 import { LOOP_COLLECTIONS, getLoopSeed, type LoopTest } from '@/data/enterprise/loop';
 import {
@@ -92,9 +92,11 @@ import { getPackDB, getSeedDB } from '@/data/seed';
 import { DEMO_NOW_ISO, DEMO_NOW_MS } from '@/data/selectors/campaignSelectors';
 import type { DemoPackId } from '@/lib/demoPack';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ScorecardPage from '@/pages/ScorecardPage';
-import { DataProvider, useCollection } from '@/store/DataStore';
+import { useCollection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 vi.mock('recharts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('recharts')>()),

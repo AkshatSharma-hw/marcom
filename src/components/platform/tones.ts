@@ -6,7 +6,7 @@
  * pill beside it, so both take their tone from the same lookup.
  */
 
-import { statusTone } from "@/components/marcomm/StatusBadge";
+import { statusTone } from "@/components/marcomm/statusTone";
 import type { GanttTone } from "./GanttChart";
 import type { SectionTone } from "./SectionHeading";
 import type { FilterTone } from "./StatusFilterCards";

@@ -44,6 +44,7 @@ import {
   newCommDefaults,
 } from "@/data/enterprise/commsRules";
 import { canDo, useRole } from "@/lib/rbac";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 import { agencyScopeForRole } from "@/lib/agencyScope";
 import { useScope } from "@/lib/scope";
 import { fmtDate } from "@/lib/format";
@@ -63,7 +64,8 @@ import { blockerFor } from "@/data/selectors/blockerSelectors";
 import { PageHeader } from "@/components/marcomm/PageHeader";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
 import { formatForChannelKind } from "@/components/communications/channelFormat";
 import { SendSchedule } from "@/components/communications/SendSchedule";
@@ -526,7 +528,7 @@ export default function CommunicationsPage() {
   // moved elsewhere must clear the blocker chips and the "proposed" badge here
   // without a reload — reading the frozen seed left both stale.
   const db = useLiveDB();
-  const { role, currentUser } = useRole();
+  const { role, userId, currentUser } = useRole();
   const { brandId, businessUnitId, regionId, setScope } = useScope();
   const communications = useHeldCollection<Communication>(
     "communications",
@@ -545,9 +547,9 @@ export default function CommunicationsPage() {
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
   const [view, setView] = useState<ListView>("list");
 
-  // The signed-in demo identity maps to the seed stakeholder holding that role
-  // (same join as the approvals inbox).
-  const stakeholder = db.stakeholders.find((s) => s.role === role);
+  // The signed-in person (Report R10's one join), not the first holder of the role: a
+  // Brand Manager for Home Care owns the drafts they create, never the Head of Brand.
+  const stakeholder = signedInPersonIn(db.stakeholders, role, userId);
 
   // Agency users only see communications executed through their agency's
   // assigned activities, plus drafts they own themselves (blueprint scoping).
@@ -673,7 +675,8 @@ export default function CommunicationsPage() {
         status: "Drafting",
         classification: draft.classification,
         audienceId: draft.audienceId,
-        ownerStakeholderId: stakeholder?.id ?? "",
+        /* The signed-in person owns it; a known person outside this list is still the owner. */
+        ownerStakeholderId: stakeholder?.id ?? userId,
         ...(draft.body !== undefined && { body: draft.body }),
         createdAt: now,
         updatedAt: now,
@@ -681,7 +684,7 @@ export default function CommunicationsPage() {
       "COM-",
     );
     toast.success(`Created draft '${draft.subject}'`, {
-      description: `${id} · owned by ${currentUser.name}`,
+      description: `${id} · owned by ${stakeholder?.name ?? currentUser.name}`,
     });
   };
 
@@ -946,7 +949,7 @@ export default function CommunicationsPage() {
                 value={originFilter}
                 onValueChange={(v) => setOriginFilter(v as OriginFilter)}
               >
-                <SelectTrigger className="w-44">
+                <SelectTrigger className="w-44" aria-label="Origin">
                   <SelectValue placeholder="Origin" />
                 </SelectTrigger>
                 <SelectContent>
@@ -982,7 +985,7 @@ export default function CommunicationsPage() {
           db={db}
           open={dialogOpen}
           onOpenChange={setDialogOpen}
-          ownerName={currentUser.name}
+          ownerName={stakeholder?.name ?? currentUser.name}
           role={role}
           scopeBrandId={brandId}
           onCreate={createDraft}

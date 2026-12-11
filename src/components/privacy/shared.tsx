@@ -3,10 +3,8 @@
 
 import { Masked } from "@/components/marcomm/Masked";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
-import { SimulatedChip } from "@/components/programs/shared";
-import { Button } from "@/components/ui/button";
 import type { ConsentState, MaskableValue, RequestStatus, RequestTimer, TimerState } from "@/data/enterprise/privacy";
-import { fmtDate, plural } from "@/lib/format";
+import { fmtDate } from "@/lib/format";
 import type { PrivacyEnv } from "./usePrivacyEnv";
 
 /* The badge's tone map is fixed, so each state borrows the status with its meaning. */
@@ -44,18 +42,12 @@ export function MaskedText({ value }: { value: MaskableValue }) {
   return <Masked value={value.text} locked={value.masked} />;
 }
 
-/** The demo clock never moves, so this is the only way time passes on the page. */
+/** The date the timers are read against. ADMIN-002: it moves only from Administration > Demo controls. */
 export function SimulatedClock({ env }: { env: PrivacyEnv }) {
-  const { today, dayOffset } = env.clock;
+  const { today } = env.clock;
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed p-2 text-xs text-muted-foreground" data-testid="simulated-clock">
-      <SimulatedChip>Simulated clock</SimulatedChip>
-      <span>
-        Demo date {fmtDate(today)}
-        {dayOffset > 0 ? `, ${plural(dayOffset, "day")} on from today` : ""}. Timers only move when you press this.
-      </span>
-      <Button size="sm" variant="outline" className="ml-auto" onClick={env.advanceDay}>Simulate one day passing</Button>
-      {dayOffset > 0 && <Button size="sm" variant="ghost" onClick={env.resetClock}>Reset clock</Button>}
+      <span>Timers read against {fmtDate(today)}.</span>
     </div>
   );
 }

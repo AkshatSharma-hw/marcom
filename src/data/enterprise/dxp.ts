@@ -25,17 +25,23 @@
  */
 
 import { getPackDB } from '@/data/seed';
+import {
+  SEARCH_SOURCE_LABEL as CPG_SEARCH_SOURCE, SEARCH_WINDOW_DAYS as CPG_SEARCH_WINDOW, searchPages as CPG_SEARCH_PAGES,
+  searchQueries as CPG_SEARCH_QUERIES, type SearchPageRow, type SearchQueryRow,
+} from '@/data/seed/packs/cpg/searchConsole';
 import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
 import type { Campaign, Content, Notification, SeedDB, Stakeholder } from '@/data/types';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { reasonProblem } from '@/lib/decisionConfirm';
 import { fmtDate, fmtDateShort } from '@/lib/format';
+import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { withOrgRights } from '@/lib/orgRoles';
 import { narrowestHolder } from './orgApproval';
 import type { AppRole } from '@/lib/rbac';
-import { getBrandMarketSeed, type GuardrailRule, type PersonaProfile } from './brandMarket';
+import { getBrandMarketSeed, type Claim, type GuardrailRule, type PersonaProfile } from './brandMarket';
 import { getChannelCreativeSeed, type ContentEntry, type EntryState, type ManagedAsset } from './channelCreative';
 import { scanProhibitedWording } from './guardrails';
+import { libraryClaimProblems } from './socialClaims';
 import { businessModelOf, getEnterpriseDB } from './index';
 import type { GovernedTileView } from './scorecard';
 import { stableFraction } from './strategy';
@@ -1091,6 +1097,30 @@ export function prohibitedRulesFor(brandId: string, rules: readonly GuardrailRul
   return rules.filter((r) => r.type === 'Prohibited claim' && (r.brandId === '' || r.brandId === brandId));
 }
 
+/**
+ * R51. Copy that repeats a library claim it may not make: one still pending ("Dermatologist
+ * tested" while CL-2026-012 waits on its study), under review, withdrawn, expired or another
+ * brand's. Wording alone decides, so a page cannot carry a claim before Legal has approved it.
+ */
+export function claimBlocks(
+  brandId: string,
+  fields: Record<string, string>,
+  type: Pick<ContentTypeDef, 'fields'>,
+  page: PageRecord,
+  claims: readonly Claim[],
+  today: string = TODAY,
+): GuardrailBlock[] {
+  const seen = new Set<string>();
+  return publishedText(fields, type, page).flatMap((source): GuardrailBlock[] =>
+    libraryClaimProblems(source.text, brandId, '', claims, today).flatMap((hit) => {
+      const id = `${hit.claimId}|${source.key}`;
+      if (seen.has(id)) return [];
+      seen.add(id);
+      return [{ key: source.key, label: source.label, ruleId: hit.claimId, wording: hit.wording, message: `${hit.problem} Found in ${source.label}.` }];
+    }),
+  );
+}
+
 /** FR-6.2.02 and the guardrail check. SEO warnings are carried along but never block. */
 export function publishCheck(input: {
   brandId: string;
@@ -1099,11 +1129,16 @@ export function publishCheck(input: {
   page: PageRecord;
   rules: readonly GuardrailRule[];
   entries: readonly Pick<ContentEntry, 'id' | 'typeId' | 'state'>[];
+  /** R51. The claim library: copy repeating a claim not approved for use cannot publish. */
+  claims?: readonly Claim[];
 }): PublishCheck {
   const { brandId, fields, type, page, rules, entries } = input;
   const missing = missingRequired(fields, type);
   const invalid = fieldProblems(fields, type, entries);
-  const guardrail = guardrailBlocks(brandId, fields, type, page, rules);
+  const guardrail = [
+    ...guardrailBlocks(brandId, fields, type, page, rules),
+    ...claimBlocks(brandId, fields, type, page, input.claims ?? []),
+  ];
   const notes = [...missing, ...invalid, ...guardrail];
   const fieldErrors: Record<string, string> = {};
   for (const note of notes) fieldErrors[note.key] ??= note.message;
@@ -1340,6 +1375,8 @@ export interface LiveVersion {
   version: number;
   title: string;
   fields: Record<string, string>;
+  /** U-31: the page title this version went live with. Absent on seeded rows. */
+  pageTitle?: string;
   /** ISO 8601 timestamp */
   publishedAt: string;
 }
@@ -1473,8 +1510,10 @@ export function publishWrites(input: {
   actorId: string;
   editorId: string;
   at?: string;
+  /** U-31: the page record, so the page title goes live with the revision. */
+  page?: Pick<PageRecord, 'seoTitle'>;
 }): PublishWrites {
-  const { entry, live, deliveries, notifications, contents, domains, failNext, actorId, editorId, at = DEMO_NOW_ISO } = input;
+  const { entry, live, deliveries, notifications, contents, domains, failNext, actorId, editorId, at = DEMO_NOW_ISO, page } = input;
   const version = (live?.version ?? 0) + 1;
   const ok = !failNext;
   const rows = deliveryRows({
@@ -1500,7 +1539,11 @@ export function publishWrites(input: {
   }
   return {
     deliveries: rows,
-    live: { id: entry.id, brandId: entry.brandId, version, title: entry.title, fields: { ...entry.fields }, publishedAt: at },
+    live: {
+      id: entry.id, brandId: entry.brandId, version, title: entry.title, fields: { ...entry.fields },
+      ...(page ? { pageTitle: pageTitle(entry.fields, page) } : {}),
+      publishedAt: at,
+    },
     entryPatch: { state: 'Published', publishedOn: at.slice(0, 10) },
     log: stateChange(entry, 'Published', actorId, `Version ${version} delivered to web and app (simulated)`, at),
     alerts: [],
@@ -1570,7 +1613,10 @@ export interface DeliveryResponse {
   body: string;
 }
 
-/** What the simulated API answers for an entry, which is always the live version. */
+/**
+ * What the simulated API answers for an entry, which is always the live version.
+ * U-31: with the page title that version went live with (PUBLISHED_SAVE_NOTE).
+ */
 export function deliveryResponse(
   entryId: string,
   live: LiveVersion | undefined,
@@ -1580,7 +1626,8 @@ export function deliveryResponse(
   const url = endpointFor(entryId, host);
   if (!live) return { url, status: 404, body: JSON.stringify({ error: 'Nothing is live for this entry.' }, null, 2) };
   const { version, title, publishedAt, fields } = live;
-  return { url, status: DELIVERED_STATUS, body: JSON.stringify({ id: entryId, channel, version, title, publishedAt, fields }, null, 2) };
+  const seo = live.pageTitle ? { pageTitle: live.pageTitle } : {};
+  return { url, status: DELIVERED_STATUS, body: JSON.stringify({ id: entryId, channel, version, title, ...seo, publishedAt, fields }, null, 2) };
 }
 
 export const scheduleNote = (date: string): string => `Scheduled for ${fmtDate(date)}`;
@@ -1630,10 +1677,83 @@ export const isWebPage = (entry: Pick<ContentEntry, 'typeId'>): boolean => entry
 
 const TITLE_MIN = 30;
 
+/** DXP-007. A company's search data: pages and tracked queries over one window, with its source line. */
+export interface SearchData {
+  pages: readonly SearchPageRow[];
+  queries: readonly SearchQueryRow[];
+  windowDays: number;
+  sourceLabel: string;
+}
+
+const SEARCH_DATA: Partial<Record<DemoPackId, SearchData>> = {
+  cpg: { pages: CPG_SEARCH_PAGES, queries: CPG_SEARCH_QUERIES, windowDays: CPG_SEARCH_WINDOW, sourceLabel: CPG_SEARCH_SOURCE },
+};
+
+/** DXP-007. The pack's search data, or null where the company has none (no tile is then made up). */
+export const searchDataOf = (pack: DemoPackId = activeDemoPackId()): SearchData | null => SEARCH_DATA[pack] ?? null;
+
+/** The SEO Manager's own work: approvals, and how the brands' pages do in search. */
+const SEO_MANAGER_ROLE: AppRole = 'SEO Manager';
+
+/** A keyword ranks in the top 10 at an average position of 10 or better. */
+export const TOP_KEYWORD_POSITION = 10;
+
+/**
+ * DXP-007. The SEO Manager's search tiles over the brands in scope: organic sessions (Search
+ * Console clicks to the brand sites, one per visit), share of search (the brands' own branded
+ * searches over all branded searches in their categories, rivals included) and the tracked
+ * category keywords ranking in the top 10.
+ */
+export function searchTiles(data: SearchData, brandIds: readonly string[]): GovernedTileView[] {
+  const inScope = <T extends { brandId: string }>(rows: readonly T[]) => rows.filter((r) => brandIds.includes(r.brandId));
+  const pages = inScope(data.pages);
+  const queries = inScope(data.queries);
+  const sessions = pages.reduce((sum, p) => sum + p.clicks, 0);
+  const branded = queries.filter((q) => q.branded);
+  const own = branded.filter((q) => !q.competitor).reduce((sum, q) => sum + q.searches, 0);
+  const allBranded = branded.reduce((sum, q) => sum + q.searches, 0);
+  const tracked = queries.filter((q) => !q.branded);
+  const top = tracked.filter((q) => q.avgPosition > 0 && q.avgPosition <= TOP_KEYWORD_POSITION).length;
+  const base = {
+    trend: null, confidence: 'Modelled', lastRefreshAt: DEMO_NOW_ISO, stale: false,
+    periodLabel: `Last ${data.windowDays} days`, sourceLabel: data.sourceLabel, status: 'No target',
+  } as const;
+  const none = pages.length === 0 && queries.length === 0;
+  return [
+    {
+      ...base,
+      name: `Organic sessions (${data.windowDays} days)`,
+      definition: 'Visits from organic search to the brand sites: Search Console clicks, one visit each.',
+      formula: 'sum of organic search clicks to the brand pages',
+      unitLabel: `sessions, ${pages.length} pages`,
+      valueText: none ? 'No data' : sessions.toLocaleString(DEFAULT_LOCALE),
+      ...(none ? { status: 'No data yet' as const } : {}),
+    },
+    {
+      ...base,
+      name: 'Share of search %',
+      definition: "The brands' own branded searches as a share of all branded searches in their categories, rivals included.",
+      formula: 'own branded searches / all branded searches in the category',
+      unitLabel: `branded searches, ${allBranded.toLocaleString(DEFAULT_LOCALE)} in the categories`,
+      valueText: allBranded === 0 ? 'No data' : pct1(own / allBranded),
+      ...(allBranded === 0 ? { status: 'No data yet' as const } : {}),
+    },
+    {
+      ...base,
+      name: 'Keywords in top 10',
+      definition: `Tracked category keywords whose average position is ${TOP_KEYWORD_POSITION} or better.`,
+      formula: 'tracked keywords at average position 1 to 10 / tracked keywords',
+      unitLabel: 'tracked keywords',
+      valueText: tracked.length === 0 ? 'No data' : `${top} of ${tracked.length}`,
+      ...(tracked.length === 0 ? { status: 'No data yet' as const } : {}),
+    },
+  ];
+}
+
 /**
  * DXP-007. Each web role's own work first. The SEO Manager's search tiles (organic sessions,
- * share of search, keywords) need Search Console and rank data the set does not hold, so
- * none are made up here.
+ * share of search, keywords) come from the company's search data where it has some; none
+ * are made up for a company without it.
  */
 export function roleTiles(input: {
   role: AppRole;
@@ -1643,8 +1763,14 @@ export function roleTiles(input: {
   live: readonly LiveVersion[];
   pageOf: (entry: ContentEntry) => PageRecord;
   checkOf: (entry: ContentEntry) => PublishCheck;
+  /** The brands in scope, for the search tiles. */
+  brandIds?: readonly string[];
+  search?: SearchData | null;
 }): GovernedTileView[] {
   const { role, actorId, entries, log, live, pageOf, checkOf } = input;
+  if (role === SEO_MANAGER_ROLE) {
+    return input.search && input.brandIds ? searchTiles(input.search, input.brandIds) : [];
+  }
   const base = { trend: null, confidence: 'Modelled', lastRefreshAt: DEMO_NOW_ISO, stale: false, periodLabel: 'Now', sourceLabel: 'Seeded entries and local changes' } as const;
   const count = (name: string, definition: string, n: number, unitLabel = 'entries'): GovernedTileView => ({
     ...base, name, definition, unitLabel, valueText: String(n), status: n > 0 ? 'At risk' : 'On track',

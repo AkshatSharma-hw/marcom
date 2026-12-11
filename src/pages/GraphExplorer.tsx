@@ -50,7 +50,7 @@ import { fieldText } from "@/data/enterprise/accessMasking";
 import { useLiveDB } from "@/data/useLiveDB";
 import { assetImpact, linksFrom, linksTo } from "@/data/selectors";
 import type { Campaign, Communication, EntityName, SeedDB, TypedLink } from "@/data/types";
-import { fmtCurrency, plural } from "@/lib/format";
+import { fmtCurrency, fmtDateShort, plural } from "@/lib/format";
 import { canReachPath, useRole, type AppRole } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { MASKED_INCIDENT, incidentMasked } from "@/lib/restricted";
@@ -208,7 +208,59 @@ function titleOf(
     const v = row[key];
     if (typeof v === "string" && v.length > 0) return v;
   }
-  return row.id;
+  return describedTitle(db, entity, row, canReadRestricted) ?? row.id;
+}
+
+/**
+ * XC-012 (U-65): a record with no name of its own reads by what it is about, so a link
+ * row never shows a bare "APR-018" or "MR-121". The subject's title goes through
+ * `titleOf`, so a masked subject stays masked.
+ */
+function describedTitle(db: SeedDB, entity: EntityName, row: Row, canReadRestricted: boolean): string | undefined {
+  const about = (subjectEntity: unknown, subjectId: unknown) =>
+    typeof subjectEntity === "string" && typeof subjectId === "string"
+      ? titleOf(db, subjectEntity as EntityName, subjectId, canReadRestricted)
+      : undefined;
+  switch (entity) {
+    case "Approval": {
+      const subject = about(row.subjectEntity, row.subjectId);
+      return subject ? `Approval of ${subject}` : undefined;
+    }
+    case "Notification": {
+      const subject = about(row.subjectEntity, row.subjectId);
+      return subject ? `Notification about ${subject}` : undefined;
+    }
+    case "AuditRecord": {
+      const subject = about(row.entityType, row.entityId);
+      return subject ? `Audit entry on ${subject}` : undefined;
+    }
+    case "AgentRun": {
+      const agent = db.marcomAgents.find((a) => a.id === row.agentId)?.name;
+      const subject = about(row.subjectEntity, row.subjectId);
+      return agent ? `${agent} run${subject ? ` on ${subject}` : ""}` : undefined;
+    }
+    case "MetricResult": {
+      const kpi = db.kpis.find((k) => k.id === row.kpiId)?.name ?? (typeof row.metricKey === "string" ? row.metricKey : undefined);
+      return kpi && typeof row.period === "string" ? `${kpi}, week of ${fmtDateShort(row.period)}` : undefined;
+    }
+    case "ChannelExecution": {
+      const subject = about("Communication", row.communicationId);
+      const channel = db.channels.find((c) => c.id === row.channelId)?.name;
+      return subject ? `${subject}${channel ? ` on ${channel}` : ""}` : undefined;
+    }
+    case "SuppressionEntry":
+      return typeof row.reason === "string" ? `Suppression: ${row.reason}${typeof row.channelKind === "string" ? `, ${row.channelKind}` : ""}` : undefined;
+    case "ConsentSummary": {
+      const segment = about("Segment", row.segmentId);
+      return segment && typeof row.channelKind === "string" ? `Consent for ${segment}, ${row.channelKind}` : undefined;
+    }
+    case "LegalClause": {
+      const where = db.jurisdictions.find((j) => j.id === row.jurisdictionId)?.name;
+      return typeof row.kind === "string" ? `${row.kind} clause${where ? `, ${where}` : ""} v${String(row.version)}` : undefined;
+    }
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -692,6 +744,7 @@ function RecordPicker({
           variant="outline"
           role="combobox"
           aria-expanded={open}
+          aria-label="Record"
           className="w-full justify-between font-normal sm:w-80"
         >
           <span className="truncate">
@@ -782,8 +835,9 @@ function GraphExplorerContent() {
   const paramId = searchParams.get("id");
 
   const [entity, setEntity] = useState<EntityName>(paramEntity ?? "Asset");
+  /* U-65: a link naming only the type opens that type's first record, not an asset. */
   const [selectedId, setSelectedId] = useState<string | null>(
-    () => paramId ?? db.assets[0]?.id ?? null,
+    () => paramId ?? rowsOf(db, paramEntity ?? "Asset")[0]?.id ?? null,
   );
 
   /* A second deep link arriving while this page is already mounted only
@@ -822,7 +876,7 @@ function GraphExplorerContent() {
       {/* Entity picker */}
       <div className="flex flex-wrap items-center gap-2">
         <Select value={entity} onValueChange={handleEntityChange}>
-          <SelectTrigger className="w-full sm:w-56">
+          <SelectTrigger className="w-full sm:w-56" aria-label="Entity type">
             <SelectValue placeholder="Entity type" />
           </SelectTrigger>
           <SelectContent>

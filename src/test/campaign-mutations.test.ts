@@ -28,7 +28,7 @@ import {
   transitionBlockReason,
   validateCampaignDraft,
   type CampaignDraft,
-} from '@/pages/CampaignDetail';
+} from '@/lib/campaignRules';
 import { DEMO_NOW_ISO, TODAY } from '@/data/selectors/campaignSelectors';
 import { getPackDB, getSeedDB } from '@/data/seed';
 import { APP_ROLES, canSeeNav, type AppRole } from '@/lib/rbac';

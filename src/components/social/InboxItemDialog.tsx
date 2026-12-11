@@ -4,18 +4,18 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
-import { Field, PickList, SimulatedChip } from "@/components/programs/shared";
+import { Field, PickList } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  ROUTED_TEAM, SIMULATED_STEP_MINUTES, activeIncidentFor, buildEscalationDelivery, fmtMinutes,
+  ROUTED_TEAM, activeIncidentFor, buildEscalationDelivery, escalationWatchNotices, fmtMinutes,
   responseTimer,
 } from "@/data/enterprise/listening";
 import {
   COMMUNITY_MANAGER_ROLES, ESCALATION_QUEUE_TARGET_SECONDS, brandHolders, buildInboxEscalation,
   canEscalate, canRespond, channelOf, escalationLink, escalationOf, escalationPatch, escalationProblem, escalationStatusLine,
-  inboxEscalationNotice, inboxEscalationOwnerFor, inboxState, inboxTimer, replyPatch, replyProblem, secondsToQueue,
+  inboxEscalationNotice, inboxEscalationOwnerFor, inboxState, inboxTimer, replyPatch, replyProblem, replyTemplatesFor, secondsToQueue,
   type InboxItem,
 } from "@/data/enterprise/social";
 import { routablePeople } from "@/data/enterprise/access";
@@ -27,6 +27,7 @@ import { InboxStateBadge, SentimentTag, TimerText } from "./shared";
 import type { SocialEnv } from "./useSocialEnv";
 
 const UNASSIGNED = "unassigned";
+const NO_TEMPLATE = "none";
 
 function EscalationStatus({ env, item }: { env: SocialEnv; item: InboxItem }) {
   const escalation = escalationOf(item, env.escalations.records);
@@ -61,6 +62,7 @@ function EscalationStatus({ env, item }: { env: SocialEnv; item: InboxItem }) {
 export function InboxItemDialog({ env, item, onClose }: { env: SocialEnv; item: InboxItem; onClose: () => void }) {
   const [reply, setReply] = useState("");
   const [replyError, setReplyError] = useState("");
+  const [templateId, setTemplateId] = useState(NO_TEMPLATE);
   const [note, setNote] = useState("");
   const [noteError, setNoteError] = useState("");
 
@@ -69,6 +71,8 @@ export function InboxItemDialog({ env, item, onClose }: { env: SocialEnv; item: 
   const mayEscalate = canEscalate(env.actor, item.brandId);
   const managers = brandHolders(env.db.stakeholders, item.brandId, COMMUNITY_MANAGER_ROLES);
   const timer = inboxTimer(item);
+  /* SOC-011: the brand's own reply templates, for everyone who may reply on it. */
+  const templates = mayRespond ? replyTemplatesFor(item.brandId) : [];
 
   const sendReply = () => {
     const problem = replyProblem(reply, item.brandId, env.rules.records);
@@ -76,7 +80,8 @@ export function InboxItemDialog({ env, item, onClose }: { env: SocialEnv; item: 
     if (problem) return;
     env.inbox.updateIn(item.id, replyPatch(item, reply, env.actor.id));
     setReply("");
-    toast.success("Reply recorded. Simulated: nothing is posted.");
+    setTemplateId(NO_TEMPLATE);
+    toast.success("Reply recorded");
   };
 
   /* Written to M3.4's collections, exactly as a flagged listening post is. */
@@ -103,6 +108,8 @@ export function InboxItemDialog({ env, item, onClose }: { env: SocialEnv; item: 
     const queued = { ...record, id };
     env.deliveries.createIn(buildEscalationDelivery(nextId(env.deliveries.records, "LAD-"), queued));
     env.notifications.createIn(inboxEscalationNotice(queued, item, env.me?.name ?? env.role, env.brandName(item.brandId)));
+    /* LIST-003: under an active incident the crisis watcher is told as well. */
+    escalationWatchNotices(queued, routablePeople(), env.actor.id).forEach((n) => env.notifications.createIn(n));
     env.inbox.updateIn(item.id, escalationPatch(queued, note));
     setNote("");
     toast.success(`Escalated to ${ROUTED_TEAM.toLowerCase()}`);
@@ -125,18 +132,8 @@ export function InboxItemDialog({ env, item, onClose }: { env: SocialEnv; item: 
             <InboxStateBadge state={inboxState(item)} />
             <TimerText timer={timer} className="text-sm" />
             <span className="text-xs text-muted-foreground">Target {fmtMinutes(item.targetMinutes)}</span>
-            {item.clockOffsetMinutes > 0 && <SimulatedChip>Timer moved on {fmtMinutes(item.clockOffsetMinutes)}</SimulatedChip>}
+            {item.clockOffsetMinutes > 0 && <span className="text-xs text-muted-foreground">Timer moved on {fmtMinutes(item.clockOffsetMinutes)}</span>}
           </div>
-
-          {mayRespond && !item.repliedAt && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => env.inbox.updateIn(item.id, { clockOffsetMinutes: item.clockOffsetMinutes + SIMULATED_STEP_MINUTES })}
-            >
-              Simulate {SIMULATED_STEP_MINUTES} minutes passing
-            </Button>
-          )}
 
           {mayRespond ? (
             <PickList
@@ -163,6 +160,23 @@ export function InboxItemDialog({ env, item, onClose }: { env: SocialEnv; item: 
             </div>
           ) : mayRespond ? (
             <div className="space-y-2">
+              {templates.length > 0 && (
+                <PickList
+                  id="inbox-reply-template"
+                  label="Reply template"
+                  value={templateId}
+                  onChange={(value) => {
+                    setTemplateId(value);
+                    const template = templates.find((t) => t.id === value);
+                    if (template) { setReply(template.text); setReplyError(""); }
+                  }}
+                  options={[
+                    { value: NO_TEMPLATE, label: "None" },
+                    ...templates.map((t) => ({ value: t.id, label: t.label })),
+                  ]}
+                  hint={`${env.brandName(item.brandId)} templates. Edit the text before you send it.`}
+                />
+              )}
               <Field id="inbox-reply" label="Reply" error={replyError} hint="Simulated: the reply is recorded here and sent nowhere.">
                 <Textarea id="inbox-reply" rows={3} value={reply} onChange={(e) => setReply(e.target.value)} />
               </Field>

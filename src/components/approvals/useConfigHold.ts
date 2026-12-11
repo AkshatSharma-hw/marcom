@@ -17,14 +17,15 @@ import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
 import { useLiveDB } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useCollection, type Collection, type StoreRecord } from "@/store/DataStore";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 const NO_CHANGES: ConfigChange[] = [];
 
 export function useConfigHold<T extends StoreRecord>(collection: Collection<T>, collectionId: string, area: string): Collection<T> {
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const db = useLiveDB();
   const changes = useCollection<ConfigChange>(CONFIG_CHANGE_COLLECTION, NO_CHANGES);
-  const raisedBy = db.stakeholders.find((s) => s.role === role)?.id ?? "";
+  const raisedBy = signedInPersonIn(db.stakeholders, role, userId)?.id ?? "";
 
   return useMemo(() => {
     if (!holdsForVp(role, area)) return collection;

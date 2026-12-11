@@ -19,10 +19,12 @@
 
 import { getPackDB } from '@/data/seed';
 import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelectors';
-import type { Notification, SeedDB, Stakeholder } from '@/data/types';
+import type { Campaign, Notification, SeedDB, Stakeholder } from '@/data/types';
+import { freezeOn, freezeRefusal, type FreezeIncident, type FreezeSubject } from '@/lib/crisisFreeze';
 import { isAgencyRestricted, type AgencyScope } from '@/lib/agencyScope';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
-import { fmtDateShort, fmtStamp } from '@/lib/format';
+import { fmtDate, fmtDateShort, fmtStamp } from '@/lib/format';
+import { notify, type DecisionEvent } from '@/lib/notifyItem';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { orgRoleOf, withOrgRights } from '@/lib/orgRoles';
 import { OWN_DECISION_REFUSAL, isOwnDecision, leadReviewFor, narrowestHolder, type LeadReview, decideLeadReview } from './orgApproval';
@@ -244,7 +246,8 @@ export interface SocialAccount extends ListeningScoped {
   simulated: true;
 }
 
-export type PostStatus = 'Draft' | 'Scheduled' | 'Published';
+/** R48. 'Held': its copy repeats a claim that was withdrawn, so it is off the schedule and the feed. */
+export type PostStatus = 'Draft' | 'Scheduled' | 'Published' | 'Held';
 export type DisclosureReview = 'Not needed' | 'Awaiting review' | 'Cleared' | 'Returned';
 
 export interface SocialPost extends ListeningScoped {
@@ -396,7 +399,7 @@ export function filterByChannel<T extends { channelId: string }>(rows: readonly 
 export function scheduleTimeProblem(scheduledAt: string, nowMs: number = DEMO_NOW_MS): string | undefined {
   const at = Date.parse(scheduledAt);
   if (Number.isNaN(at)) return 'Enter a date and a time.';
-  if (at <= nowMs) return `That time has passed. The demo clock reads ${fmtStamp(DEMO_NOW_ISO)} UTC, so pick a later time.`;
+  if (at <= nowMs) return `That time has passed. It is now ${fmtStamp(DEMO_NOW_ISO)} UTC, so pick a later time.`;
   return undefined;
 }
 
@@ -706,12 +709,15 @@ export function composerAccounts(
 
 type RoutedPeople = readonly Pick<Stakeholder, 'id' | 'role' | 'brandIds'>[];
 
-/** `notices` are what the step owes the people it hands to (WF-009); the caller writes them. */
-export type PostOutcome = { ok: true; patch: Partial<SocialPost>; notices?: Notification[] } | { ok: false; error: string };
+/**
+ * `notices` are what the step owes the people it hands to (WF-009); the caller writes them.
+ * XC-001: `event` names the post row the step's bell items belong to.
+ */
+export type PostOutcome = { ok: true; patch: Partial<SocialPost>; notices?: Notification[]; event?: DecisionEvent } | { ok: false; error: string };
 
 /** A specialist's post goes to the nearest lead who holds the brand. */
 export function submitPost(
-  post: Pick<SocialPost, 'brandId' | 'status'> & { accountId?: string },
+  post: Pick<SocialPost, 'brandId' | 'status'> & { accountId?: string; id?: string },
   actor: SocialActor,
   people: RoutedPeople,
   at: string = DEMO_NOW_ISO,
@@ -722,7 +728,13 @@ export function submitPost(
   }
   if (post.status !== 'Draft') return { ok: false, error: 'Only a draft goes for approval.' };
   const leadReview = leadReviewFor(actor, post.brandId, people, at);
-  return leadReview ? { ok: true, patch: { leadReview } } : { ok: false, error: 'No one on your reporting line holds this brand.' };
+  if (!leadReview) return { ok: false, error: 'No one on your reporting line holds this brand.' };
+  return {
+    ok: true,
+    patch: { leadReview },
+    /* The reviewer the review names hears it (postSubmittedNotice); never the author. */
+    event: { notice: POST_NOTICE_PREFIX, kind: 'waiting', subjectId: post.id ?? '', actorId: actor.id, outcome: 'Sent for approval' },
+  };
 }
 
 type DecidablePost = Pick<SocialPost, 'brandId' | 'authorStakeholderId' | 'leadReview'> & Partial<Pick<SocialPost, 'status' | 'accountId'>>;
@@ -769,12 +781,44 @@ export function decidePost(
   };
   const leadReview = decideLeadReview(review, decision, actor.id, note, at);
   const notices = post.id ? [postDecidedNotice({ ...post, id: post.id, leadReview }, actor.name ?? actor.role, at)] : [];
-  return { ok: true, patch: { leadReview }, notices };
+  const event: DecisionEvent = { notice: POST_NOTICE_PREFIX, kind: 'decided', subjectId: post.id ?? '', actorId: actor.id, outcome: decision };
+  return { ok: true, patch: { leadReview }, notices, event };
 }
 
-/** FR-7.4: the manager publishes approved content only, and a disclosure must be cleared. */
-export function publishBlock(post: Pick<SocialPost, 'brandId' | 'status' | 'kind' | 'disclosureReview' | 'leadReview'>, actor: SocialActor): string | null {
+/** Report R08. The incidents and campaigns the crisis freeze rule reads a post against. */
+export interface PostFreezeContext {
+  incidents: readonly FreezeIncident[];
+  campaigns: readonly Pick<Campaign, 'id' | 'name'>[];
+}
+
+/** Report R08. Why a crisis freeze holds this post (no publish, a scheduled post held), or null. */
+type FreezablePost = Pick<SocialPost, 'brandId' | 'regionId' | 'campaignId' | 'copy'>;
+
+const postFreezeSubject = (post: FreezablePost, freeze: PostFreezeContext): FreezeSubject => ({
+  brandId: post.brandId,
+  regionIds: [post.regionId],
+  texts: [post.copy, freeze.campaigns.find((c) => c.id === post.campaignId)?.name],
+});
+
+export function postFreezeRefusal(post: FreezablePost, freeze: PostFreezeContext | undefined): string | null {
+  return freeze ? freezeRefusal(freeze.incidents, postFreezeSubject(post, freeze), 'This post') : null;
+}
+
+/** "Held under CRI-002": what a scheduled post a freeze holds reads in place of its slot. */
+export const HELD_POST_LABEL = (incidentId: string): string => `Held under ${incidentId}`;
+
+/**
+ * FR-7.4: the manager publishes approved content only, and a disclosure must be cleared.
+ * Report R08: nothing a crisis freeze covers is published.
+ */
+export function publishBlock(
+  post: Pick<SocialPost, 'brandId' | 'status' | 'kind' | 'disclosureReview' | 'leadReview'> & Partial<Pick<SocialPost, 'regionId' | 'campaignId' | 'copy'>>,
+  actor: SocialActor,
+  freeze?: PostFreezeContext,
+): string | null {
   if (!canPublishPost(actor, post.brandId)) return 'Only the Social Media Manager on this brand publishes.';
+  const frozen = postFreezeRefusal({ regionId: '', campaignId: '', copy: '', ...post }, freeze);
+  if (frozen) return frozen;
   if (post.status !== 'Draft') return 'This post is already out of draft.';
   if (post.leadReview?.state !== 'Approved') return 'Only approved content can be published.';
   return disclosureRequired(post.kind) && post.disclosureReview !== 'Cleared' ? 'Legal has not cleared this disclosure.' : null;
@@ -786,12 +830,13 @@ export function publishBlock(post: Pick<SocialPost, 'brandId' | 'status' | 'kind
  */
 export function publishPost(
   post: Pick<SocialPost, 'brandId' | 'status' | 'kind' | 'disclosureReview' | 'leadReview' | 'scheduledAt'> &
-    Partial<Pick<SocialPost, 'id' | 'authorStakeholderId'>>,
+    Partial<Pick<SocialPost, 'id' | 'authorStakeholderId' | 'regionId' | 'campaignId' | 'copy'>>,
   actor: SocialActor,
   nowMs: number = DEMO_NOW_MS,
   at: string = DEMO_NOW_ISO,
+  freeze?: PostFreezeContext,
 ): PostOutcome {
-  const blocked = publishBlock(post, actor);
+  const blocked = publishBlock(post, actor, freeze);
   if (blocked) return { ok: false, error: blocked };
   const status: PostStatus = Date.parse(post.scheduledAt) > nowMs ? 'Scheduled' : 'Published';
   const author = post.leadReview?.submittedBy || post.authorStakeholderId || '';
@@ -844,9 +889,7 @@ const postNotice = (
   message: string,
   at: string,
   notifKind: Notification['notifKind'] = 'assignment',
-): Notification => ({
-  id, recipientStakeholderId, notifKind, subjectEntity: 'Brand', subjectId: brandId, message, read: false, at, createdAt: at, updatedAt: at,
-});
+): Notification => notify({ id, to: recipientStakeholderId, kind: notifKind, subjectEntity: 'Brand', subjectId: brandId, message, at });
 
 /** "Social post from <author> is waiting on your approval: '<opening>…' for <slot>." */
 export function postSubmittedNotice(
@@ -893,7 +936,17 @@ export function postReleasedNotice(
  * WF-009 (SOC-009): what a post's status reads once its reviewer has approved it.
  * "Approved" until it is scheduled, then "Approved, scheduled for <slot>".
  */
-export function postStatusLabel(post: Pick<SocialPost, 'status' | 'scheduledAt' | 'leadReview'>): string {
+export function postStatusLabel(
+  post: Pick<SocialPost, 'status' | 'scheduledAt' | 'leadReview'> & Partial<Pick<SocialPost, 'brandId' | 'regionId' | 'campaignId' | 'copy'>>,
+  freeze?: PostFreezeContext,
+): string {
+  /* R08: a scheduled post a freeze covers is held, and says so. */
+  if (post.status === 'Scheduled' && post.brandId) {
+    const held = freeze
+      ? freezeOn(freeze.incidents, postFreezeSubject({ brandId: post.brandId, regionId: post.regionId ?? '', campaignId: post.campaignId ?? '', copy: post.copy ?? '' }, freeze))
+      : undefined;
+    if (held) return HELD_POST_LABEL(held.id);
+  }
   if (post.leadReview?.state !== 'Approved') return post.status;
   if (post.status === 'Draft') return 'Approved';
   return post.status === 'Scheduled' ? `Approved, scheduled for ${fmtPostSlot(post.scheduledAt)}` : post.status;
@@ -905,6 +958,24 @@ export function postsVisibleTo<T extends { campaignId: string }>(posts: readonly
 }
 
 /** A published post is history, and an agency only reworks drafts. */
+/**
+ * SOC-014. The posts not yet out that carry an asset, so retiring it names them:
+ * "SPO-101 @silkhair, Scheduled for Nov 7, 2026". A published post is already out.
+ */
+export function postsUsingAsset(
+  posts: readonly Pick<SocialPost, 'id' | 'accountId' | 'assetIds' | 'status' | 'scheduledAt'>[],
+  accounts: readonly Pick<SocialAccount, 'id' | 'handle'>[],
+  assetId: string,
+): string[] {
+  return posts
+    .filter((post) => post.status !== 'Published' && post.assetIds.includes(assetId))
+    .map((post) => {
+      const handle = accounts.find((a) => a.id === post.accountId)?.handle ?? post.accountId;
+      const when = post.status === 'Scheduled' ? `Scheduled for ${fmtDate(post.scheduledAt.slice(0, 10))}` : 'Draft';
+      return `${post.id} ${handle}, ${when}`;
+    });
+}
+
 export function postIsLocked(post: Pick<SocialPost, 'status'> | undefined, agency: AgencyScope | null): boolean {
   if (!post) return false;
   return post.status === 'Published' || (agency !== null && post.status !== 'Draft');
@@ -992,6 +1063,67 @@ export function replyPatch(
   nowMs: number = DEMO_NOW_MS,
 ): Partial<InboxItem> {
   return { replyText: text.trim(), repliedBy: actorId, repliedAt: escalationClock(item, nowMs) };
+}
+
+/** SOC-011. A reply the community team starts from; it is edited before it is sent. */
+export interface ReplyTemplate {
+  id: string;
+  label: string;
+  text: string;
+}
+
+/**
+ * SOC-011. Meridian's reply templates, keyed by brand name, written by each brand's
+ * community team for the questions its inbox gets most. They carry no claim, so every
+ * one passes the same wording check a typed reply does.
+ */
+const MERIDIAN_REPLY_TEMPLATES: Readonly<Record<string, readonly Omit<ReplyTemplate, 'id'>[]>> = {
+  'Sparkle Dish': [
+    { label: 'Leaking pump', text: 'Sorry about the leaking pump. Please DM us your batch code and we will replace it.' },
+    { label: 'Where to buy', text: 'Thanks for asking. Sparkle Dish is on the shelf at Bazaar Square and most grocers; DM us your area and we will point you to a store.' },
+    { label: 'Multi-buy offer', text: 'The multi-buy runs at participating stores on the dates shown on the shelf edge. DM us the store and we will check it for you.' },
+  ],
+  'Glow Pure': [
+    { label: 'Skin reaction', text: 'We are sorry to hear that. Please stop using the product and DM us your batch code so our care team can follow up with you.' },
+    { label: 'Patch test', text: 'Good question. Patch test on the inside of your arm 24 hours before first use, and follow the directions on the pack.' },
+    { label: 'Where to buy', text: 'Thanks for asking. DM us your city and we will tell you which stores stock Glow Pure.' },
+  ],
+  'Hearth Tea': [
+    { label: 'Label question', text: 'Thank you for raising this. We are reviewing the label and will share what we find. DM us your batch code so we can include your box.' },
+    { label: 'Damaged box', text: 'Sorry your box arrived damaged. Please DM us a photo and your batch code and we will send a replacement.' },
+    { label: 'Club pack', text: 'Club packs are at Costwise Club while supplies last. DM us your club and we will check stock.' },
+  ],
+  Brightwash: [
+    { label: 'Colour fade', text: 'Sorry your colours faded. Please DM us the product, the wash temperature and your batch code and we will look into it.' },
+    { label: 'Dosage', text: 'Thanks for asking. Use one cap for a normal load and follow the dosage on the back of the pack for hard water.' },
+    { label: 'Where to buy', text: 'Brightwash 1.5 L is at Daily Fresh Grocers and most supermarkets. DM us your area and we will point you to a store.' },
+  ],
+  'Silk Hair': [
+    { label: 'Leaking pump', text: 'Sorry about the leaking pump. Please DM us your batch code and we will replace it.' },
+    { label: 'Routine', text: 'Use Silk Hair Repair Shampoo, then the Conditioner, three times a week. DM us if you want help with your routine.' },
+    { label: 'Salon partners', text: 'Thanks for asking. DM us your city and we will send you the list of our salon partners near you.' },
+  ],
+};
+
+/** The templates every other brand starts with. `{brand}` reads as the brand's name. */
+const DEFAULT_REPLY_TEMPLATES: readonly Omit<ReplyTemplate, 'id'>[] = [
+  { label: 'Thank you', text: 'Thank you for getting in touch with {brand}. We read every message and will come back to you here.' },
+  { label: 'Move to DM', text: 'Sorry to hear that. Please DM us the details so the {brand} team can look into it.' },
+];
+
+/**
+ * SOC-011. The reply templates for one brand's inbox items. Every person who may reply
+ * on the brand sees the same set: the templates belong to the brand, not the role.
+ */
+export function replyTemplatesFor(brandId: string, pack: DemoPackId = activeDemoPackId()): ReplyTemplate[] {
+  const brand = getPackDB(pack).brands.find((b) => b.id === brandId);
+  if (!brand) return [];
+  const own = pack === 'cpg' ? MERIDIAN_REPLY_TEMPLATES[brand.name] : undefined;
+  return (own ?? DEFAULT_REPLY_TEMPLATES).map((template, index) => ({
+    id: `${brandId}-RT-${index + 1}`,
+    label: template.label,
+    text: template.text.replace(/\{brand\}/g, brand.name),
+  }));
 }
 
 /* ------------------------------------------------------------------ */

@@ -41,8 +41,10 @@ import { DEMO_PACKS, activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import {
   APP_ROLES, EXPORT_DENIED_REASONS, EXPORT_DENIED_ROLES, NAV_KEYS, ON_GROUND_ROLES, RoleProvider, canDo, canSeeNav,
 } from '@/lib/rbac';
-import { ScopeProvider, useScope } from '@/lib/scope';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useScope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { runDemoControl } from './sweep/demoControls';
 import { MODULE_RULES } from './sweep/moduleRules';
 
@@ -463,11 +465,11 @@ describe('access requests', () => {
   it('goes to HR, then security, and then grants', () => {
     expect(requestRefusal(request, 'HR', HR_ROLE)).toBeNull();
     expect(requestRefusal(request, 'SEC', SECURITY_ROLE)).toMatch(/Waiting on HR/);
-    const afterHr = { ...request, ...approveRequest(request, 'HR') };
+    const afterHr = { ...request, ...approveRequest(request, 'HR').patch };
     expect(afterHr.status).toBe('Awaiting security');
     expect(requestRefusal(afterHr, 'HR', HR_ROLE)).toMatch(/Waiting on security/);
     expect(requestRefusal(afterHr, 'SEC', SECURITY_ROLE)).toBeNull();
-    const done = { ...afterHr, ...approveRequest(afterHr, 'SEC') };
+    const done = { ...afterHr, ...approveRequest(afterHr, 'SEC').patch };
     expect(done.status).toBe('Approved');
     expect(grantFromRequest(done)).toMatchObject({ userId: 'WHO', level: 'Brand', scopeId: 'B', status: 'Active', requestId: 'ARQ-9' });
     /* ACCESS-006: a closed request names who closed it, not "you cannot decide". */

@@ -64,6 +64,25 @@ export function defaultCampaignOwner(options: readonly Pick<Stakeholder, "id">[]
   return options[0]?.id ?? "";
 }
 
+/**
+ * CAMP-002. The same rule for a Planning request's owner and a raised role's hiring
+ * manager: the brand's campaign team, with the signed-in person first (they default to
+ * themselves) and any owner already stored, so a saved record still reads its owner.
+ * Agency users never own one.
+ */
+export function brandTeamOptions<T extends Pick<Stakeholder, "id" | "role" | "brandIds" | "name" | "agencyId">>(
+  people: readonly T[],
+  brandId: string,
+  keepIds: readonly (string | undefined | null)[] = [],
+): T[] {
+  const team = campaignOwnerOptions(people, brandId);
+  const kept = keepIds.flatMap((id) => {
+    const person = id ? people.find((p) => p.id === id && !p.agencyId) : undefined;
+    return person && !team.some((t) => t.id === person.id) ? [person] : [];
+  });
+  return [...new Map([...kept, ...team].map((p) => [p.id, p])).values()];
+}
+
 /** CAMP-003. A campaign names the goal it serves when its brand has goals. */
 export const GOAL_REQUIRED = "Goal is required: choose the brand goal this campaign serves.";
 

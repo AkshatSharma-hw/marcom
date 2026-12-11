@@ -93,7 +93,8 @@ function recordFor(
 function approvalBlocker(db: SeedDB, approval: Approval): BlockerInfo {
   const approver = db.stakeholders.find((s) => s.id === approval.approverStakeholderId);
   const stage = db.workflowStages?.find((s) => s.id === approval.workflowStageId);
-  const stageName = stage?.name ?? 'Approval';
+  /* APPR-003: a governed step names its own stage where the workflow has none for its role. */
+  const stageName = approval.stageLabel ?? stage?.name ?? 'Approval';
   /* CONT-005 (decided): one review line on every page, "In review · Brand approval (Head of Brand)". */
   return {
     reason: `In review · ${stageName}${approver ? ` (${titleOf(approver.name)})` : ''}`,

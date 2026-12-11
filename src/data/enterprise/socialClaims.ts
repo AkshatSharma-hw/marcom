@@ -48,6 +48,25 @@ function libraryProblem(claim: LibraryClaim, brandId: string, regionId: string, 
 }
 
 /**
+ * R51. The library claims the copy repeats that it may not make here: pending, under review,
+ * withdrawn or expired, another brand's, or not valid in the market. The DXP publish check
+ * and the composer both read this, so a page cannot say what a post may not.
+ */
+export function libraryClaimProblems(
+  copy: string,
+  brandId: string,
+  regionId: string,
+  claims: readonly LibraryClaim[],
+  today: string = TODAY,
+): { claimId: string; wording: string; problem: string }[] {
+  if (!copy.trim()) return [];
+  return claims.filter((c) => repeats(copy, c)).flatMap((claim) => {
+    const problem = libraryProblem(claim, brandId, regionId, today);
+    return problem ? [{ claimId: claim.id, wording: claim.wording, problem }] : [];
+  });
+}
+
+/**
  * Every claim problem in the copy, each with its reason. Empty means the check is clear.
  * `claims` is the whole library: a claim of another brand still has to be caught.
  */
@@ -59,12 +78,7 @@ export function claimProblems(
   today: string = TODAY,
 ): string[] {
   if (!copy.trim()) return [];
-  const problems: string[] = [];
-  const said = claims.filter((c) => repeats(copy, c));
-  for (const claim of said) {
-    const problem = libraryProblem(claim, brandId, regionId, today);
-    if (problem) problems.push(problem);
-  }
+  const problems: string[] = libraryClaimProblems(copy, brandId, regionId, claims, today).map((p) => p.problem);
   /* What an approved claim of this brand, valid here, says in so many words. */
   const covering = claims.filter((c) =>
     isSelectableClaim(c, today) && (c.brandId === '' || c.brandId === brandId) && (!regionId || c.markets.includes(regionId)));

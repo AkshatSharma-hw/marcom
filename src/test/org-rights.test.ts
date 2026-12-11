@@ -110,7 +110,8 @@ describe('the table against each module', () => {
     /* BUDG-002: budget no longer follows planning's edit, so a planning editor with budget on view only views it. */
     expect(orgRoleHas('Regional Retail Manager', 'budget', 'E')).toBe(false);
     expect(orgRoleHas('Visual Merchandiser', 'campaigns', 'E')).toBe(false);
-    expect(orgRoleHas('Copywriter', 'content', 'E')).toBe(false);
+    /* Report R61: the Copywriter now holds content edit on its own row, so the example is another creative role. */
+    expect(orgRoleHas('Product Marketing Associate', 'content', 'E')).toBe(false);
   });
 
   /* Each is a right on one record, so the role's module cell stays as the table has it. */

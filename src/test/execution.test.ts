@@ -30,12 +30,15 @@ import { TODAY } from '@/data/selectors/campaignSelectors';
 import type { Campaign, Notification } from '@/data/types';
 import { agencyScopeForRole } from '@/lib/agencyScope';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
-import CampaignDetail, { transitionBlockReason } from '@/pages/CampaignDetail';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
+import CampaignDetail from '@/pages/CampaignDetail';
+import { transitionBlockReason } from '@/lib/campaignRules';
 import { ExecutionControls } from '@/components/admin/DemoControls';
 import ExecutionPage from '@/pages/ExecutionPage';
 import { CampaignLateWatcher } from '@/components/execution/CampaignLateWatcher';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));

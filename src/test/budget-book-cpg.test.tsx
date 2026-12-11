@@ -11,7 +11,7 @@ import { getEnterpriseDB } from '@/data/enterprise';
 import { routablePeople } from '@/data/enterprise/access';
 import {
   REFORECAST_REFUSAL, bookLinesIn, brandAllocated, brandCommitted, budgetBook, campaignAllocation, campaignCommitted,
-  canReforecast, decideReforecast, reforecastNotices, scopeTotal, unitPlan, type BookScope,
+  canReforecast, decideReforecast, decideReforecastRequest, reforecastNotices, scopeTotal, unitPlan, type BookScope, type UnitPlan,
 } from '@/data/enterprise/budgetBook';
 import {
   FINANCE_COLLECTIONS, getFinanceSeed, liveLines, planningRevenue, standingPct, totalFromPct, type BudgetMove,
@@ -58,6 +58,21 @@ const applied = (id: string, sourceLineId: string, targetLineId: string, amount:
 /* MOV-004: €50,000 from Sparkle Dish Multi-buy Season — India (Home Care) to Glow Pure
    Lightweight Serum Launch — India (Beauty & Personal Care). */
 const MOV_004 = applied('MOV-904', 'BGL-001', 'BGL-007', held(50_000));
+
+/**
+ * Report R26: a reforecast carries a reason, and beyond the limit the CFO approves it. The
+ * patch the plan ends on, whichever path it took.
+ */
+const reforecastPatch = (plan: UnitPlan, amount: number): Partial<Budget> => {
+  const decision = decideReforecast({ role: 'CMO', plan, amount, actorId: 'STK-001', at: '2026-10-31T23:59:59Z', reason: 'Home Care relaunch needs more media.' });
+  if (decision.ok === false) throw new Error(decision.error);
+  if (!decision.pending) return decision.patch;
+  const approved = decideReforecastRequest({
+    role: 'Executive', request: decision.patch.reforecastRequest!, decision: 'Approved', actorId: 'STK-005', at: '2026-10-31T23:59:59Z',
+  });
+  if (approved.ok === false) throw new Error(approved.error);
+  return approved.patch;
+};
 /* €60,000 from Hearth Tea (Foods & Refreshment) to Glow Pure (Beauty & Personal Care). */
 const CROSS_BU = applied('MOV-960', 'BGL-014', 'BGL-007', held(60_000));
 
@@ -117,8 +132,14 @@ describe('XC-007 / BUDG-001: one book, read from the finance lines after moves',
     const total = scopeTotal(book, { ...india, regionId: 'REG-IN' }, UNITS);
     expect(total.isCompanyTotal).toBe(false);
     expect(total.planned).toBe(total.summary.amount.Campaign + total.summary.amount.Request);
+    /* Report R59 (merged): a request carries its idea's market, so the India request lines
+       (BGL-017, BGL-018) now name REG-IN too. They count under Request, not Campaign. */
+    const indiaLines = lines.filter((l) => l.regionIds.includes('REG-IN'));
+    expect(total.summary.amount.Request).toBe(
+      indiaLines.filter((l) => !l.campaignId && l.source !== 'Reserve').reduce((s, l) => s + l.amount, 0),
+    );
     expect(total.summary.amount.Campaign).toBe(
-      lines.filter((l) => l.regionIds.includes('REG-IN')).reduce((s, l) => s + l.amount, 0) + seed.moves.filter((m) => m.status === 'Applied' && m.targetLineId === 'BGL-001').reduce((s, m) => s + m.amount, 0) - seed.moves.filter((m) => m.status === 'Applied' && m.sourceLineId === 'BGL-001').reduce((s, m) => s + m.amount, 0),
+      indiaLines.filter((l) => l.campaignId).reduce((s, l) => s + l.amount, 0) + seed.moves.filter((m) => m.status === 'Applied' && m.targetLineId === 'BGL-001').reduce((s, m) => s + m.amount, 0) - seed.moves.filter((m) => m.status === 'Applied' && m.sourceLineId === 'BGL-001').reduce((s, m) => s + m.amount, 0),
     );
   });
 });
@@ -129,7 +150,7 @@ describe('BUDG-002: only the CMO reforecasts, and the figure shows', () => {
   it('refuses every role but the CMO in the rule, the matrix and the org rights', () => {
     for (const role of ['Regional Retail Manager', 'Platform Admin', 'Finance Analyst', 'VP of Retail', 'Executive'] as AppRole[]) {
       expect(canReforecast(role)).toBe(false);
-      expect(decideReforecast({ role, plan, amount: held(700_000), actorId: 'X', at: '2026-10-31T23:59:59Z' })).toEqual({ ok: false, error: REFORECAST_REFUSAL });
+      expect(decideReforecast({ role, plan, amount: held(1_000_000), actorId: 'X', at: '2026-10-31T23:59:59Z' })).toEqual({ ok: false, error: REFORECAST_REFUSAL });
     }
     expect(canReforecast('CMO')).toBe(true);
     expect(MODULE_RIGHTS.budget.edit).toEqual(['CMO']);
@@ -137,15 +158,14 @@ describe('BUDG-002: only the CMO reforecasts, and the figure shows', () => {
   });
 
   it('holds the reforecast over the lines, so the plan reads it and a later move still moves it', () => {
-    const decision = decideReforecast({ role: 'CMO', plan, amount: held(700_000), actorId: 'STK-001', at: '2026-10-31T23:59:59Z' });
-    expect(decision.ok).toBe(true);
-    if (decision.ok === false) return;
-    const budgets = db.budgets.map((b) => (b.businessUnitId === 'BU-HC' ? { ...b, ...decision.patch } : b));
+    const patch = reforecastPatch(plan, held(1_000_000));
+    const decision = { patch };
+    const budgets = db.budgets.map((b) => (b.businessUnitId === 'BU-HC' ? { ...b, ...patch } : b));
     const book = bookWith(seed.moves, budgets);
-    expect(fmtCurrency(unitPlan(book, 'BU-HC', WHOLE).planned)).toBe('€700,000');
-    expect(scopeTotal(book, WHOLE, UNITS).planned - financeTotal).toBeCloseTo(held(700_000) - plan.planned);
+    expect(fmtCurrency(unitPlan(book, 'BU-HC', WHOLE).planned)).toBe('€1,000,000');
+    expect(scopeTotal(book, WHOLE, UNITS).planned - financeTotal).toBeCloseTo(held(1_000_000) - plan.planned);
     const moved = bookWith([...seed.moves, MOV_004], budgets);
-    expect(unitPlan(moved, 'BU-HC', WHOLE).planned).toBeCloseTo(held(700_000) - held(50_000));
+    expect(unitPlan(moved, 'BU-HC', WHOLE).planned).toBeCloseTo(held(1_000_000) - held(50_000));
     expect(decision.patch.reforecast?.previous).toBe(plan.planned);
   });
 
@@ -190,39 +210,54 @@ describe('/budget on Meridian', () => {
     expect(screen.getByTestId('planned-BU-FR').textContent).toBe(fmtCurrency(unitPlan(before, 'BU-FR', WHOLE).planned - held(60_000)));
   });
 
-  it('saves the CMO reforecast of Home Care to €700,000: the card and total change at once and after reload, logged and notified', async () => {
+  it('saves the CMO reforecast of Home Care to €1,000,000: the card and total change once decided and after reload, logged and notified', async () => {
     mountPage(BudgetPage, '/budget', 'CMO');
-    const total = await screen.findByTestId('budget-total', {}, { timeout: 5000 });
+    await screen.findByTestId('budget-total', {}, { timeout: 5000 });
     const before = unitPlan(bookWith(), 'BU-HC', WHOLE).planned;
     const card = screen.getByTestId('planned-BU-HC').closest('.rounded-xl') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: /Reforecast/ }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(`New planned amount (EUR)`, { exact: false })).toBeInTheDocument();
-    fireEvent.change(within(dialog).getByRole('spinbutton'), { target: { value: '700000' } });
+    fireEvent.change(within(dialog).getByRole('spinbutton'), { target: { value: '1000000' } });
     await act(async () => {
       fireEvent.click(within(dialog).getByRole('button', { name: /Save reforecast/ }));
     });
-    await waitFor(() => expect(screen.getByTestId('planned-BU-HC').textContent).toBe('€700,000'));
-    expect(total.textContent).toBe(fmtCurrency(financeTotal + held(700_000) - before));
-    expect(screen.getByTestId('reforecast-log-BU-HC').textContent).toMatch(/^Reforecast by Chief Marketing Officer, Meridian on Oct 31, 2026: Home Care €[\d,]+ → €700,000/);
+    /* Report R26: confirmed with a reason; beyond the limit the CFO approves it before the plan moves. */
+    const confirm = screen.getByTestId('decision-confirm');
+    fireEvent.change(within(confirm).getByRole('textbox'), { target: { value: 'Home Care relaunch needs more media.' } });
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Reforecast' }));
+    const waiting = storedRows<Budget>('budgets').find((b) => b.businessUnitId === 'BU-HC')?.reforecastRequest;
+    if (waiting) {
+      expect(screen.getByTestId('planned-BU-HC').textContent).not.toBe('€1,000,000');
+      cleanup();
+      localStorage.setItem('marcomm-user', 'STK-005');
+      mountPage(BudgetPage, '/budget', 'Executive');
+      await screen.findByTestId('budget-total', {}, { timeout: 5000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Approve reforecast' }));
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Approve' }));
+    }
+    await waitFor(() => expect(screen.getByTestId('planned-BU-HC').textContent).toBe('€1,000,000'));
+    const total = screen.getByTestId('budget-total');
+    expect(total.textContent).toBe(fmtCurrency(financeTotal + held(1_000_000) - before));
+    expect(screen.getByTestId('reforecast-log-BU-HC').textContent).toMatch(/^Reforecast by Chief Marketing Officer, Meridian on Oct 31, 2026: Home Care €[\d,]+ → €1,000,000/);
 
     const notified = storedRows<Notification>('notifications').filter((n) => n.subjectId === 'BUD-001');
     const recipients = notified.map((n) => routablePeople().find((p) => p.id === n.recipientStakeholderId)?.name);
     expect(recipients).toEqual(expect.arrayContaining(['Marketing Finance Analyst, Meridian', 'Brand Manager, Home Care']));
 
     cleanup();
+    localStorage.removeItem('marcomm-user');
     mountPage(BudgetPage, '/budget', 'CMO');
     await screen.findByTestId('budget-total', {}, { timeout: 5000 });
-    expect(screen.getByTestId('planned-BU-HC').textContent).toBe('€700,000');
+    expect(screen.getByTestId('planned-BU-HC').textContent).toBe('€1,000,000');
   });
 });
 
 describe('XC-007: the Command center utilization tile reads the same book as /budget', () => {
   it('shows the CMO committed against the total budget, as the Budget page does, after a reforecast too', async () => {
     const plan = unitPlan(bookWith(), 'BU-HC', WHOLE);
-    const decision = decideReforecast({ role: 'CMO', plan, amount: held(700_000), actorId: 'STK-001', at: '2026-10-31T23:59:59Z' });
-    if (decision.ok === false) throw new Error(decision.error);
-    const budgets = db.budgets.map((b) => (b.businessUnitId === 'BU-HC' ? { ...b, ...decision.patch } : b));
+    const patch = reforecastPatch(plan, held(1_000_000));
+    const budgets = db.budgets.map((b) => (b.businessUnitId === 'BU-HC' ? { ...b, ...patch } : b));
     storeRows('budgets', budgets);
     mountPage(CommandCenter, '/dashboard', 'CMO');
     const expected = `${(scopeTotal(bookWith(seed.moves, budgets), WHOLE, UNITS).utilization * 100).toFixed(0)}%`;

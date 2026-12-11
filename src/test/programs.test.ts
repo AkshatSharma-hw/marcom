@@ -89,11 +89,14 @@ import {
 } from '@/data/enterprise/programs';
 import { getPackDB } from '@/data/seed';
 import { TODAY } from '@/data/selectors/campaignSelectors';
+import { amountFieldLabel } from '@/lib/approvalLimits';
 import { fmtCurrency, fmtDateShort } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import ProgramsPage from '@/pages/ProgramsPage';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 
 const exportCsv = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/csv', () => ({ exportCsv }));
@@ -684,12 +687,14 @@ describe('M9.2 rules', () => {
       const partly = { ...made, ...first.patch };
       expect(partly.status).toBe('In approval');
       expect(programBudgetPosition(scaling, [partly]).allocatedIn).toBe(0);
-      const second = decideGate(partly, 'Enterprise', 'Approved', gateContext());
+      /* Report R20: the person who decided the CFO gate never decides the other one. */
+      expect(decideGate(partly, 'Enterprise', 'Approved', gateContext())).toMatchObject({ ok: false, error: expect.stringMatching(/another person/) });
+      const second = decideGate(partly, 'Enterprise', 'Approved', { ...gateContext(), actorId: 'EXEC-2' });
       if (second.ok === false) throw new Error(second.error);
       const done = { ...partly, ...second.patch };
       expect(done.status).toBe('Approved');
       expect(done.appliedOn).toBe(TODAY);
-      expect(done.approvals.every((a) => a.decidedByStakeholderId === 'EXEC')).toBe(true);
+      expect(done.approvals.map((a) => a.decidedByStakeholderId)).toEqual(['EXEC', 'EXEC-2']);
       expect(programBudgetPosition(scaling, [done]).allocatedIn).toBe(limit + 1);
     });
 
@@ -894,6 +899,8 @@ describe('M9.2 through the mounted page', () => {
       click('Save program');
       click(draftProgram.name);
       fireEvent.click(within(dialog()).getByRole('button', { name: 'Activate' }));
+      /* Report R34: the CMO's activation is a confirmed decision. */
+      fireEvent.click(within(screen.getByTestId('decision-confirm')).getByRole('button', { name: 'Activate' }));
       expect(program(draftProgram.id).status).toBe('Active');
     });
 
@@ -916,7 +923,8 @@ describe('M9.2 through the mounted page', () => {
       expect(screen.getByLabelText('Name')).toHaveValue('Autumn play');
       pick('Brand', db.brands[0].name);
       pick('Business unit', db.businessUnits[0].name);
-      type('Approved budget', '5000');
+      /* The field names its currency (report N2 on /programs); the default pack is in dollars. */
+      type(amountFieldLabel('Approved budget'), '5000');
       click('Save program');
       const added = view.programs.find((p) => p.name === 'Autumn play');
       expect(added).toMatchObject({ status: 'Draft', budget: 5000, brandId: db.brands[0].id });
@@ -1061,7 +1069,7 @@ describe('M9.2 through the mounted page', () => {
       const pack = screen.getByTestId('review-pack');
       expect(within(pack).getByText('Criteria and actual results')).toBeInTheDocument();
       expect(within(pack).getAllByText('Tested').length).toBeGreaterThan(0);
-      expect(within(pack).getByText('Earlier readings are simulated')).toBeInTheDocument();
+      expect(within(pack).getByText('Earlier readings are estimates')).toBeInTheDocument();
       expect(pack.querySelectorAll('.recharts-line').length).toBe(undecidedProgram.criteria.length);
       click('Print or save as PDF');
       expect(print).toHaveBeenCalledTimes(1);

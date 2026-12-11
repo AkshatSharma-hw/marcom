@@ -25,7 +25,7 @@ import {
 } from "@/components/approvalgov/shared";
 import { useExecutionDecisionKit } from "@/components/approvalgov/useExecutionDecision";
 import { useGovData } from "@/components/approvalgov/useGovData";
-import { VERB_OF, isMine, type QueueRow, type StepDecision } from "@/data/enterprise/approvalGov";
+import { VERB_OF, escalatedFromLine, isMine, type QueueRow, type StepDecision } from "@/data/enterprise/approvalGov";
 import type { ApprovalDecision } from "@/data/enterprise/execution";
 import type { AIReview, Approval } from "@/data/types";
 import { getSeedDB } from "@/data/seed";
@@ -43,7 +43,8 @@ import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { KpiTile } from "@/components/marcomm/KpiTile";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { CountChip } from "@/components/platform/CountChip";
 import { StatusFilterCards } from "@/components/platform/StatusFilterCards";
 import { blockerFor } from "@/data/selectors/blockerSelectors";
@@ -178,6 +179,12 @@ export default function ApprovalsInbox() {
   const cardItems = Object.values(cardCounts).reduce((sum, n) => sum + n, 0);
   const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
   const [slaFilter, setSlaFilter] = useState<SlaFilter>("all");
+
+  /* APPR-003: an item escalated to this person says whose queue it came from. */
+  const escalatedFrom = (rowId: string) => {
+    const line = stakeholder ? escalatedFromLine(rowId, stakeholder.id, gov.escalations.records, approverName) : null;
+    return line ? <div className="mt-1 text-xs font-medium text-warning" data-testid="escalated-from">{line}</div> : null;
+  };
 
   const queue = approvals.records
     .filter(
@@ -389,7 +396,7 @@ export default function ApprovalsInbox() {
     <Tabs value={originFilter} onValueChange={(v) => setOriginFilter(v as OriginFilter)}>
       <TabsList>
         {(Object.keys(ORIGIN_FILTER_LABELS) as OriginFilter[]).map((key) => (
-          <TabsTrigger key={key} value={key}>
+          <TabsTrigger key={key} value={key} noPanel>
             {ORIGIN_FILTER_LABELS[key]}
           </TabsTrigger>
         ))}
@@ -516,6 +523,7 @@ export default function ApprovalsInbox() {
                         </TableCell>
                         <TableCell>
                           <StatusBadge status={row.status} />
+                          {escalatedFrom(row.id)}
                         </TableCell>
                         <TableCell>
                           <DecisionButtons
@@ -564,6 +572,7 @@ export default function ApprovalsInbox() {
                       </TableCell>
                       <TableCell>
                         <StatusBadge status={a.status} />
+                        {escalatedFrom(a.id)}
                         <BlockerLine
                           blocker={subjectBlocker(a)}
                           className="mt-1 flex max-w-[16rem]"
@@ -688,7 +697,7 @@ export default function ApprovalsInbox() {
                         <TableCell className="text-sm">
                           {approverName(a.approverStakeholderId)}
                         </TableCell>
-                        <TableCell className="text-sm">{stageName(a.workflowStageId)}</TableCell>
+                        <TableCell className="text-sm">{a.stageLabel ?? stageName(a.workflowStageId)}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm tabular-nums">
                           {fmtDate(a.slaDueAt)}
                         </TableCell>

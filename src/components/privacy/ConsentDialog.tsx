@@ -7,21 +7,24 @@ import { ErrorSummary, Field, PickList } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { CONSENT_CHANNELS } from "@/data/enterprise/customerData";
+import { CONSENT_CAPTURE_SOURCES, CONSENT_CHANNELS } from "@/data/enterprise/customerData";
 import {
-  emptyConsentDraft, personName, validateConsentDraft, writesFromDraft, type ConsentDraft,
+  emptyConsentDraft, noticeServesMarket, personName, validateConsentDraft, writesFromDraft, type ConsentDraft,
 } from "@/data/enterprise/privacy";
 import type { PrivacyEnv } from "./usePrivacyEnv";
 
 const STATUSES = ["Granted", "Withdrawn", "Not given"].map((s) => ({ value: s, label: s }));
 
 export function ConsentDialog({ env, onClose }: { env: PrivacyEnv; onClose: () => void }) {
-  const { clock, notices, consent, names, db } = env;
+  const { clock, notices, consent, names, db, role, individuals } = env;
   const [draft, setDraft] = useState<ConsentDraft>(() => emptyConsentDraft(clock.today));
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const change = (patch: Partial<ConsentDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
-  const brandNotices = notices.records.filter((n) => !draft.brandId || n.brandIds.includes(draft.brandId));
+  /* R45: a market-specific notice (Brazil's LGPD notice) is offered in its own market only. */
+  const brandNotices = notices.records.filter(
+    (n) => (!draft.brandId || n.brandIds.includes(draft.brandId)) && (!draft.market || noticeServesMarket(n, draft.market)),
+  );
 
   const pickPerson = (individualId: string) => {
     const person = env.scopedPeople.find((p) => p.id === individualId);
@@ -33,7 +36,13 @@ export function ConsentDialog({ env, onClose }: { env: PrivacyEnv; onClose: () =
   };
 
   const save = () => {
-    const found = validateConsentDraft(draft, notices.records, clock.today);
+    /* R11 and R45: who records it, the person's own market and any standing withdrawal
+       are checked by the shared rule, not only the form. */
+    const found = validateConsentDraft(draft, notices.records, clock.today, {
+      role,
+      individuals: individuals.records,
+      consent: consent.records,
+    });
     setErrors(found);
     if (Object.values(found).some(Boolean)) return;
     env.applyWrites(writesFromDraft(draft, consent.records, notices.records));
@@ -79,7 +88,7 @@ export function ConsentDialog({ env, onClose }: { env: PrivacyEnv; onClose: () =
               error={errors.market}
               options={db.regions.map((r) => ({ value: r.id, label: r.name }))}
             />
-            <PickList label="Status" value={draft.status} onChange={(status) => change({ status })} options={STATUSES} />
+            <PickList label="Status" value={draft.status} onChange={(status) => change({ status })} error={errors.status} options={STATUSES} />
             <PickList
               label="Notice"
               value={draft.noticeId}
@@ -90,7 +99,7 @@ export function ConsentDialog({ env, onClose }: { env: PrivacyEnv; onClose: () =
             <Field id="consent-date" label="Date" error={errors.date}>
               <Input id="consent-date" type="date" value={draft.date} onChange={(e) => change({ date: e.target.value })} />
             </Field>
-            <Field id="consent-source" label="Source" error={errors.source} hint="How it was captured, such as a web form.">
+            <Field id="consent-source" label="Source" error={errors.source} hint={`How the consumer gave it: ${CONSENT_CAPTURE_SOURCES.join(", ")}.`}>
               <Input id="consent-source" value={draft.source} onChange={(e) => change({ source: e.target.value })} />
             </Field>
           </div>

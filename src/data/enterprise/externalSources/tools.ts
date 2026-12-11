@@ -8,15 +8,15 @@
 import type { ExternalTool, ModuleId, ModuleInfo, ToolId } from './types';
 
 export const EXTERNAL_TOOLS: Record<ToolId, ExternalTool> = {
-  /* INTEG-004: CON-012 and CON-013 are seeded on Meridian only; elsewhere these read "No connector yet". */
+  /* INTEG-004: CON-012 to CON-030 are seeded on Meridian only; elsewhere these read "No connector yet". */
   'planning-tool': { id: 'planning-tool', name: 'Planning tool', kind: 'Financial planning', connectorId: 'CON-012' },
   sap: { id: 'sap', name: 'SAP', kind: 'Finance system', connectorId: 'CON-009' },
-  'ad-platforms': { id: 'ad-platforms', name: 'Media platforms', kind: 'Ad platforms and the DSP' },
+  'ad-platforms': { id: 'ad-platforms', name: 'Media platforms', kind: 'Ad platforms and the DSP', connectorId: 'CON-014' },
   'meta-ads': { id: 'meta-ads', name: 'Meta Ads', kind: 'Ad platform', connectorId: 'CON-007' },
   'google-ads': { id: 'google-ads', name: 'Google Ads', kind: 'Ad platform', connectorId: 'CON-008' },
-  'server-side-tracking': { id: 'server-side-tracking', name: 'Server-side tracking', kind: 'Conversion tracking' },
+  'server-side-tracking': { id: 'server-side-tracking', name: 'Server-side tracking', kind: 'Conversion tracking', connectorId: 'CON-018' },
   qualtrics: { id: 'qualtrics', name: 'Qualtrics', kind: 'Survey platform', connectorId: 'CON-010' },
-  surveymonkey: { id: 'surveymonkey', name: 'SurveyMonkey', kind: 'Survey platform' },
+  surveymonkey: { id: 'surveymonkey', name: 'SurveyMonkey', kind: 'Survey platform', connectorId: 'CON-020' },
   salesforce: { id: 'salesforce', name: 'Salesforce', kind: 'CRM', connectorId: 'CON-001' },
   'tag-manager': { id: 'tag-manager', name: 'Tag manager', kind: 'Web and app event collection', connectorId: 'CON-002' },
   storefront: { id: 'storefront', name: 'Storefront', kind: 'Commerce platform', connectorId: 'CON-003' },
@@ -24,22 +24,40 @@ export const EXTERNAL_TOOLS: Record<ToolId, ExternalTool> = {
   'consent-platform': { id: 'consent-platform', name: 'Consent platform', kind: 'Consent management', connectorId: 'CON-005' },
   'journey-platform': { id: 'journey-platform', name: 'Adobe Journey Optimizer', kind: 'Marketing automation', connectorId: 'CON-006' },
   snowflake: { id: 'snowflake', name: 'Snowflake', kind: 'Data warehouse', connectorId: 'CON-011' },
-  klue: { id: 'klue', name: 'Klue', kind: 'Competitive intelligence' },
-  crayon: { id: 'crayon', name: 'Crayon', kind: 'Competitive intelligence' },
+  klue: { id: 'klue', name: 'Klue', kind: 'Competitive intelligence', connectorId: 'CON-021' },
+  crayon: { id: 'crayon', name: 'Crayon', kind: 'Competitive intelligence', connectorId: 'CON-022' },
   'market-data': { id: 'market-data', name: 'Market data providers', kind: 'Syndicated and analyst research', connectorId: 'CON-013' },
-  listening: { id: 'listening', name: 'Social listening platform', kind: 'Social listening' },
-  'social-networks': { id: 'social-networks', name: 'Social networks', kind: 'Social platforms' },
-  'brand-tracker': { id: 'brand-tracker', name: 'Brand tracking provider', kind: 'Research agency' },
-  'web-analytics': { id: 'web-analytics', name: 'Web analytics', kind: 'Site performance' },
-  'delivery-endpoints': { id: 'delivery-endpoints', name: 'Web and app channels', kind: 'Content delivery endpoints' },
-  contentful: { id: 'contentful', name: 'Contentful', kind: 'Headless content platform' },
-  'machine-translation': { id: 'machine-translation', name: 'Machine translation', kind: 'Translation engine' },
-  'channel-partners': { id: 'channel-partners', name: 'Channel partners and agencies', kind: 'CSV uploads and API feeds' },
-  'retailer-portals': { id: 'retailer-portals', name: 'Retailer portals', kind: 'Retail media and retail sales' },
-  'product-catalogue': { id: 'product-catalogue', name: 'Product catalogue', kind: 'Product information system' },
-  workday: { id: 'workday', name: 'Workday', kind: 'HR system' },
-  'retail-crm': { id: 'retail-crm', name: 'CRM (retail accounts)', kind: 'Retailer and distributor account management' },
+  listening: { id: 'listening', name: 'Social listening platform', kind: 'Social listening', connectorId: 'CON-024' },
+  'social-networks': { id: 'social-networks', name: 'Social networks', kind: 'Social platforms', connectorId: 'CON-025' },
+  'brand-tracker': { id: 'brand-tracker', name: 'Brand tracking provider', kind: 'Research agency', connectorId: 'CON-023' },
+  'web-analytics': { id: 'web-analytics', name: 'Web analytics', kind: 'Site performance', connectorId: 'CON-019' },
+  'delivery-endpoints': { id: 'delivery-endpoints', name: 'Web and app channels', kind: 'Content delivery endpoints', connectorId: 'CON-027' },
+  contentful: { id: 'contentful', name: 'Contentful', kind: 'Headless content platform', connectorId: 'CON-026' },
+  'machine-translation': { id: 'machine-translation', name: 'Machine translation', kind: 'Translation engine', connectorId: 'CON-028' },
+  'channel-partners': { id: 'channel-partners', name: 'Channel partners and agencies', kind: 'CSV uploads and API feeds', connectorId: 'CON-017' },
+  'retailer-portals': { id: 'retailer-portals', name: 'Retailer portals', kind: 'Retail media and retail sales', connectorId: 'CON-015' },
+  'product-catalogue': { id: 'product-catalogue', name: 'Product catalogue', kind: 'Product information system', connectorId: 'CON-029' },
+  workday: { id: 'workday', name: 'Workday', kind: 'HR system', connectorId: 'CON-030' },
+  'retail-crm': { id: 'retail-crm', name: 'CRM (retail accounts)', kind: 'Retailer and distributor account management', connectorId: 'CON-016' },
 };
+
+/**
+ * MKT-004. A company that sells through retailers reads competitor moves and share from
+ * retail measurement, not from the B2B intelligence tools, so the two feeds carry those
+ * names there (the same words the competitor feed prints, market.ts `feedProviderLabel`).
+ */
+export const PACK_TOOL_NAMES: Readonly<Partial<Record<string, Partial<Record<ToolId, Pick<ExternalTool, 'name' | 'kind'>>>>>> = {
+  cpg: {
+    klue: { name: 'Retail measurement panel (fictional)', kind: 'Consumer competitive intelligence' },
+    crayon: { name: 'Retail audit panel (fictional)', kind: 'Consumer competitive intelligence' },
+  },
+};
+
+/** The tool as the running company names it. */
+export function toolFor(id: ToolId, pack: string): ExternalTool {
+  const own = PACK_TOOL_NAMES[pack]?.[id];
+  return own ? { ...EXTERNAL_TOOLS[id], ...own } : EXTERNAL_TOOLS[id];
+}
 
 export const MODULES: Record<ModuleId, ModuleInfo> = {
   'M1.1': { id: 'M1.1', name: 'Strategy and Goal Cascade', route: '/strategy', navKey: 'strategy' },

@@ -18,8 +18,11 @@
  *
  * Resolution order:
  *   1. `VITE_IS_MENU_VISIBLE` when set — an explicit answer always wins.
- *   2. Otherwise `import.meta.env.DEV`: true while developing, false in a
- *      production build.
+ *   2. Otherwise visible. The chrome is only hidden when a build explicitly
+ *      turns it off (an embedding host sets `VITE_IS_MENU_VISIBLE=false`).
+ *      Testing report R65: a production build that took the old "off unless
+ *      developing" default shipped with no menu, no bell and no way to reach
+ *      the approvals inbox, so the safe default is now on in every build.
  *
  * Vite inlines `import.meta.env.VITE_*` at BUILD time, so this is a property of
  * the artifact, not a runtime toggle. Set it where the build runs:
@@ -27,9 +30,8 @@
  *   # .env.local, or the deploy environment
  *   VITE_IS_MENU_VISIBLE=true
  *
- * NOTE for the hosted demo: a Vercel production build takes the default and
- * would therefore render WITHOUT the menu. The demo needs the chrome, so its
- * build must set `VITE_IS_MENU_VISIBLE=true` explicitly.
+ * An embedded (host-framed) build must therefore set
+ * `VITE_IS_MENU_VISIBLE=false` explicitly; nothing else hides the chrome.
  */
 
 /** The env var a build reads to force chrome on or off. */
@@ -50,12 +52,20 @@ export function parseMenuVisibility(raw: string | undefined | null): boolean | n
   return null;
 }
 
+/**
+ * The decision for a given env value. Exported so the default can be tested
+ * without rebuilding: anything that is not an explicit "off" spelling — unset,
+ * empty or a typo — keeps the menu and the notification bell visible, in
+ * development and in a production build alike.
+ */
+export function resolveMenuVisibility(raw: string | undefined | null): boolean {
+  const explicit = parseMenuVisibility(raw);
+  return explicit === null ? true : explicit;
+}
+
 function resolve(): boolean {
   const env = import.meta.env as Record<string, string | boolean | undefined>;
-  const explicit = parseMenuVisibility(env[MENU_VISIBILITY_ENV_VAR] as string | undefined);
-  if (explicit !== null) return explicit;
-  // Standalone while developing; framed by a host once built for deployment.
-  return Boolean(env.DEV);
+  return resolveMenuVisibility(env[MENU_VISIBILITY_ENV_VAR] as string | undefined);
 }
 
 /**

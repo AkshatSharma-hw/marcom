@@ -58,13 +58,9 @@ import {
   seedBudgetScenarios,
 } from './planning';
 import { seedBenchmarks, seedPlaybookPatterns } from './benchmarks';
-import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
-import { renewablePack } from './packs/renewable';
-import { cloudPack } from './packs/cloud';
-import { lifesciencesPack } from './packs/lifesciences';
-import { cpgPack } from './packs/cpg';
-import { hospitalityPack } from './packs/hospitality';
-import { itservicesPack } from './packs/itservices';
+import { DEMO_PACKS, activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
+/* ENG-002: imported by alias, so tests can swap in the eager source (vitest.config.ts). */
+import { loadedPack } from '@/data/seed/packSource';
 
 const db: SeedDB = Object.freeze({
   org: seedOrganization,
@@ -125,29 +121,27 @@ const db: SeedDB = Object.freeze({
 /**
  * Pack selection (demo-pack spec §4.1).
  *
- * `db` above is the default pack. A build reading `VITE_DEMO_PACK=renewable`
- * loads the renewable pack instead, so a salesperson can open the world that
- * matches the prospect in front of them.
+ * `db` above is the default pack. A build reading `VITE_DEMO_PACK=renewable` (or
+ * the company switcher's stored choice) runs the renewable pack instead, so a
+ * salesperson can open the world that matches the prospect in front of them.
  *
- * The import is static rather than dynamic on purpose: the seed is a frozen
- * object assembled at module load and read synchronously by every selector, so
- * an async pack load would mean making the whole read path async. The cost is
- * that every pack ships in the bundle, not just the selected one — four packs
- * today. For a demo tool whose competitive point is switching industry worlds,
- * that trade is the right way round, but the cost is real and it grows linearly
- * with each pack: measure the bundle before adding a fifth.
+ * ENG-002. Each named pack is its own chunk (`./packSource.ts`): `src/main.tsx`
+ * loads the active one before the app starts, so a page load fetches one pack,
+ * not all six. The seed is a frozen object read synchronously by every selector,
+ * which is why the load happens once, up front, and never on the read path.
  */
-const packs: Record<DemoPackId, SeedDB> = {
-  default: db,
-  renewable: renewablePack,
-  cloud: cloudPack,
-  lifesciences: lifesciencesPack,
-  cpg: cpgPack,
-  hospitality: hospitalityPack,
-  itservices: itservicesPack,
-};
+function packDB(id: DemoPackId): SeedDB {
+  if (id === 'default') return db;
+  const pack = loadedPack(id)?.seed;
+  if (!pack) {
+    throw new Error(
+      `[seed] Pack '${id}' is not loaded. Call loadPack('${id}') from src/data/seed/packSource.ts before reading it; src/main.tsx does this for the active pack.`,
+    );
+  }
+  return pack;
+}
 
-const activeDb: SeedDB = packs[activeDemoPackId()] ?? db;
+const activeDb: SeedDB = packDB(activeDemoPackId());
 
 /** The single, frozen seed database for the whole app, for the active pack. */
 export function getSeedDB(): SeedDB {
@@ -163,9 +157,16 @@ export function getSeedDB(): SeedDB {
  * fixture assertion is only meaningful against the pack it was written for.
  * Shape- and integrity-level tests should keep using `getSeedDB()` so they run
  * against whichever pack is active.
+ *
+ * In the app only the active pack is loaded (ENG-002); in tests every pack is.
  */
 export function getPackDB(id: DemoPackId): SeedDB {
-  return packs[id];
+  return packDB(id);
+}
+
+/** The packs `getPackDB` can answer for on this page load: the default and every loaded pack. */
+export function loadedPackIds(): DemoPackId[] {
+  return (Object.keys(DEMO_PACKS) as DemoPackId[]).filter((id) => id === 'default' || loadedPack(id) !== undefined);
 }
 
 /* ------------------------------------------------------------------ */

@@ -6,16 +6,21 @@ import { ErrorSummary, Field, PickList } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { BLANK_RULE, type CatalogueItem, type DraftErrors, type RuleDraft } from "@/data/enterprise/commerce";
+import { PRICE_STEP_PCT, bandText } from "@/data/enterprise/priceChange";
 import type { CommerceEnv } from "./useCommerceEnv";
 
 export function PriceDialog({ env, item, onClose }: { env: CommerceEnv; item: CatalogueItem; onClose: () => void }) {
   const [text, setText] = useState(item.price === null ? "" : String(item.price));
+  const [reason, setReason] = useState("");
   const [errors, setErrors] = useState<DraftErrors>({});
+  /* Report R05: the band the price is measured against, before anyone types. */
+  const band = env.bandOf(item);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const found = env.write.setPrice(item, text);
+    const found = env.write.setPrice(item, text, reason);
     setErrors(found);
     if (!Object.values(found).some(Boolean)) onClose();
   };
@@ -29,8 +34,18 @@ export function PriceDialog({ env, item, onClose }: { env: CommerceEnv; item: Ca
             <DialogDescription>{item.sku}, in {item.currency}. The item rejoins its feeds once it passes every check.</DialogDescription>
           </DialogHeader>
           <ErrorSummary errors={errors} />
-          <Field id="commerce-price" label={`Price (${item.currency})`} error={errors.price}>
+          <Field
+            id="commerce-price"
+            label={`Price (${item.currency})`}
+            error={errors.price}
+            hint={band
+              ? `Band ${bandText(band, item.currency)}. Outside it, or a step above ${PRICE_STEP_PCT}%, the change waits for the VP of Brand.`
+              : "This SKU has no list price, so the VP of Brand decides its price."}
+          >
             <Input id="commerce-price" inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} />
+          </Field>
+          <Field id="commerce-price-reason" label="Reason (required when the change waits for a decision)" error={errors.reason}>
+            <Textarea id="commerce-price-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

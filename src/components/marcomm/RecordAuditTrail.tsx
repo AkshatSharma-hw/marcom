@@ -37,10 +37,14 @@ import { fmtStamp } from "@/lib/format";
 import { linksTo } from "@/data/selectors/graphSelectors";
 import { useLiveDB } from "@/data/useLiveDB";
 import { useAuditTrail } from "@/store/DataStore";
-import { useRole } from "@/lib/rbac";
 import { DEFAULT_LOCALE } from "@/lib/i18n";
 import type { EntityName } from "@/data/types";
 import { useRestrictedRedactor } from "@/lib/useRestrictedRedactor";
+import { auditActorName } from "@/lib/auditTrail";
+import { everyone } from "@/data/enterprise/accessUsers";
+
+/** Report R10: the trail names who made each change, never the viewer. */
+const personNameOf = (id: string): string | undefined => everyone().find((p) => p.id === id)?.name;
 
 interface TrailEvent {
   id: string;
@@ -65,7 +69,6 @@ export function RecordAuditTrail({ entity, id, className }: RecordAuditTrailProp
   const redact = useRestrictedRedactor();
   const db = useLiveDB();
   const runtimeAudit = useAuditTrail();
-  const { currentUser } = useRole();
   const [open, setOpen] = useState(false);
 
   const events = useMemo<TrailEvent[]>(() => {
@@ -94,7 +97,7 @@ export function RecordAuditTrail({ entity, id, className }: RecordAuditTrailProp
       .map((e) => ({
         id: e.id,
         at: new Date(e.ts).toISOString(),
-        actorName: currentUser.name,
+        actorName: auditActorName(e.actorId, personNameOf),
         action: `${e.collection}.${e.action}`,
         detail: e.label,
         source: "runtime" as const,
@@ -103,7 +106,7 @@ export function RecordAuditTrail({ entity, id, className }: RecordAuditTrailProp
     return [...dataset, ...runtime].sort((a, b) =>
       b.at.localeCompare(a.at, DEFAULT_LOCALE),
     );
-  }, [db, id, runtimeAudit, currentUser.name]);
+  }, [db, id, runtimeAudit]);
 
   const runtimeCount = events.filter((e) => e.source === "runtime").length;
   const entityLabel = entity.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();

@@ -17,8 +17,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { kpisForBrand } from "@/data/enterprise";
 import {
-  EARLY_RELEASE_ASK, emptyFeeDraft, feeAmountText, outcomeConfirmed, outcomeGap, validateFeeDraft, type AgencyFocus, type AgencyRecord, type FeeDraft,
+  EARLY_RELEASE_ASK, emptyFeeDraft, feeAmountText, feeAwaitsApproval, outcomeConfirmed, outcomeGap, validateFeeDraft, type AgencyFocus, type AgencyRecord, type FeeDraft,
 } from "@/data/enterprise/agencies";
+import type { ReviewVerdict } from "@/data/enterprise/orgApproval";
 import type { DraftErrors } from "@/data/enterprise/programs";
 import { SCORECARD_PERIODS, convertedHint, fmtKpiValue } from "@/data/enterprise/scorecard";
 import { FeeStateBadge } from "./shared";
@@ -36,7 +37,7 @@ function FeeDialog({ env, record, onClose }: { env: AgenciesEnv; record: AgencyR
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     env.createFee(record.id, draft);
-    toast.success(`${draft.label.trim()} added. It is held until its outcome is confirmed.`);
+    toast.success(`${draft.label.trim()} added. It waits on approval by the CMO or procurement, then is held until its outcome is confirmed.`);
     onClose();
   };
 
@@ -88,6 +89,7 @@ export function FeesTab({ env, agencyId, focus }: { env: AgenciesEnv; agencyId?:
   const [adding, setAdding] = useState(false);
   /* AGY-002. Release asks first, naming the amount and the agency. */
   const [releasing, setReleasing] = useState<FeeRow | null>(null);
+  const [deciding, setDeciding] = useState<{ row: FeeRow; verdict: ReviewVerdict } | null>(null);
   /* AGY-001: from the "fees held" tile, only the held fees. */
   const rows = env.feeRows.filter((r) => (!agencyId || r.fee.agencyId === agencyId) && (focus !== "held" || r.state === "Held"));
   const record = agencyId ? env.recordOf(agencyId) : undefined;
@@ -143,7 +145,22 @@ export function FeesTab({ env, agencyId, focus }: { env: AgenciesEnv; agencyId?:
       key: "actions", label: "Actions",
       cell: (r) => (
         <div className="flex flex-col gap-1">
-          {!outcomeConfirmed(r.fee) && r.decidable && (
+          {/* Report R30, R39: an added fee waits on someone else's approval: Approve, Request changes or Reject. */}
+          {feeAwaitsApproval(r.fee) && (
+            <span className="max-w-52 text-xs text-muted-foreground" data-testid="fee-approval-line">
+              {r.fee.approvalReturn
+                ? `${r.fee.approvalReturn.verdict} by ${env.personName(r.fee.approvalReturn.byStakeholderId)}: ${r.fee.approvalReturn.note}`
+                : `Waiting on approval by the CMO or procurement. Added by ${env.personName(r.fee.addedByStakeholderId ?? "")}.`}
+            </span>
+          )}
+          {r.approvable && (
+            <div className="flex flex-wrap gap-1">
+              <Button size="sm" aria-label={`Approve ${r.fee.label}`} onClick={() => setDeciding({ row: r, verdict: "Approved" })}>Approve</Button>
+              <Button size="sm" variant="outline" aria-label={`Request changes to ${r.fee.label}`} onClick={() => setDeciding({ row: r, verdict: "Changes requested" })}>Request changes</Button>
+              <Button size="sm" variant="outline" aria-label={`Reject ${r.fee.label}`} onClick={() => setDeciding({ row: r, verdict: "Rejected" })}>Reject</Button>
+            </div>
+          )}
+          {!feeAwaitsApproval(r.fee) && !outcomeConfirmed(r.fee) && r.decidable && (
             <Button
               variant="outline" size="sm" disabled={outcomeGap(r.cell) !== null}
               aria-label={`Confirm outcome for ${r.fee.label}`} onClick={() => env.confirmFee(r)}
@@ -151,7 +168,7 @@ export function FeesTab({ env, agencyId, focus }: { env: AgenciesEnv; agencyId?:
               Confirm outcome
             </Button>
           )}
-          {!r.fee.releasedAt && r.decidable && (
+          {!feeAwaitsApproval(r.fee) && !r.fee.releasedAt && r.releasable && (
             <Button
               size="sm" disabled={r.state !== "Payable" && r.state !== "Held"}
               aria-label={`Release ${r.fee.label}`} onClick={() => setReleasing(r)}
@@ -203,6 +220,19 @@ export function FeesTab({ env, agencyId, focus }: { env: AgenciesEnv; agencyId?:
         onConfirm={(note) => {
           if (releasing) env.releaseFee(releasing, note);
           setReleasing(null);
+        }}
+      />
+      <DecisionConfirm
+        open={deciding !== null}
+        verb={deciding?.verdict === "Approved" ? "Approve" : deciding?.verdict === "Rejected" ? "Reject" : "Request changes"}
+        object={deciding ? `${feeAmountText(deciding.row.fee, deciding.row.currency)} for ${deciding.row.fee.label}` : ""}
+        consequence={deciding?.verdict === "Approved"
+          ? "The fee joins the agency's outcome fees; its outcome is then confirmed and the fee released by the people who decide them."
+          : "Nothing is paid. The person who added it reads your reason."}
+        onCancel={() => setDeciding(null)}
+        onConfirm={(note) => {
+          if (deciding) env.decideFeeApproval(deciding.row.fee, deciding.verdict, note);
+          setDeciding(null);
         }}
       />
     </div>

@@ -89,7 +89,7 @@ function BriefForm({ env, brief, onClose }: DialogProps) {
   const move = () => {
     if (!brief) return;
     const merged = { ...brief, ...draft };
-    const blockers = moveToConceptBlockers(merged, env.claims.records);
+    const blockers = moveToConceptBlockers(merged, env.claims.records, undefined, env.role);
     setBlocked(blockers.length > 0 ? { title: "Cannot move to concept stage", items: blockers } : null);
     if (blockers.length > 0 || !persist()) return;
     env.moveToConcept(merged);

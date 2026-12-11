@@ -60,7 +60,7 @@ import {
   PIPELINE_LAST_SYNC, PIPELINE_SOURCE, PLAN_REVIEW_DAYS, PLAY_KINDS,
   SYNC_CYCLE_MINUTES, TOUCH_CHANNELS, TOUCH_CHANNEL_LABELS,
   accountAuditEntries, accountCellValue, accountColumns, accountCsvRows, accountHierarchy, accountListTiles, accountRecordIds,
-  accountScopeMode, accountsFlavour, accountsInScope, accountsWords, addDays, assignmentsForBrand, canEditAccount,
+  accountScopeMode, accountsFlavour, accountsInScope, accountsWords, addDays, assignmentsForBrand, canEditAccount, canRunPlays, isAccountOwner, logCustomerMeeting, playsReadOnlyLine,
   committeeForScope, completePlayTask, contactFromDraft, creativeApprovedNotice, defaultAccountView, fmtMoney, getAccountsSeed,
   isPaidPlay, lastOrder, listingText, monthLabel, nextPromotionText, paidPlayNotices, paidPlayRoute, playTaskBlock, playTaskStep, playTaskWaitingLine, playsForAccount,
   promoCompliant, sellInUsd, startPlay, termsText, tradeFactsOf, tradeListTiles,
@@ -75,7 +75,7 @@ import {
   type BuyingRole, type ContactDraft, type EngagementStatus, type FieldErrors, type Opportunity,
   type OpportunityDraft, type OpportunityStatus, type PlanDraft,
   type PlayAssignment, type PlayDraft, type PlayLedger, type PlayTask, type SyncStatus,
-  type TouchChannel, type AccountsWords, type TradeAccountFacts,
+  type TouchChannel, type AccountsWords, type TradeAccountFacts, type MeetingDraft,
 } from "@/data/enterprise/accounts";
 import { DEMO_NOW_ISO, TODAY } from "@/data/selectors/campaignSelectors";
 import type { Notification, SeedDB } from "@/data/types";
@@ -139,13 +139,28 @@ function useAccountsStore() {
     () => ({ ...heldPlans, records: plansWithAccountOwner(heldPlans.records, seed.accounts) }),
     [heldPlans, seed.accounts],
   );
+  /* ACC-003: the account owner owns its plays and the responses to their tasks; an
+     approval task stays with the approver it was routed to. */
+  const heldAssignments = useHeldCollection<PlayAssignment>("accounts.playAssignments", seed.assignments);
+  const assignments = useMemo(
+    () => ({ ...heldAssignments, records: plansWithAccountOwner(heldAssignments.records, seed.accounts) }),
+    [heldAssignments, seed.accounts],
+  );
+  const heldTasks = useHeldCollection<PlayTask>("accounts.tasks", seed.tasks);
+  const tasks = useMemo(
+    () => ({
+      ...heldTasks,
+      records: heldTasks.records.map((t) => (t.approvalStep ? t : plansWithAccountOwner([t], seed.accounts)[0])),
+    }),
+    [heldTasks, seed.accounts],
+  );
   return {
     seed,
     accounts,
     contacts: useHeldCollection<AccountContact>("accounts.contacts", seed.contacts),
     plans,
-    assignments: useHeldCollection<PlayAssignment>("accounts.playAssignments", seed.assignments),
-    tasks: useHeldCollection<PlayTask>("accounts.tasks", seed.tasks),
+    assignments,
+    tasks,
     syncs: useHeldCollection<AudienceSync>("accounts.syncs", seed.syncs),
     opportunities: useHeldCollection<Opportunity>("accounts.opportunities", seed.opportunities),
     touches: useHeldCollection<AccountTouch>("accounts.touches", seed.touches),
@@ -179,6 +194,8 @@ interface TabProps {
   env: Env;
   account: Account;
   canEdit: boolean;
+  /** ACC-003. Runs the plays and answers their tasks: the account owner on a trade account. */
+  canRunPlays: boolean;
   onAssign: () => void;
   onCreateOpportunity: () => void;
 }
@@ -809,6 +826,7 @@ function AccountDetail(props: { env: Env; accountId: string; inScope: Account[] 
   const tabs = trade ? TRADE_TABS : ACCOUNT_TABS;
   const [assigning, setAssigning] = useState(false);
   const [creatingOpportunity, setCreatingOpportunity] = useState(false);
+  const [loggingMeeting, setLoggingMeeting] = useState(false);
 
   const account = store.accounts.records.find((a) => a.id === accountId);
   if (!account || !inScope.some((a) => a.id === account.id)) {
@@ -825,11 +843,15 @@ function AccountDetail(props: { env: Env; accountId: string; inScope: Account[] 
   /* The signed-in person first: several people can share a role. */
   const actor = db.stakeholders.find((s) => s.id === userId) ?? db.stakeholders.find((s) => s.role === role);
   const canEdit = canEditAccount(role, account, actor);
+  /* ACC-003: plays and responses are the owner's; only the owner logs a customer meeting. */
+  const runsPlays = canRunPlays(role, account, actor);
+  const owner = isAccountOwner(account, actor?.id ?? "");
   const facts = env.facts(account.id);
   const tabProps: TabProps = {
     env,
     account,
     canEdit,
+    canRunPlays: runsPlays,
     onAssign: () => setAssigning(true),
     onCreateOpportunity: () => setCreatingOpportunity(true),
   };
@@ -887,6 +909,15 @@ function AccountDetail(props: { env: Env; accountId: string; inScope: Account[] 
           Read only. Account plans are edited by the account owner, {personName(account.ownerStakeholderId)}.
         </p>
       )}
+      {owner && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setLoggingMeeting(true)}>
+            <Users className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            Log a customer meeting
+          </Button>
+          <span className="text-xs text-muted-foreground">You own this account, its plan and its plays.</span>
+        </div>
+      )}
 
       {!trade && showsPipelineSuggestion(account, store.opportunities.records, brandId) && (
         <Card className="border-info/30 bg-info/5">
@@ -926,6 +957,7 @@ function AccountDetail(props: { env: Env; accountId: string; inScope: Account[] 
       </Tabs>
 
       {assigning && <AssignPlayDialog env={env} account={account} onClose={() => setAssigning(false)} />}
+      {loggingMeeting && <MeetingDialog env={env} account={account} onClose={() => setLoggingMeeting(false)} />}
       {!trade && creatingOpportunity && (
         <OpportunityDialog env={env} account={account} onClose={() => setCreatingOpportunity(false)} />
       )}
@@ -951,10 +983,40 @@ function OverviewTab({ env, account }: TabProps) {
 
   const contacts = store.contacts.records.filter((c) => c.accountId === account.id);
   const onCommittee = contacts.filter((c) => c.buyingRole).length;
+  /* ACC-003: the customer meetings the account owner logged, newest first. */
+  const meetings = store.touches.records
+    .filter((t) => t.accountId === account.id && t.kind === "meeting")
+    .sort((a, b) => b.date.localeCompare(a.date, DEFAULT_LOCALE));
 
   return (
     <div className="grid gap-3 lg:grid-cols-2">
       {!trade && <IntentTrendCard account={account} className="lg:col-span-2" />}
+      {meetings.length > 0 && (
+        <Panel
+          title="Customer meetings"
+          className="lg:col-span-2"
+          note="Logged by the account owner."
+          action={<CountChip>{plural(meetings.length, "meeting")}</CountChip>}
+        >
+          <ul className="divide-y" data-testid="customer-meetings">
+            {meetings.map((m) => (
+              <li key={m.id} className="py-2 text-sm">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-medium">{fmtDate(m.date)}</span>
+                  {m.contactId && (
+                    <span className="text-muted-foreground">
+                      with {contacts.find((c) => c.id === m.contactId)?.name ?? m.contactId}
+                    </span>
+                  )}
+                  {m.loggedBy && <span className="ml-auto text-xs text-muted-foreground">{env.personName(m.loggedBy)}</span>}
+                </div>
+                <p>{m.summary}</p>
+                {m.nextStep && <p className="text-xs text-muted-foreground">Next step: {m.nextStep}</p>}
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
       <Panel
         title="Hierarchy"
         label={<ExternalDataLabel feed={trade ? "m2.3-retail-crm-hierarchy" : "m2.3-salesforce-hierarchy"} />}
@@ -1325,7 +1387,7 @@ function PlanDialog(props: { env: Env; account: Account; plan: AccountPlan; init
 /* FR-2.3.04 plays and audience sync                                   */
 /* ------------------------------------------------------------------ */
 
-function PlaysTab({ env, account, canEdit, onAssign }: TabProps) {
+function PlaysTab({ env, account, canRunPlays: canEdit, onAssign }: TabProps) {
   const { store, brandId, personName, brandName, words } = env;
   const { userId } = useRole();
   const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
@@ -1385,11 +1447,17 @@ function PlaysTab({ env, account, canEdit, onAssign }: TabProps) {
   return (
     <div className="space-y-3">
       <SimulatedBar
-        label="Simulated audience sync"
+        label="Audience sync"
         note={`A live sync would run every ${SYNC_CYCLE_MINUTES} minutes.`}
       >
         {canEdit && <ActionButton icon={Plus} label="Assign play" onClick={onAssign} />}
       </SimulatedBar>
+      {!canEdit && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="plays-read-only">
+          <Lock className="h-3 w-3" aria-hidden="true" />
+          {playsReadOnlyLine(personName(account.ownerStakeholderId))}
+        </p>
+      )}
 
       {rows.length > 0 && (
         <>
@@ -1453,6 +1521,15 @@ function PlaysTab({ env, account, canEdit, onAssign }: TabProps) {
                           {task.approvalStep === 1 ? "Approve" : "Clear"}
                         </Button>
                       )}
+                      {/* ACC-003: the owner answers the play's own tasks, with what was done. */}
+                      {!task.approvalStep && task.status === "Open" && canEdit && userId && task.ownerStakeholderId === userId && (
+                        <Button size="sm" variant="outline" onClick={() => setDeciding(task)}>
+                          Mark done
+                        </Button>
+                      )}
+                      {task.status === "Done" && task.note && (
+                        <span className="w-full text-xs text-muted-foreground">Response: {task.note}</span>
+                      )}
                       {(() => {
                         /* XC-002: everyone but the routed person reads who decides it. */
                         const line = playTaskWaitingLine(task, assignment, userId ?? "", personName);
@@ -1486,13 +1563,15 @@ function PlaysTab({ env, account, canEdit, onAssign }: TabProps) {
 
       <DecisionConfirm
         open={deciding !== null}
-        verb={deciding?.approvalStep === 2 ? "Clear" : "Approve"}
+        verb={deciding?.approvalStep === 2 ? "Clear" : deciding?.approvalStep === 1 ? "Approve" : "Mark done"}
         object={deciding?.title.replace(/^(Approve|Clear) /, "") ?? ""}
-        title={deciding ? `${deciding.title}?` : undefined}
+        title={deciding ? `${deciding.approvalStep ? "" : "Mark done: "}${deciding.title}?` : undefined}
         consequence={
           deciding?.approvalStep === 1
             ? "The creative is approved, and Claims Counsel clears its claims next."
-            : "The ad claims are cleared, and the play can run."
+            : deciding?.approvalStep === 2
+              ? "The ad claims are cleared, and the play can run."
+              : "The task closes with your response recorded on the play."
         }
         blocked={decisionBlock}
         onConfirm={confirmDecision}
@@ -1509,6 +1588,54 @@ function PlaysTab({ env, account, canEdit, onAssign }: TabProps) {
         onCancel={() => setRemoving(null)}
       />
     </div>
+  );
+}
+
+/** ACC-003. The account owner logs a customer meeting on the account. */
+function MeetingDialog(props: { env: Env; account: Account; onClose: () => void }) {
+  const { env, account, onClose } = props;
+  const { store } = env;
+  const { userId } = useRole();
+  const contacts = store.contacts.records.filter((c) => c.accountId === account.id);
+  const { draft, update, errors, check } = useDraft<MeetingDraft, FieldErrors<keyof MeetingDraft | "owner">>({
+    date: TODAY,
+    contactId: NO_OWNER,
+    summary: "",
+    nextStep: "",
+  });
+  const save = (): void => {
+    const result = logCustomerMeeting(account, draft, userId ?? "", contacts, store.touches.records, TODAY);
+    if (result.ok === false) {
+      check(result.errors);
+      return;
+    }
+    store.touches.createIn(result.touch);
+    store.accounts.updateIn(account.id, { lastActivity: draft.date > account.lastActivity ? draft.date : account.lastActivity });
+    toast.success(`Customer meeting logged on ${account.name}`, { description: fmtDate(draft.date) });
+    onClose();
+  };
+  return (
+    <FormDialog
+      title="Log a customer meeting"
+      description={`A meeting with ${account.name}, kept on the account's record and history.`}
+      errors={errors}
+      submitLabel="Log meeting"
+      onSubmit={save}
+      onClose={onClose}
+    >
+      <TextField id="meeting-date" label="Date" type="date" value={draft.date} error={errors.date} onChange={(date) => update({ date })} />
+      <SelectBox
+        label="Customer contact"
+        value={draft.contactId}
+        onChange={(contactId) => update({ contactId })}
+        options={[{ value: NO_OWNER, label: "No one in particular" }, ...contacts.map((c) => ({ value: c.id, label: `${c.name}, ${c.title}` }))]}
+      />
+      <Field label="What was discussed" htmlFor="meeting-summary" error={errors.summary}>
+        <Textarea id="meeting-summary" value={draft.summary} onChange={(e) => update({ summary: e.target.value })} rows={3} />
+      </Field>
+      <TextField id="meeting-next" label="Next step (optional)" value={draft.nextStep} onChange={(nextStep) => update({ nextStep })} />
+      {errors.owner && <p className="text-xs text-destructive">{errors.owner}</p>}
+    </FormDialog>
   );
 }
 
@@ -1598,7 +1725,7 @@ function AssignPlayDialog(props: { env: Env; account: Account; onClose: () => vo
     toast.success(`${chosen.name} assigned`, {
       description: route
         ? `${plural(own, "task")} for ${personName(draft.ownerStakeholderId)}. The ad creative goes to ${personName(route.brand)}, then ${personName(route.legal)}.`
-        : `${plural(made.tasks.length, "task")} for ${personName(draft.ownerStakeholderId)}. Simulated audience sync started.`,
+        : `${plural(made.tasks.length, "task")} for ${personName(draft.ownerStakeholderId)}. Audience sync started.`,
     });
     onClose();
   };
@@ -2072,6 +2199,7 @@ function HistoryTab({ env, account }: TabProps) {
       contacts: store.contacts.records,
       plans: store.plans.records,
       opportunities: store.opportunities.records,
+      touches: store.touches.records,
     }),
   );
   if (entries.length === 0) {

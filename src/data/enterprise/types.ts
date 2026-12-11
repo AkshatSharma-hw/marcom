@@ -235,6 +235,8 @@ export interface IntakeRequest {
   ideaId?: string;
   /** PLAN-008. The store (retailer trade account id) the request is for. */
   storeId?: string;
+  /** Report R59. The market the request is for, from its idea; a regional role sees its own. */
+  regionIds?: string[];
 }
 
 /** The pack-specific authored inputs, one per demo pack. */

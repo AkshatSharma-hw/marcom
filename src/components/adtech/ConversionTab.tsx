@@ -1,5 +1,5 @@
 /**
- * FR-7.3.05. What simulated server-side tracking returned. M8.1 reads these rows from
+ * FR-7.3.05. What server-side tracking returned. M8.1 reads these rows from
  * `adtech.conversions`. A row with no matching click counts as view-through and says so.
  */
 
@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { ExternalDataLabel } from "@/components/marcomm/ExternalData";
 import { DataList, type Column } from "@/components/programs/DataList";
-import { ErrorSummary, Field, PickList, SimulatedChip } from "@/components/programs/shared";
+import { ErrorSummary, Field, PickList } from "@/components/programs/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -23,7 +23,8 @@ import { adtechActions, type AdtechEnv } from "./useAdtechEnv";
 
 const NO_CLICK = "none";
 
-function SimulateDialog({ env, lines, onClose }: { env: AdtechEnv; lines: MediaLine[]; onClose: () => void }) {
+/** ADMIN-002: opened from Administration > Demo controls only. */
+export function SimulateDialog({ env, lines, onClose }: { env: AdtechEnv; lines: MediaLine[]; onClose: () => void }) {
   const [lineId, setLineId] = useState(lines[0]?.id ?? "");
   const [clickId, setClickId] = useState(NO_CLICK);
   const [value, setValue] = useState("100");
@@ -36,7 +37,7 @@ function SimulateDialog({ env, lines, onClose }: { env: AdtechEnv; lines: MediaL
     setError(found);
     if (found || !line) return;
     const record = adtechActions(env).simulateConversion(line, clickId === NO_CLICK ? "" : clickId, Number(value));
-    toast.success(`Returned as ${record.kind.toLowerCase()} (simulated)`);
+    toast.success(`Returned as ${record.kind.toLowerCase()}`);
     onClose();
   };
 
@@ -45,7 +46,7 @@ function SimulateDialog({ env, lines, onClose }: { env: AdtechEnv; lines: MediaL
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Simulate a conversion</DialogTitle>
-          <DialogDescription>Stands in for one server-side event. Nothing arrives from a real tracker.</DialogDescription>
+          <DialogDescription>One server-side conversion event returns on the line, for everyone who reads attribution.</DialogDescription>
         </DialogHeader>
         <ErrorSummary errors={{ value: error }} />
         <div className="space-y-3">
@@ -75,8 +76,6 @@ function SimulateDialog({ env, lines, onClose }: { env: AdtechEnv; lines: MediaL
 }
 
 export function ConversionTab({ env }: { env: AdtechEnv }) {
-  const [simulating, setSimulating] = useState(false);
-  const started = env.scopedLines.filter((l) => l.status !== "Draft" && env.canControl(l));
   const rows = [...env.scopedConversions].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const summary = conversionSummary(rows);
 
@@ -112,7 +111,6 @@ export function ConversionTab({ env }: { env: AdtechEnv }) {
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm">{summary.clickThrough} click-through, {summary.viewThrough} view-through</span>
         <ExternalDataLabel feed="m7.3-conversions" />
-        <SimulatedChip />
       </div>
       <TabNote>
         These rows return to attribution. A conversion with no click on the same line in the {CLICK_LOOKBACK_DAYS} days before it is counted as view-through, even if the event carried a click id.
@@ -125,16 +123,8 @@ export function ConversionTab({ env }: { env: AdtechEnv }) {
         statusOf={(r) => r.kind}
         statusLabel="types"
         defaultHidden={["source"]}
-        actions={started.length > 0 ? <Button size="sm" variant="outline" onClick={() => setSimulating(true)}>Simulate a conversion</Button> : undefined}
-        empty={
-          <EmptyState
-            icon={Target}
-            title="Server-side conversions return here for attribution."
-            {...(started.length > 0 ? { action: { label: "Simulate a conversion", onClick: () => setSimulating(true) } } : {})}
-          />
-        }
+        empty={<EmptyState icon={Target} title="Server-side conversions return here for attribution." />}
       />
-      {simulating && <SimulateDialog env={env} lines={started} onClose={() => setSimulating(false)} />}
     </div>
   );
 }

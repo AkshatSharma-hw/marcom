@@ -27,7 +27,7 @@ import { routablePeople } from "@/data/enterprise/access";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
 import { activeDemoPackId } from "@/lib/demoPack";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 import { ENFORCEMENT_SEED } from "./useCustomersEnv";
 
 export function QualityAlertWatcher() {
@@ -53,7 +53,7 @@ export function QualityAlertWatcher() {
     write();
   };
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const readings = qualityReadings({
       individuals: individuals.records,
       relationships: relationships.records,
@@ -78,7 +78,7 @@ export function QualityAlertWatcher() {
     }
     /* `qualityRuns` is a dependency so a refresh re-checks, which is the point of
        the acceptance check: it must add nothing while the breach stands. */
-  }, [individuals, relationships, rules, merges, connectors, incidents, notifications, syncRuns, enforcement, audiences, qualityRuns, pack]);
+  }), [individuals, relationships, rules, merges, connectors, incidents, notifications, syncRuns, enforcement, audiences, qualityRuns, pack]);
 
   return null;
 }

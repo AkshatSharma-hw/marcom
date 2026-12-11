@@ -5,6 +5,8 @@
  */
 
 import { createElement as h, useEffect, type ReactNode } from 'react';
+
+import { DeliveryFailureControls } from '@/components/admin/DemoControls';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,9 +113,11 @@ import { getPackDB, getSeedDB } from '@/data/seed';
 import type { Notification } from '@/data/types';
 import type { DemoPackId } from '@/lib/demoPack';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import DxpPage from '@/pages/DxpPage';
-import { DataProvider, useCollection, type Collection } from '@/store/DataStore';
+import { useCollection, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const PACKS: DemoPackId[] = ['default', 'renewable', 'cloud', 'lifesciences'];
@@ -864,11 +868,18 @@ describe('the mounted page', () => {
       h(
         MemoryRouter,
         { initialEntries: [`/dxp?${query}`] },
-        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(DxpPage) }), h(Probe))))),
+        h(RoleProvider, null, h(ScopeProvider, null, h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(DxpPage) }), h(Probe), h(DeliveryFailureControls))))),
       ) as never,
     );
   };
   const open = (entry: ContentEntry, role: AppRole = 'CMO') => mount(`tab=entries&entry=${entry.id}`, role);
+
+  /* ADMIN-002: "Make the next delivery fail" is set from Administration > Demo controls. */
+  const failNext = (group: string, label: string) => {
+    fireEvent.click(within(screen.getByRole('group', { name: group })).getByRole('switch', { name: label }));
+    const confirm = screen.queryByTestId('decision-confirm');
+    if (confirm) fireEvent.click(within(confirm).getByRole('button', { name: 'Turn on' }));
+  };
 
   const pick = (label: string, option: string | RegExp) => {
     fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
@@ -1304,7 +1315,7 @@ describe('the mounted page', () => {
       reviseToApproved('The new title');
       const logged = logOf(published.id).length;
       const alerts = view.notifications.records.length;
-      fireEvent.click(screen.getByRole('switch', { name: 'Make the next delivery fail' }));
+      failNext('Headless content', 'Make the next delivery fail');
       click('Publish');
 
       expect(stateOf(published.id)).toBe('Approved');
@@ -1322,7 +1333,7 @@ describe('the mounted page', () => {
       const banner = screen.getByTestId('delivery-failure');
       expect(banner.textContent).toContain(`v${previous.version} is still live`);
       expect(banner.textContent).toContain('Last success');
-      expect(screen.getByRole('switch', { name: 'Make the next delivery fail' })).toHaveAttribute('aria-checked', 'false');
+      expect(within(screen.getByRole('group', { name: 'Headless content' })).getByRole('switch', { name: 'Make the next delivery fail' })).toHaveAttribute('aria-checked', 'false');
 
       tab(/^Delivery/);
       expect(screen.getByTestId('delivery-alert').textContent).toContain('503');
@@ -1334,9 +1345,9 @@ describe('the mounted page', () => {
       const previous = seed.liveVersions.find((l) => l.id === published.id) as LiveVersion;
       reviseToApproved('The new title');
       const alerts = view.notifications.records.length;
-      fireEvent.click(screen.getByRole('switch', { name: 'Make the next delivery fail' }));
+      failNext('Headless content', 'Make the next delivery fail');
       click('Publish');
-      fireEvent.click(screen.getByRole('switch', { name: 'Make the next delivery fail' }));
+      failNext('Headless content', 'Make the next delivery fail');
       click('Retry delivery');
       expect(view.notifications.records).toHaveLength(alerts + 1);
       expect(liveOf(published.id)?.version).toBe(previous.version);
@@ -1357,10 +1368,10 @@ describe('the mounted page', () => {
       expect(screen.getByTestId('live-line').textContent).toContain(`v${previous.version}`);
     });
 
-    it('offers the same control on the delivery tab, and lists the seeded failure and the domains', () => {
+    it('keeps the control off the delivery tab (ADMIN-002), and lists the seeded failure and the domains', () => {
       mount('tab=delivery');
-      expect(screen.getByRole('switch', { name: 'Make the next delivery fail' })).toBeInTheDocument();
-      expect(screen.getByText('Simulated delivery API', { selector: 'p' })).toBeInTheDocument();
+      expect(screen.getAllByRole('switch', { name: 'Make the next delivery fail' })).toHaveLength(1);
+      expect(screen.getByText('Delivery API', { selector: 'p' })).toBeInTheDocument();
       expect(rowsOf('dxp-deliveries').some((r) => r.textContent?.includes('503 Failed'))).toBe(true);
       expect(rowsOf('dxp-domains')).toHaveLength(seed.domains.length);
       expect(rowsOf('dxp-live')).toHaveLength(seed.liveVersions.length);

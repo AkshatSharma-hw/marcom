@@ -1223,7 +1223,18 @@ function buildDetails(db: SeedDB, market: BrandMarketSeed, pack: DemoPackId): Se
   });
 }
 
-function buildConceptTests(db: SeedDB, market: BrandMarketSeed): ConceptTest[] {
+/**
+ * CRE-005 (Meridian). The wording CPT-001 sent to test, in consumer terms: who it is for,
+ * the frame of reference, the benefit and the reason to believe, as the fix list writes it.
+ */
+const AUTHORED_TEST_STATEMENTS: Readonly<Partial<Record<DemoPackId, Readonly<Record<string, string>>>>> = {
+  cpg: {
+    'CPT-001':
+      "For busy family cooks in the UK, Sparkle Dish Liquid is the washing-up liquid that clears a festive dinner's dishes in one sink, because one squeeze cuts grease in cold water (in-house soak test, 2026).",
+  },
+};
+
+function buildConceptTests(db: SeedDB, market: BrandMarketSeed, pack: DemoPackId): ConceptTest[] {
   /* Has proof and is still a draft, so the control has something to return to. */
   const positioning = market.positionings.find((p) => p.status === 'Draft' && p.proofLinks.length > 0);
   if (!positioning) return [];
@@ -1233,6 +1244,7 @@ function buildConceptTests(db: SeedDB, market: BrandMarketSeed): ConceptTest[] {
       ...conceptTestFrom(positioning, segment?.personaIds ?? [], ownerFor(db, BRAND_STRATEGIST_ROLE)),
       id: 'CPT-001',
       sentOn: isoDaysAgo(3),
+      ...(AUTHORED_TEST_STATEMENTS[pack]?.['CPT-001'] ? { statement: AUTHORED_TEST_STATEMENTS[pack]?.['CPT-001'] as string } : {}),
     },
   ];
 }
@@ -1264,7 +1276,7 @@ export function getStpSeed(pack: DemoPackId = activeDemoPackId()): StpSeed {
         points: Object.fromEntries(market.positionings.map((p) => [p.id, defaultPoint(p.id)])),
       },
     ],
-    conceptTests: buildConceptTests(db, market),
+    conceptTests: buildConceptTests(db, market, pack),
   };
   cache.set(pack, built);
   return built;

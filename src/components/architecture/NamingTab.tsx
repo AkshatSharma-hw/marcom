@@ -17,10 +17,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import {
   CMO_ROLE, LEGAL_ROLE, NAMING_STATUSES, canApproveName, canSetNamingStatus, emptyNamingDraft, hasErrors,
-  namingApprovalBlocker, namingFromDraft, namingStatusPatch, validateNamingDraft,
+  namingApprovalBlocker, namingApprovedNotices, namingFromDraft, namingRequestNotices, namingStatusPatch, validateNamingDraft,
   type FieldErrors, type NamingDraft, type NamingRequest, type NamingStatus,
 } from "@/data/enterprise/architecture";
+import { routablePeople } from "@/data/enterprise/access";
+import { getSeedDB } from "@/data/seed";
 import { DEMO_NOW_ISO } from "@/data/selectors/campaignSelectors";
+import type { Notification } from "@/data/types";
+import { useCollection } from "@/store/DataStore";
 import { fmtDateShort } from "@/lib/format";
 import { NamingSheet } from "./NamingSheet";
 import { NamingBadge, PickList } from "./shared";
@@ -29,13 +33,19 @@ import type { ArchitectureEnv } from "./useArchitectureEnv";
 function NewRequestDialog({ env, onClose }: { env: ArchitectureEnv; onClose: () => void }) {
   const [draft, setDraft] = useState<NamingDraft>(() => emptyNamingDraft(env.scope.brandId));
   const [errors, setErrors] = useState<FieldErrors>({});
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
   const change = (patch: Partial<NamingDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
   const save = () => {
     const found = validateNamingDraft(draft);
     setErrors(found);
     if (hasErrors(found)) return;
-    const id = env.naming.createIn(namingFromDraft(draft, env.actorId, DEMO_NOW_ISO), "NMG-");
+    const request = namingFromDraft(draft, env.actorId, DEMO_NOW_ISO);
+    const id = env.naming.createIn(request, "NMG-");
+    /* "Sent to legal" is true only if Legal hears of it. */
+    for (const notice of namingRequestNotices({
+      requestId: id, request, brandName: env.brandName(request.brandId), requesterName: env.personName(env.actorId), people: routablePeople(),
+    })) notifications.createIn(notice);
     toast.success(`Naming request ${id} sent to legal`);
     onClose();
   };
@@ -87,6 +97,7 @@ export function NamingTab({ env }: { env: ArchitectureEnv }) {
   const opened = env.scopedNaming.find((r) => r.id === openId);
   const canLegal = canSetNamingStatus(env.role);
   const canApprove = canApproveName(env.role);
+  const notifications = useCollection<Notification>("notifications", getSeedDB().notifications);
 
   const setStatus = (request: NamingRequest, status: NamingStatus) => {
     if (!canLegal || status === request.status) return;
@@ -103,6 +114,9 @@ export function NamingTab({ env }: { env: ArchitectureEnv }) {
       return;
     }
     env.naming.updateIn(request.id, { approvedByStakeholderId: env.actorId, approvedOn: DEMO_NOW_ISO });
+    for (const notice of namingApprovedNotices(request, { id: env.actorId, name: env.personName(env.actorId) }, DEMO_NOW_ISO)) {
+      notifications.createIn(notice);
+    }
     toast.success(`${request.proposedName} approved`);
   };
 
@@ -180,10 +194,10 @@ export function NamingTab({ env }: { env: ArchitectureEnv }) {
 
   return (
     <div className="space-y-3">
-      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <SimulatedChip>Results typed in</SimulatedChip>
         The {LEGAL_ROLE} sets each status and the {CMO_ROLE} approves the name. Clear is the only status a name can be approved from.
-      </p>
+      </div>
       <DataList
         id="architecture-naming"
         rows={env.scopedNaming}

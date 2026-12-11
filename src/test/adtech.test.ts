@@ -116,15 +116,18 @@ import {
 } from '@/data/enterprise/customers';
 import { getLoopSeed, type Program } from '@/data/enterprise/loop';
 import { getPackDB, getSeedDB } from '@/data/seed';
+import { storeRows } from './sweep/orgMount';
 import { DEMO_NOW_ISO, TODAY } from '@/data/selectors/campaignSelectors';
 import { agencyScopeForRole } from '@/lib/agencyScope';
 import type { DemoPackId } from '@/lib/demoPack';
 import { fmtDateShort } from '@/lib/format';
 import { RoleProvider, type AppRole } from '@/lib/rbac';
-import { ScopeProvider, useScope, type Scope } from '@/lib/scope';
+import { useScope, type Scope } from '@/lib/scope';
+import { ScopeProvider } from '@/lib/ScopeProvider';
 import AdtechPage from '@/pages/AdtechPage';
-import { DemoControls } from '@/components/admin/DemoControls';
-import { DataProvider, useAuditTrail, useCollection, type AuditEntry, type Collection } from '@/store/DataStore';
+import { AdtechControls, DemoControls } from '@/components/admin/DemoControls';
+import { useAuditTrail, useCollection, type AuditEntry, type Collection } from '@/store/DataStore';
+import { DataProvider } from '@/store/DataProvider';
 import { holdEveryBrand } from './sweep/grants';
 
 const exportCsv = vi.hoisted(() => vi.fn());
@@ -1081,7 +1084,14 @@ describe('the mounted page', () => {
     return children;
   }
 
-  const mount = (path = '/adtech', role: AppRole = 'CMO', scope: Scope = {}, withDemoControls = false) => {
+  /** Report R08: every seeded incident's freeze lifted, for the tests about resuming itself. */
+  const liftEveryFreeze = () =>
+    storeRows(
+      'crisisIncidents',
+      getSeedDB().crisisIncidents.map((i) => ({ ...i, freezeLift: { byStakeholderId: 'STK-001', at: TODAY, reason: 'Lifted for the test' } })),
+    );
+
+  const mount = (path = '/adtech', role: AppRole = 'CMO', scope: Scope = {}, withDemoControls: boolean | 'adtech' = false) => {
     localStorage.setItem('marcomm-role', role);
     return render(
       h(
@@ -1093,7 +1103,7 @@ describe('the mounted page', () => {
           h(
             ScopeProvider,
             null,
-            h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(AdtechPage) }), h(Probe), withDemoControls ? h(DemoControls) : null)),
+            h(DataProvider, null, h(TooltipProvider, null, h(ScopeTo, { scope, children: h(AdtechPage) }), h(Probe), withDemoControls === 'adtech' ? h(AdtechControls) : withDemoControls ? h(DemoControls) : null)),
           ),
         ),
       ) as never,
@@ -1395,7 +1405,18 @@ describe('the mounted page', () => {
       expect(entries[0].label).toMatch(/status: "Active" → "Paused"/);
     });
 
+    it('R08: a line an active incident freezes cannot be resumed', () => {
+      mount('/adtech');
+      click(`Pause ${over.name}`);
+      confirmPause();
+      click(`Resume ${over.name}`);
+      expect(view.lines.find((l) => l.id === over.id)?.status).toBe('Paused');
+    });
+
     it('a paused line resumes, and the audit trail shows both', () => {
+      /* Report R08: an active incident on the line's brand and market freezes it; with the
+         freeze lifted (or none), the line resumes. */
+      liftEveryFreeze();
       mount('/adtech');
       click(`Pause ${over.name}`);
       confirmPause();
@@ -1405,6 +1426,7 @@ describe('the mounted page', () => {
     });
 
     it('a line cannot resume once its funding has gone', () => {
+      liftEveryFreeze();
       mount('/adtech');
       click(`Pause ${over.name}`);
       confirmPause();
@@ -1451,7 +1473,8 @@ describe('the mounted page', () => {
     });
 
     it('a simulated return with no click lands as view-through, in the collection M8.1 reads', () => {
-      mount('/adtech?tab=conversions');
+      /* ADMIN-002: the control sits in Administration > Demo controls. */
+      mount('/adtech?tab=conversions', 'CMO', {}, 'adtech');
       const before = view.conversions.length;
       click('Simulate a conversion');
       click('Return conversion');
@@ -1460,7 +1483,7 @@ describe('the mounted page', () => {
     });
 
     it('a simulated return carrying a real click lands as click-through', () => {
-      mount('/adtech?tab=conversions');
+      mount('/adtech?tab=conversions', 'CMO', {}, 'adtech');
       click('Simulate a conversion');
       const lineId = seed.clicks[seed.clicks.length - 1].lineId;
       pick('Line', seed.lines.find((l) => l.id === lineId)?.name as string);

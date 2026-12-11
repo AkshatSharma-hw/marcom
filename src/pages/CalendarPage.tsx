@@ -38,7 +38,8 @@ import { PageHeader } from "@/components/marcomm/PageHeader";
 import { StatusBadge } from "@/components/marcomm/StatusBadge";
 import { EmptyState } from "@/components/marcomm/EmptyState";
 import { BlockerLine } from "@/components/marcomm/BlockerLine";
-import { OriginChip, proposedRowClass } from "@/components/marcomm/OriginChip";
+import { OriginChip } from "@/components/marcomm/OriginChip";
+import { proposedRowClass } from "@/components/marcomm/proposedRowClass";
 import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -697,15 +698,15 @@ export default function CalendarPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={view} onValueChange={(v) => setView(v as CalendarView)}>
           <TabsList>
-            <TabsTrigger value="month">Month</TabsTrigger>
-            <TabsTrigger value="week">Week</TabsTrigger>
-            <TabsTrigger value="timeline">Timeline</TabsTrigger>
+            <TabsTrigger value="month" noPanel>Month</TabsTrigger>
+            <TabsTrigger value="week" noPanel>Week</TabsTrigger>
+            <TabsTrigger value="timeline" noPanel>Timeline</TabsTrigger>
           </TabsList>
         </Tabs>
         <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
           <CalendarDays className="h-4 w-4 text-violet-600 dark:text-violet-400" />
           Events
-          <Switch checked={showEvents} onCheckedChange={setShowEvents} />
+          <Switch checked={showEvents} onCheckedChange={setShowEvents} aria-label="Events" />
         </label>
       </div>
 

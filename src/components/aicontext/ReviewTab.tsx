@@ -10,7 +10,7 @@ import { DataList, type Column } from "@/components/programs/DataList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  AI_PRODUCT_OWNER_TITLE, CLAIM_REVIEWER_ROLES, MASKED_LABEL, badgeStatus, canReadOutput, decideOutput, outputReviewerFor,
+  AI_PRODUCT_OWNER_TITLE, CLAIM_REVIEWER_ROLES, MASKED_LABEL, badgeStatus, canReadOutput, decideOutput, outputDecisionNotice, outputReviewerFor,
   outputTextFor, reviewBlocker, topicLabel, type OutputReview,
 } from "@/data/enterprise/aiContext";
 import { fmtStamp } from "@/lib/format";
@@ -18,6 +18,12 @@ import { MaskedText, NoteDialog } from "./shared";
 import type { AiContextEnv } from "./useAiContextEnv";
 
 type Pending = { decision: "Approved" | "Rejected"; review: OutputReview };
+
+/** XC-012: "the claims answer", "the budget answer", "the claims and budget answer". */
+function answerNoun(r: Pick<OutputReview, "topics">): string {
+  const topics = r.topics.length > 0 ? r.topics.join(" and ") : "assistant";
+  return `the ${topics} answer`;
+}
 
 export function ReviewTab({ env, onOpenSources }: { env: AiContextEnv; onOpenSources: () => void }) {
   const { access, db, reviews, scopedReviews, personName, brandNames } = env;
@@ -33,6 +39,8 @@ export function ReviewTab({ env, onOpenSources }: { env: AiContextEnv; onOpenSou
     const result = decideOutput(review, decision, note, access);
     if (result.error || !result.patch) return result.error;
     reviews.updateIn(review.id, result.patch);
+    /* XC-001: the person who asked hears the decision. */
+    if (result.event) env.tell([outputDecisionNotice({ review, event: result.event, deciderName: personName(access.stakeholderId), note })]);
     toast.success(decision === "Approved" ? "Approved. It can now be copied into an asset." : "Rejected. It cannot be used.");
     return null;
   };
@@ -97,11 +105,12 @@ export function ReviewTab({ env, onOpenSources }: { env: AiContextEnv; onOpenSou
         if (blocked) return <p className="max-w-[12rem] text-left text-xs text-muted-foreground">{blocked}</p>;
         return (
           <div className="flex justify-end gap-1.5">
+            {/* XC-012: the button names the object; the id is small secondary text. */}
             <Button type="button" size="sm" onClick={() => setPending({ decision: "Approved", review: r })}>
-              Approve<span className="sr-only"> {r.id}</span>
+              Approve {answerNoun(r)}<span className="ml-1 text-[10px] font-normal opacity-70">{r.id}</span>
             </Button>
             <Button type="button" variant="outline" size="sm" onClick={() => setPending({ decision: "Rejected", review: r })}>
-              Reject<span className="sr-only"> {r.id}</span>
+              Reject {answerNoun(r)}<span className="ml-1 text-[10px] font-normal opacity-70">{r.id}</span>
             </Button>
           </div>
         );

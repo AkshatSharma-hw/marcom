@@ -12,18 +12,20 @@
 import { useEffect, useRef } from "react";
 
 import {
-  approvalRowsDue, decisionRecords, escalationAlertsDue, escalationFollowUpsDue, escalationsDue, reapprovalsDue, remindersDue, rowForStep, sampleLapsesDue, stageFor,
+  approvalRowsDue, brandOwnerOf, decisionRecords, escalationAlertsDue, escalationFollowUpsDue, escalationsDue, reapprovalsDue, remindersDue, rowForStep, sampleLapsesDue, stageFor,
 } from "@/data/enterprise/approvalGov";
+import { routablePeople } from "@/data/enterprise/access";
 import { getSeedDB } from "@/data/seed";
 import type { EntityName } from "@/data/types";
 import { useGovData } from "./useGovData";
+import { runAsSystem } from "@/store/DataStore";
 
 export function ApprovalGovWatcher() {
   const gov = useGovData();
   const raised = useRef(new Set<string>());
   const { approvals, assets, contents, db, escalations, executionApprovals, assetVersions, graph, items, notifications, pauses, queue, records, nowIso, nowMs, personName, stageOf, titleOf, versionSources } = gov;
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const once = (id: string, write: () => void) => {
       if (raised.current.has(id)) return;
       raised.current.add(id);
@@ -99,6 +101,8 @@ export function ApprovalGovWatcher() {
       rows: queue,
       stageOf: (r) => stageOfRecord(r.subjectEntity, r.subjectId, r.approverStakeholderId),
       at: nowIso,
+      /* APPR-003: a changed asset goes back to its brand's own Brand Manager, not to whoever cleared a step of it. */
+      approverOf: (r) => (r.subjectEntity === "Asset" ? brandOwnerOf(r.brandId, routablePeople())?.id : undefined),
     });
     for (const { record, row, notification } of due) {
       once(row.id, () => {
@@ -107,7 +111,7 @@ export function ApprovalGovWatcher() {
         revoke(record.subjectEntity, record.subjectId);
       });
     }
-  }, [approvals, assets, assetVersions.records, contents, db, escalations, executionApprovals.records, graph, items, notifications, nowIso, nowMs, pauses.records, personName, queue, records.records, stageOf, titleOf, versionSources]);
+  }), [approvals, assets, assetVersions.records, contents, db, escalations, executionApprovals.records, graph, items, notifications, nowIso, nowMs, pauses.records, personName, queue, records.records, stageOf, titleOf, versionSources]);
 
   return null;
 }

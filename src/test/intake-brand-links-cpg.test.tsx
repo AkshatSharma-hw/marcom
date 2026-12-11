@@ -109,15 +109,20 @@ describe('PLAN-003: a request links to its own brand only', () => {
     expect(clean.personaIds).toBeUndefined();
   });
 
-  it('offers the Brand Manager, Home Care only Sparkle Dish focus areas in a new request', () => {
+  it('offers the Brand Manager, Home Care only its own Home Care brands\' focus areas in a new request', () => {
     const person = db.stakeholders.find((s) => s.name === 'Brand Manager, Home Care') ?? { id: 'STK-G09' };
-    expect(seededHeldScope(person.id, PACK).brandIds).toEqual([brandId('Sparkle Dish')]);
+    /* Report R19 (merged) seats Brightwash beside Sparkle Dish on this Brand Manager, so before a
+       brand is chosen the form offers both Home Care brands' focus areas, and no other brand's. */
+    const held = [brandId('Sparkle Dish'), brandId('Brightwash')];
+    expect(seededHeldScope(person.id, PACK).brandIds).toEqual(held);
     localStorage.setItem('marcomm-user', person.id);
     mountPage(PlanningPage, '/planning', 'Brand Manager');
     fireEvent.click(screen.getAllByRole('button', { name: /New request/ })[0]);
     fireEvent.keyDown(document.getElementById('req-focus') as HTMLElement, { key: 'Enter' });
     const offered = screen.getAllByRole('option').map((o) => o.textContent);
     expect(offered).toContain('Multi-buy reduction in UK grocery');
-    expect(offered).toEqual(edb.focusAreas.filter((f) => f.planBrandId === brandId('Sparkle Dish')).map((f) => f.name));
+    expect(offered).toContain('Brightwash UK margin recovery');
+    expect(offered).not.toContain('Premiumisation of Glow Pure in India');
+    expect(offered).toEqual(edb.focusAreas.filter((f) => held.includes(f.planBrandId ?? '')).map((f) => f.name));
   });
 });

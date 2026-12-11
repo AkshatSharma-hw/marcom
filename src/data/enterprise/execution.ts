@@ -9,7 +9,7 @@
  * X3 is not built, so `riskTierOf` classifies an asset from M4.2's rule check and
  * `assetRoute`. A later wave can reuse it unchanged.
  *
- * The transition gates live in `transitionBlockReason` in CampaignDetail.tsx,
+ * The transition gates live in `transitionBlockReason` in src/lib/campaignRules.ts,
  * which reads `focusAreaMissing` and `closeOutState` from here, so the record page
  * and this module can never disagree.
  */
@@ -87,6 +87,8 @@ export interface ExecutionActor {
   brandIds: readonly string[];
   /** Set for an Agency User, whose reach is its assigned campaigns only. */
   agency: AgencyScope | null;
+  /** EXEC-004: the people reporting to this one (the Creative Lead's team), whose tasks it follows. */
+  reportIds?: readonly string[];
 }
 
 export const canEditExecution = (actor: Pick<ExecutionActor, 'role' | 'agency'>): boolean =>
@@ -367,7 +369,23 @@ export function canUpdateTask(
 ): boolean {
   if (canEditExecution(actor)) return true;
   if (actor.agency) return task.agencyId !== undefined && task.agencyId === actor.agency.agencyId;
-  return task.ownerStakeholderId === actor.stakeholderId;
+  /* EXEC-004: a lead updates its reports' tasks as well as its own. */
+  return task.ownerStakeholderId === actor.stakeholderId || (actor.reportIds ?? []).includes(task.ownerStakeholderId);
+}
+
+/**
+ * EXEC-004. Who may hand a task to someone else: an editor, to anyone on the team; a lead
+ * (the Creative Lead), between itself and its reports, on a task one of them owns.
+ */
+export function canReassignTask(
+  task: Pick<ExecutionTask, 'ownerStakeholderId' | 'agencyId'>,
+  actor: ExecutionActor,
+  ownerStakeholderId?: string,
+): boolean {
+  if (canEditExecution(actor)) return true;
+  const own = [actor.stakeholderId, ...(actor.reportIds ?? [])].filter(Boolean);
+  if (actor.agency || (actor.reportIds ?? []).length === 0) return false;
+  return own.includes(task.ownerStakeholderId) && (ownerStakeholderId === undefined || own.includes(ownerStakeholderId));
 }
 
 /** EXEC-004: the roles on a campaign's team, beside its owner and the agencies working on it. */
@@ -378,14 +396,28 @@ export const CAMPAIGN_TEAM_ROLES: readonly AppRole[] = ['Brand Manager', 'Assist
  * Brand Manager and Creative Lead holding its brand, the Campaign Manager, and the users of
  * an agency working on it. Nobody outside the campaign (counsel, sales, the executive).
  */
-export function campaignTeam<P extends Pick<Stakeholder, 'id' | 'role' | 'brandIds' | 'agencyId'>>(
+export function campaignTeam<P extends Pick<Stakeholder, 'id' | 'role' | 'brandIds' | 'agencyId' | 'reportsToStakeholderId'>>(
   campaign: Pick<Campaign, 'brandId' | 'ownerStakeholderId'>,
   people: readonly P[],
   agencyIds: readonly string[] = [],
 ): P[] {
-  return people.filter((p) =>
+  const core = people.filter((p) =>
     p.id === campaign.ownerStakeholderId ||
     (p.agencyId ? agencyIds.includes(p.agencyId) : CAMPAIGN_TEAM_ROLES.includes(p.role as AppRole) && p.brandIds.includes(campaign.brandId)));
+  /* EXEC-004: the reports of a lead on the team (the Creative Lead's Copywriter, Graphic
+     Designer and Multimedia Specialist) who hold the campaign's brand. */
+  const leads = new Set(core.filter((p) => !p.agencyId).map((p) => p.id));
+  return people.filter((p) =>
+    core.includes(p) ||
+    (!p.agencyId && p.reportsToStakeholderId !== undefined && leads.has(p.reportsToStakeholderId) && p.brandIds.includes(campaign.brandId)));
+}
+
+/** EXEC-004. The people who report to this one, by the pack's reporting lines. */
+export function reportsOf(
+  leadId: string,
+  people: readonly Pick<Stakeholder, 'id' | 'reportsToStakeholderId'>[],
+): string[] {
+  return leadId ? people.filter((p) => p.reportsToStakeholderId === leadId).map((p) => p.id) : [];
 }
 
 /** EXEC-003: "Owner changed to <person>" goes to the new owner as well. */
@@ -443,6 +475,12 @@ export const latestApprovalOf = (
 ): ExecutionApproval | undefined =>
   approvals.filter((a) => a.taskId === taskId).sort((a, b) => trailingNumber(b.id) - trailingNumber(a.id))[0];
 
+/** Report R36. A store task that proves the shelf with a photo: its title says so. */
+export const isPhotoTask = (task: Pick<ExecutionTask, 'title'>): boolean => /\bphoto\b/i.test(task.title);
+
+export const PHOTO_TASK_NEEDS_PHOTO =
+  'Cannot mark done: a store photo task needs its photo attached and sent for approval. The approver\'s decision moves it.';
+
 export interface MoveContext {
   tasks: readonly ExecutionTask[];
   approvals: readonly ExecutionApproval[];
@@ -460,6 +498,8 @@ export function moveBlockReason(task: ExecutionTask, to: TaskStatus, ctx: MoveCo
   }
   /* EXEC-012 (decided): open dependencies do not refuse Done; the board asks "Mark done anyway?" (dependencyWarning). */
   if (to === 'Done') {
+    /* Report R36: a store photo task is done when its photo is attached and approved, never by a move alone. */
+    if (isPhotoTask(task) && !task.assetId) return PHOTO_TASK_NEEDS_PHOTO;
     if (task.assetId && latestApprovalOf(task.id, ctx.approvals)?.status !== 'Approved') {
       return 'Cannot mark done: the asset on this task has not been approved.';
     }
@@ -1398,7 +1438,8 @@ export function executionTiles({ health, pendingApprovals, overdueApprovals, wai
     confidence: 'Modelled',
     periodLabel: `As of ${fmtDate(TODAY)}`,
     lastRefreshAt: DEMO_NOW_ISO,
-    sourceLabel: 'Campaign execution records',
+    /* EXEC-008 (XC-DEMO): the tiles carry no source line. */
+    sourceLabel: '',
     stale: false,
   } as const;
   return [
@@ -1600,6 +1641,8 @@ function buildTasks(pack: DemoPackId, db: SeedDB, records: readonly ExecutionRec
   };
   const unlinked = records.find((r) => !r.focusAreaId)?.id;
   const people = routablePeople(pack);
+  /* Added after every other task, so the seeded task ids stay as they were. */
+  const photoTasks: Omit<ExecutionTask, 'id'>[] = [];
 
   for (const campaign of db.campaigns) {
     const record = recordOf(campaign.id, records);
@@ -1653,6 +1696,23 @@ function buildTasks(pack: DemoPackId, db: SeedDB, records: readonly ExecutionRec
       });
     }
 
+    /* Report R36: a store activation gets its shelf photo task, owned by the store's Store Manager. */
+    const storeManager = people.find((p) => p.role === 'Store Manager');
+    for (const activity of activities.filter((a) => (a as { storeId?: string }).storeId)) {
+      if (!storeManager || closed) continue;
+      photoTasks.push({
+        campaignId: campaign.id,
+        title: `Shelf photo proof: ${activity.name}`,
+        ownerStakeholderId: storeManager.id,
+        personaId: '',
+        status: 'To do',
+        startDate: activity.startDate,
+        dueDate: activity.endDate,
+        dependsOn: [],
+        activityId: activity.id,
+      });
+    }
+
     const allDone = chain.every((t) => t.status === 'Done');
     add({
       campaignId: campaign.id,
@@ -1665,6 +1725,7 @@ function buildTasks(pack: DemoPackId, db: SeedDB, records: readonly ExecutionRec
       dependsOn: chain.map((t) => t.id),
     });
   }
+  for (const task of photoTasks) add(task);
   return tasks;
 }
 

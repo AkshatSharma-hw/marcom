@@ -42,6 +42,7 @@ import {
 import { CREATIVE_COLLECTIONS, getChannelCreativeSeed } from "@/data/enterprise/channelCreative";
 import { decisionFacts, type DecisionFacts } from "@/data/enterprise/decisionContext";
 import { clearanceDecidedNotices, isFreezeClearance } from "@/data/enterprise/crisis";
+import { isOwnCrisisDecision } from "@/lib/crisisFreeze";
 import { commsReviewDecidedNotices, isCommsReview } from "@/data/enterprise/commsReview";
 import { decisionCommentRequirement } from "@/data/enterprise/orgApproval";
 import type { DamAsset } from "@/data/enterprise/dam";
@@ -71,6 +72,7 @@ import { routablePeople } from "@/data/enterprise/access";
 import { useRole, type AppRole } from "@/lib/rbac";
 import { useCollection, type Collection } from "@/store/DataStore";
 import { subjectFor } from "@/lib/restricted";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export const PENDING: ApprovalStatus[] = ["Requested", "In Review", "Escalated"];
 
@@ -143,7 +145,7 @@ export function useApprovalDecisions(): ApprovalDecisions {
      `WFS-016`) because the decision paths below write the store while the
      lookups read the shipped dataset. */
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const approvals = useHeldCollection<Approval>("approvals", getSeedDB().approvals);
   // Subject collections — registered with the exact ids the rest of the app
   // uses ("contents" AdminPage/useLiveDB, "campaigns" IdeationHub/AdminPage,
@@ -168,7 +170,7 @@ export function useApprovalDecisions(): ApprovalDecisions {
   const clock = useHeldCollection<GovClock>(APPROVAL_GOV_COLLECTIONS.clock, govSeed.clock);
 
   // The signed-in demo identity maps to the seed stakeholder holding that role.
-  const stakeholder = db.stakeholders.find((s) => s.role === role);
+  const stakeholder = signedInPersonIn(db.stakeholders, role, userId);
 
   /* An approval raised on a Restricted communication carries that
      communication's subject as its own title: in the inbox row, on the approval
@@ -238,8 +240,24 @@ export function useApprovalDecisions(): ApprovalDecisions {
     if (item && stepOfApproval(item, approval.id)?.kind === "Owner") return false;
     return (
       subjectOwnerStakeholderId(approval) === stakeholder.id ||
-      item?.requesterStakeholderId === stakeholder.id
+      item?.requesterStakeholderId === stakeholder.id ||
+      /* Report R60: the person who declared an incident does not approve its holding statement. */
+      isOwnCrisisDecision({ deciderId: stakeholder.id, contentId: contentIdOfApproval(approval), incidents: db.crisisIncidents })
     );
+  };
+
+  /** The content an approval decides, where it decides one: the holding statement check reads it. */
+  const contentIdOfApproval = (approval: Approval): string | undefined => {
+    switch (approval.subjectEntity) {
+      case "Content":
+        return approval.subjectId;
+      case "ContentVersion":
+        return db.contentVersions.find((v) => v.id === approval.subjectId)?.contentId;
+      case "Communication":
+        return communications.records.find((c) => c.id === approval.subjectId)?.contentId;
+      default:
+        return undefined;
+    }
   };
 
   const escalatedToMe = (approval: Approval): boolean =>
@@ -530,7 +548,8 @@ export function useApprovalDecisions(): ApprovalDecisions {
       ? advanceItem(item, approval, status, now)
       : (status === "Approved" ? openNextContentStage(approval, now) : null) ?? advanceSubject(approval, status, now);
     if (nextStatus !== null) {
-      toast.success(`${verb} — ${title} moved to ${nextStatus}`, {
+      /* U-28: "Requested changes on — X" read broken; the dash form drops the trailing "on". */
+      toast.success(`${verb.replace(/ on$/, "")} — ${title} moved to ${nextStatus}`, {
         description: `${approval.id} · decision recorded`,
       });
     } else {

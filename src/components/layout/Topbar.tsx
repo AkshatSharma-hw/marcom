@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
-import { ChevronDown, KeyRound, SlidersHorizontal, UserRound } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { ChevronDown, KeyRound, LogOut, SlidersHorizontal, UserRound } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -210,7 +210,8 @@ function ModuleTitle() {
 }
 
 export function Topbar({ children, className }: TopbarProps) {
-  const { currentUser } = useRole();
+  const { currentUser, signOut } = useRole();
+  const navigate = useNavigate();
 
   return (
     <header
@@ -299,7 +300,7 @@ export function Topbar({ children, className }: TopbarProps) {
               className="flex items-center gap-2 rounded-full border bg-background py-1 pl-1 pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-[1399px]:gap-1 max-[1399px]:pr-2"
               aria-label={`Signed in as ${currentUser.name}`}
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-[10px] font-medium text-primary-foreground">
+              <span aria-hidden="true" className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-[10px] font-medium text-primary-foreground">
                 {currentUser.initials}
               </span>
               <span className="max-w-[140px] truncate text-xs font-medium max-[1399px]:hidden">
@@ -328,6 +329,17 @@ export function Topbar({ children, className }: TopbarProps) {
                 <UserRound className="mr-2 h-4 w-4" aria-hidden="true" />
                 Switch identity
               </Link>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {/* R17: a sign-out that ends the sign-in on this device, not only a switch. */}
+            <DropdownMenuItem
+              onSelect={() => {
+                signOut();
+                navigate("/login", { replace: true });
+              }}
+            >
+              <LogOut className="mr-2 h-4 w-4" aria-hidden="true" />
+              Sign out
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

@@ -27,6 +27,7 @@ import { DEMO_NOW_ISO, DEMO_NOW_MS, TODAY } from '@/data/selectors/campaignSelec
 import type { Notification, Stakeholder } from '@/data/types';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
+import { notify, type DecisionEvent } from '@/lib/notifyItem';
 import { withOrgRights } from '@/lib/orgRoles';
 import { CONFIG_APPROVER_ROLES, OWN_DECISION_REFUSAL, needsVpApproval } from './orgApproval';
 import { fmtCompact, fmtDate, fmtDateShort, fmtStamp, plural } from '@/lib/format';
@@ -948,6 +949,45 @@ export interface ChangeOutcome {
   change: Partial<ChangeRequest>;
   connector?: Partial<Connector>;
   mapping?: Partial<ConnectorMapping>;
+  /** XC-001: the decided-change row; its bell item goes to whoever raised the change. */
+  event: DecisionEvent;
+}
+
+/** XC-001. The bell item a decided connector change raises, read by the routing table. */
+export const CHANGE_DECIDED_NOTICE_PREFIX = 'NTF-ICR-';
+
+const decidedEvent = (change: Pick<ChangeRequest, 'id'>, actorId: string, outcome: 'Approved' | 'Rejected'): DecisionEvent =>
+  ({ notice: CHANGE_DECIDED_NOTICE_PREFIX, kind: 'decided', subjectId: change.id, actorId, outcome });
+
+/**
+ * XC-001. "CHG-004 (schedule on Retail POS feed) was approved and deployed by <name>." or
+ * "… was rejected by <name>: <note>." To the person who raised it, never to the decider.
+ * The item names the connector, so it opens that connector's page.
+ */
+export function changeDecidedNotice(input: {
+  change: Pick<ChangeRequest, 'id' | 'connectorId' | 'raisedBy' | 'kind'>;
+  connectorName: string;
+  event: DecisionEvent;
+  deciderName: string;
+  note: string;
+  at?: string;
+}): Notification | null {
+  const { change, connectorName, event, deciderName } = input;
+  const to = change.raisedBy !== event.actorId ? change.raisedBy : '';
+  if (!to) return null;
+  const what = `${change.id} (${change.kind.toLowerCase()} on ${connectorName})`;
+  const note = input.note.trim();
+  const message = event.outcome === 'Approved'
+    ? `${what} was approved and deployed by ${deciderName}.`
+    : `${what} was rejected by ${deciderName}${note ? `: ${note.replace(/[.!?]$/, '')}` : ''}.`;
+  return notify({
+    id: `${CHANGE_DECIDED_NOTICE_PREFIX}${change.id}-${to}`,
+    to,
+    subjectEntity: 'Channel',
+    subjectId: change.connectorId,
+    message,
+    at: input.at,
+  });
 }
 
 /** The only writer of a live mapping or schedule. Callers check `decisionBlockers` first. */
@@ -970,6 +1010,7 @@ export function approveChange(
       decidedAt: DEMO_NOW_ISO,
       history: [...change.history, event('Approved', note.trim() || undefined), event('Deployed', 'Simulated deployment.')],
     },
+    event: decidedEvent(change, actorId, 'Approved'),
   };
   if (change.proposed.kind === 'Schedule') outcome.connector = { schedule: change.proposed.schedule };
   else outcome.mapping = { rows: change.proposed.rows, version: mapping.version + 1, deployedAt: DEMO_NOW_ISO };
@@ -980,12 +1021,16 @@ export function validateRejection(note: string): DraftErrors {
   return note.trim() === '' ? { note: 'Say why this change is rejected.' } : {};
 }
 
-export function rejectChange(change: ChangeRequest, actorId: string, note: string): Partial<ChangeRequest> {
+/** Nothing live changes; XC-001, the person who raised it is told why (`changeDecidedNotice`). */
+export function rejectChange(change: ChangeRequest, actorId: string, note: string): ChangeOutcome {
   return {
-    status: 'Rejected',
-    decidedBy: actorId,
-    decidedAt: DEMO_NOW_ISO,
-    history: [...change.history, { at: DEMO_NOW_ISO, actorStakeholderId: actorId, action: 'Rejected', note: note.trim() }],
+    change: {
+      status: 'Rejected',
+      decidedBy: actorId,
+      decidedAt: DEMO_NOW_ISO,
+      history: [...change.history, { at: DEMO_NOW_ISO, actorStakeholderId: actorId, action: 'Rejected', note: note.trim() }],
+    },
+    event: decidedEvent(change, actorId, 'Rejected'),
   };
 }
 

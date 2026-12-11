@@ -19,12 +19,13 @@ import { useLiveDB, useHeldCollection } from "@/data/useLiveDB";
 import { useRole } from "@/lib/rbac";
 import { useScope } from "@/lib/scope";
 import { brandLabel } from "@/data/enterprise/accessUsers";
+import { signedInPersonIn } from "@/data/enterprise/accessUsers";
 
 export function usePersonasEnv() {
   const seed = getPersonasSeed();
   const market = getBrandMarketSeed();
   const db = useLiveDB();
-  const { role } = useRole();
+  const { role, userId } = useRole();
   const { brandId, businessUnitId, regionId } = useScope();
   const scope = useMemo<AutomationScope>(
     () => ({ brandId, businessUnitId, regionId }),
@@ -39,7 +40,7 @@ export function usePersonasEnv() {
   const ruleSets = useHeldCollection<ScoringRuleSet>(PERSONA_COLLECTIONS.ruleSets, seed.ruleSets);
   const approvals = useHeldCollection<ScoringApproval>(PERSONA_COLLECTIONS.approvals, seed.approvals);
 
-  const me = db.stakeholders.find((s) => s.role === role);
+  const me = signedInPersonIn(db.stakeholders, role, userId);
   const actorId = me?.id ?? "";
   const units = useMemo(() => brandBusinessUnits(db.campaigns, getAccountsSeed().accounts), [db.campaigns]);
 

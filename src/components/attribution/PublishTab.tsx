@@ -41,7 +41,7 @@ function AdjustmentDialog(props: { env: AttributionEnv; adjustment: FigureAdjust
   });
   const [errors, setErrors] = useState<DraftErrors>({});
   const save = () => {
-    const found = validateAdjustment(draft);
+    const found = validateAdjustment(draft, env.boundOf(adjustment.brandId));
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     env.saveAdjustment(draft, adjustment);
@@ -105,7 +105,7 @@ export function PublishTab({ env }: { env: AttributionEnv }) {
         dictionary: env.dictionary,
       });
     }),
-    ...env.adjustments.records.filter((a) => env.selectedBrandIds.includes(a.brandId)).map(figureFromAdjustment),
+    ...env.adjustments.records.filter((a) => env.selectedBrandIds.includes(a.brandId)).map((a) => figureFromAdjustment(a, env.boundOf(a.brandId))),
   ];
   const adjustmentOf = (id: string) => env.adjustments.records.find((a) => a.id === id);
   const blockersOf = (figure: PublishableFigure) => figureBlockers(figure, env.publishContext);
@@ -148,6 +148,15 @@ export function PublishTab({ env }: { env: AttributionEnv }) {
           )}
           {env.canPublish && r.kind === "Adjustment" && (
             <Button size="sm" variant="ghost" aria-label={`Edit ${r.title}`} onClick={() => setEditing(adjustmentOf(r.id) ?? null)}>Edit</Button>
+          )}
+          {/* Report R33: the second person confirms a manual figure before anyone publishes it. */}
+          {env.canPublish && r.kind === "Adjustment" && !r.confirmedBy && adjustmentOf(r.id)?.enteredBy !== env.actorId && (
+            <Button size="sm" variant="ghost" aria-label={`Confirm ${r.title}`} onClick={() => {
+              const adjustment = adjustmentOf(r.id);
+              const refused = adjustment ? env.confirmAdjustment(adjustment) : "This figure no longer exists.";
+              if (refused) toast.error(refused);
+              else toast.success(`${r.title} confirmed`);
+            }}>Confirm</Button>
           )}
         </span>
       ),

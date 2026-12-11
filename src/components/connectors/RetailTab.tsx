@@ -42,7 +42,8 @@ function SourcesCard({ env }: { env: ConnectorsEnv }) {
   const retailChannelId = env.channels.records.find((c) => c.kind === "retail-media")?.id ?? "";
 
   const pull = (source: RetailSource) => {
-    const { week, rows } = env.pullPortal(source);
+    const { week, rows, refused } = env.pullPortal(source);
+    if (refused) return;
     if (week) toast.success(`${source.retailer}: ${plural(rows, "row")} for the week of ${fmtDateShort(week)}`);
     else toast.info(`${source.retailer} is up to date.`);
   };

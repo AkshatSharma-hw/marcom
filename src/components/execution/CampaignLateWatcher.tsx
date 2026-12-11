@@ -19,7 +19,7 @@ import { getPlanningSeed, type PlanLine } from "@/data/enterprise/planning";
 import { getSeedDB } from "@/data/seed";
 import type { Notification } from "@/data/types";
 import { useWholeLiveDB } from "@/data/useLiveDB";
-import { useCollection } from "@/store/DataStore";
+import { useCollection, runAsSystem } from "@/store/DataStore";
 
 export function CampaignLateWatcher() {
   const seed = getExecutionSeed();
@@ -32,7 +32,7 @@ export function CampaignLateWatcher() {
   const grants = useCollection<AccessGrant>(ACCESS_COLLECTIONS.grants, seedGrants()).records;
   const raised = useRef(new Set<string>());
 
-  useEffect(() => {
+  useEffect(() => runAsSystem(() => {
     const once = (id: string, write: () => void) => {
       if (raised.current.has(id)) return;
       raised.current.add(id);
@@ -49,7 +49,7 @@ export function CampaignLateWatcher() {
     for (const alert of lateAlertsDue(log.records, db.campaigns, pmoRecipients(db.stakeholders), notifications.records, teamOf)) {
       once(alert.id, () => notifications.createIn(alert));
     }
-  }, [db.campaigns, db.stakeholders, records.records, lines.records, tasks.records, grants, log, notifications]);
+  }), [db.campaigns, db.stakeholders, records.records, lines.records, tasks.records, grants, log, notifications]);
 
   return null;
 }

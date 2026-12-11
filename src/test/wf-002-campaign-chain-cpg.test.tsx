@@ -37,7 +37,7 @@ import type { AppRole, Approval, CampaignActivity, Notification } from '@/data/t
 import { activeDemoPackId } from '@/lib/demoPack';
 import { canReachPath } from '@/lib/rbac';
 import ApprovalsInbox from '@/pages/ApprovalsInbox';
-import { GO_LIVE_NOT_READY, transitionBlockReason } from '@/pages/CampaignDetail';
+import { GO_LIVE_NOT_READY, transitionBlockReason } from '@/lib/campaignRules';
 import CreativePage from '@/pages/CreativePage';
 import ExecutionPage from '@/pages/ExecutionPage';
 import { installPageStubs, mountPage, storeRows, storedRows } from './sweep/orgMount';

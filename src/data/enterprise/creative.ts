@@ -29,7 +29,8 @@ import { agencyScopeForRole, isAgencyRestricted } from '@/lib/agencyScope';
 import { activeDemoPackId, type DemoPackId } from '@/lib/demoPack';
 import { DEFAULT_LOCALE } from '@/lib/i18n';
 import { withOrgRights } from '@/lib/orgRoles';
-import { CREATIVE_TEAM_ROLES, holderOf } from './creativeNotices';
+import type { DecisionEvent } from '@/lib/notifyItem';
+import { BRIEF_NOTICE_PREFIX, CREATIVE_TEAM_ROLES, holderOf } from './creativeNotices';
 import { leadReviewFor, type LeadReview } from './orgApproval';
 import type { AppRole } from '@/lib/rbac';
 import {
@@ -107,18 +108,24 @@ export const canSubmitBrief = (actor: BriefActor, brief: Pick<CreativeBrief, 'br
   /* CRE-002: once the lead has approved it, there is nothing left to send. */
   brief.leadReview?.state !== 'Approved';
 
-export type BriefSubmission = { ok: true; leadReview: LeadReview } | { ok: false; error: string };
+/** XC-001: `event` names the brief row; its bell item goes to the lead the review names. */
+export type BriefSubmission = { ok: true; leadReview: LeadReview; event: DecisionEvent } | { ok: false; error: string };
 
 /** A specialist's work reaches their lead: a Copywriter's brief, the Creative Lead. */
 export function submitBrief(
-  brief: Pick<CreativeBrief, 'brandId' | 'stage' | 'leadReview'>,
+  brief: Pick<CreativeBrief, 'brandId' | 'stage' | 'leadReview'> & { id?: string },
   actor: BriefActor & { id: string },
   people: readonly { id: string; role: string; brandIds: readonly string[] }[],
   at: string,
 ): BriefSubmission {
   if (!canSubmitBrief(actor, brief)) return { ok: false, error: 'You cannot send this brief for review.' };
   const leadReview = leadReviewFor({ id: actor.id, role: actor.role }, brief.brandId, people, at);
-  return leadReview ? { ok: true, leadReview } : { ok: false, error: 'No one on your reporting line holds this brand.' };
+  if (!leadReview) return { ok: false, error: 'No one on your reporting line holds this brand.' };
+  return {
+    ok: true,
+    leadReview,
+    event: { notice: BRIEF_NOTICE_PREFIX, kind: 'waiting', subjectId: brief.id ?? '', actorId: actor.id, outcome: 'Sent for review' },
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -617,17 +624,26 @@ export function briefPatchFromDraft(
 
 /** CRE-002. Why a brief that went to a lead waits. */
 export const LEAD_APPROVAL_WAIT = "Waiting on the lead's approval.";
+/** Report R37. What a specialist reads before the brief has been to their lead. */
+export const LEAD_REVIEW_FIRST = 'Send this brief to your lead for review first: it moves to concept stage once the lead approves it.';
+/** Report R37. A brief closes on evidence: at least one concept test has run on it. */
+export const NO_TEST_TO_CLOSE = 'Run a concept test before closing: no test has run on this brief.';
 
 /** FR-6.1.01. Everything stopping a draft reaching concept stage. A proof point comes first. */
 export function moveToConceptBlockers(
   brief: CreativeBrief,
   claims: readonly Pick<Claim, 'id' | 'status' | 'expiresOn'>[],
   today: string = TODAY,
+  /** Report R37. Who is moving it: a role that submits to a lead needs the lead's approval first. */
+  actorRole?: string,
 ): string[] {
   if (brief.stage !== 'Draft') return ['This brief has already left the draft stage.'];
   const missing = brief.proofPoint.trim() === '' ? ['Add a proof point before moving to concept stage.'] : [];
   /* CRE-002 (Assumption): a brief sent to a lead moves on once the lead approves it. */
-  const review = brief.leadReview && brief.leadReview.state !== 'Approved' ? [LEAD_APPROVAL_WAIT] : [];
+  const waiting = brief.leadReview && brief.leadReview.state !== 'Approved' ? [LEAD_APPROVAL_WAIT] : [];
+  /* Report R37: a specialist's brief never skips its lead: with no review at all, it is sent first. */
+  const unsent = !brief.leadReview && actorRole !== undefined && BRIEF_SUBMIT_ROLES.includes(actorRole as AppRole) ? [LEAD_REVIEW_FIRST] : [];
+  const review = [...waiting, ...unsent];
   return [...missing, ...review, ...lapsedClaims(brief.claimIds, claims, today)];
 }
 
@@ -685,6 +701,7 @@ export function closeBlockers(
   if (!brief.decision) blockers.push('Record a decision before closing: no decision record exists.');
   if (claimReviewNeeded(brief) && brief.claimReview.state !== 'Cleared') blockers.push('Legal has not cleared the mandatory claims.');
   if (tests.some((t) => t.briefId === brief.id && t.status === 'Running')) blockers.push('A test on this brief is still running.');
+  else if (!tests.some((t) => t.briefId === brief.id)) blockers.push(NO_TEST_TO_CLOSE);
   return blockers;
 }
 
@@ -956,19 +973,40 @@ export function emptyTestDraft(conceptIds: string[] = []): TestDraft {
 }
 
 export const sampleOf = (draft: Pick<TestDraft, 'sampleSize'>): number => {
-  const size = Number(draft.sampleSize);
-  return Number.isInteger(size) && size > 0 ? size : 0;
+  /* Whole digits only, so "0x10" or "1e7" is not read as a sample. */
+  const text = String(draft.sampleSize).trim();
+  if (!/^\d+$/.test(text)) return 0;
+  const size = Number(text);
+  return Number.isSafeInteger(size) && size > 0 ? size : 0;
 };
 
+/**
+ * Report R32. The largest sample per concept a test launches with from here. A larger panel is
+ * agreed with Consumer Insights and its budget approved first, so a typed slip of ten million
+ * respondents (and a quarter of a billion in cost) never launches.
+ */
+export const MAX_SAMPLE_PER_CONCEPT = 5_000;
+
+export const sampleLimitProblem = (sampleSize: number): string | null =>
+  sampleSize > MAX_SAMPLE_PER_CONCEPT
+    ? `Above ${MAX_SAMPLE_PER_CONCEPT.toLocaleString('en-US')} per concept a test is not launched here: agree the larger panel and its cost with Consumer Insights and the budget owner first.`
+    : null;
+
 /** A segment reaches a brief when it belongs to the brand or to nobody, and fits the side. */
-export function segmentOptions<T extends Pick<TargetSegment, 'brandIds' | 'applies'>>(
+export function segmentOptions<T extends Pick<TargetSegment, 'brandIds' | 'applies' | 'ownerBrandIds'>>(
   segments: readonly T[],
   brandId: string,
   side: BriefSide,
 ): T[] {
   return segments.filter(
-    (s) => (s.brandIds.length === 0 || s.brandIds.includes(brandId)) && (s.applies === 'both' || s.applies === side),
+    (s) => segmentOfBrand(s, brandId) && (s.applies === 'both' || s.applies === side),
   );
+}
+
+/** CRE-015. A segment a pack gives an owner brand is that brand's alone; otherwise a shared one fits every brand. */
+export function segmentOfBrand(segment: Pick<TargetSegment, 'brandIds' | 'ownerBrandIds'>, brandId: string): boolean {
+  if (segment.ownerBrandIds) return segment.ownerBrandIds.includes(brandId);
+  return segment.brandIds.length === 0 || segment.brandIds.includes(brandId);
 }
 
 /** SC-06. A persona carries a business model, so a brief only offers its own side's. */
@@ -979,6 +1017,10 @@ export const personaOptions = <T extends Pick<PersonaProfile, 'businessModel'>>(
 export function validateTestDraft(draft: TestDraft, options: { standalone?: boolean } = {}): DraftErrors {
   const errors: DraftErrors = {};
   if (sampleOf(draft) === 0) errors.sampleSize = 'Enter a whole number above zero.';
+  else {
+    const tooLarge = sampleLimitProblem(sampleOf(draft));
+    if (tooLarge) errors.sampleSize = tooLarge;
+  }
   if (!draft.targetSegmentId) errors.targetSegmentId = 'Choose the target segment.';
   if (draft.type === 'Concept' && !draft.personaId) errors.personaId = 'A concept test needs a target persona.';
   if (draft.measures.length === 0) errors.measures = 'Choose at least one measure.';
