@@ -1,0 +1,11 @@
+{
+ "id": "STK-G09",
+ "loginName": "Brand Manager, Home Care",
+ "finished": "2026-12-14T10:05:41.307Z",
+ "seconds": 434,
+ "counts": {
+  "pass": 22,
+  "FAIL": 14,
+  "ERROR": 5
+ }
+}
