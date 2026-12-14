@@ -1,0 +1,11 @@
+{
+ "id": "STK-G02",
+ "loginName": "Key Account Executive, Retailer Accounts",
+ "finished": "2026-12-14T10:54:18.384Z",
+ "seconds": 107,
+ "counts": {
+  "pass": 26,
+  "FAIL": 7,
+  "ERROR": 1
+ }
+}
