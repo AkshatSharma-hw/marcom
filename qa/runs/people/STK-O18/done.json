@@ -1,0 +1,11 @@
+{
+ "id": "STK-O18",
+ "loginName": "Copywriter, Enterprise Marketing",
+ "finished": "2026-12-14T10:55:31.518Z",
+ "seconds": 77,
+ "counts": {
+  "FAIL": 13,
+  "pass": 21,
+  "ERROR": 1
+ }
+}
