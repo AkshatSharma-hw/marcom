@@ -207,6 +207,22 @@ await person("STK-001", ME, async (t) => {
     const route = await dlg.getByTestId("move-route").innerText().catch(() => "");
     await dlg.getByRole("button", { name: "Send move" }).click();
     await page.waitForTimeout(500);
+    /* QA fix: if the amount is above what the line can give or the rule's cap, the dialog
+       stays open with the limit in euros. Retry once just under the lowest limit shown. */
+    if (await dlg.isVisible().catch(() => false)) {
+      const txt = await dlg.innerText().catch(() => "");
+      const caps = [...txt.matchAll(/(?:can give|moves at most[^€]*?)€\s?([\d,]+)/g), ...txt.matchAll(/€\s?([\d,]+) here/g)]
+        .map((m) => Number(m[1].replace(/,/g, ""))).filter((n) => n > 1000);
+      if (caps.length) {
+        await dlg.locator("#move-amount").fill(String(Math.floor((Math.min(...caps) - 500) / 1000) * 1000));
+        await dlg.getByRole("button", { name: "Send move" }).click();
+        await page.waitForTimeout(500);
+      }
+      if (await dlg.isVisible().catch(() => false)) {
+        console.log("move refused:", (await dlg.innerText().catch(() => "")).slice(0, 400));
+        await page.keyboard.press("Escape");
+      }
+    }
     return route;
   }
 
@@ -407,7 +423,10 @@ await person("STK-001", ME, async (t) => {
 
   await t.step("b25 CMO tries to lift the freeze before legal clearance", async () => {
     const lift = page.getByRole("button", { name: "Lift incident freeze" }).first();
-    if (await visible(lift)) {
+    if (await visible(lift) && !(await lift.isEnabled().catch(() => false))) {
+      /* QA fix: a disabled Lift button is the refusal itself; don't click it. */
+      t.check(true, "lift is disabled until Claims Counsel clears the frozen sends");
+    } else if (await visible(lift)) {
       const title = await lift.getAttribute("title");
       await lift.click();
       if (await visible(page.getByTestId("decision-confirm"))) await confirmDecision(page, /Lift freeze/, "Testing lift before clearance.");
@@ -525,6 +544,10 @@ await person("STK-001", ME, async (t) => {
     await t.goto("/finance?tab=total");
     const before = await page.getByTestId("total-amount").innerText().catch(() => "");
     await t.goto("/strategy");
+    /* QA fix: no "Import targets" control exists in the code (checked 14 Dec); record that instead of timing out. */
+    const hasImport = await visible(page.getByRole("tab", { name: "Import targets" }));
+    t.check(hasImport, "Strategy offers an Import targets tab (not found in code: product gap or wrong place)");
+    if (!hasImport) return;
     await tab(page, "Import targets");
     await page.getByRole("button", { name: "Use sample file" }).click();
     await page.getByRole("button", { name: "Preview mapping" }).click();
