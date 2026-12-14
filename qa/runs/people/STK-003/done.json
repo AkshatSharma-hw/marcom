@@ -1,0 +1,10 @@
+{
+ "id": "STK-003",
+ "loginName": "Claims Counsel, Enterprise Legal",
+ "finished": "2026-12-14T09:42:34.150Z",
+ "seconds": 70,
+ "counts": {
+  "pass": 28,
+  "FAIL": 9
+ }
+}
