@@ -1,0 +1,11 @@
+{
+ "id": "STK-007",
+ "loginName": "Campaign Manager, Meridian Marketing",
+ "finished": "2026-12-14T09:48:16.509Z",
+ "seconds": 127,
+ "counts": {
+  "pass": 29,
+  "FAIL": 11,
+  "ERROR": 1
+ }
+}
