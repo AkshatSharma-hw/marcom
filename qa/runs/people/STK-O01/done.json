@@ -1,0 +1,11 @@
+{
+ "id": "STK-O01",
+ "loginName": "VP of Retail, Meridian",
+ "finished": "2026-12-14T10:55:30.185Z",
+ "seconds": 129,
+ "counts": {
+  "pass": 20,
+  "FAIL": 10,
+  "ERROR": 1
+ }
+}
