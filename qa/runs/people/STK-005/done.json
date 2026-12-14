@@ -1,0 +1,11 @@
+{
+ "id": "STK-005",
+ "loginName": "Chief Executive, Meridian Consumer Group",
+ "finished": "2026-12-14T09:44:28.842Z",
+ "seconds": 112,
+ "counts": {
+  "pass": 28,
+  "FAIL": 15,
+  "ERROR": 1
+ }
+}
