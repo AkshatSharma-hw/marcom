@@ -1,0 +1,11 @@
+{
+ "id": "STK-008",
+ "loginName": "PR Manager, United States",
+ "finished": "2026-12-14T10:53:20.218Z",
+ "seconds": 148,
+ "counts": {
+  "pass": 22,
+  "FAIL": 15,
+  "ERROR": 2
+ }
+}
