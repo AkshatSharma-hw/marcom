@@ -1,0 +1,11 @@
+{
+ "id": "STK-G08",
+ "loginName": "Brand Manager, Beauty & Personal Care",
+ "finished": "2026-12-14T09:58:25.224Z",
+ "seconds": 404,
+ "counts": {
+  "pass": 28,
+  "FAIL": 20,
+  "ERROR": 9
+ }
+}
