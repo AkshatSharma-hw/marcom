@@ -1,0 +1,11 @@
+{
+ "id": "STK-G06",
+ "loginName": "Marketing Finance Analyst, Meridian",
+ "finished": "2026-12-14T09:51:40.255Z",
+ "seconds": 202,
+ "counts": {
+  "pass": 24,
+  "FAIL": 9,
+  "ERROR": 1
+ }
+}
