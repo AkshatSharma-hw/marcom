@@ -1,0 +1,10 @@
+{
+ "id": "STK-011",
+ "loginName": "Marketing Technology Admin, Meridian",
+ "finished": "2026-12-14T10:52:35.119Z",
+ "seconds": 103,
+ "counts": {
+  "pass": 30,
+  "FAIL": 13
+ }
+}
