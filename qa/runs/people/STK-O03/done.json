@@ -1,0 +1,10 @@
+{
+ "id": "STK-O03",
+ "loginName": "VP of Digital Marketing, Meridian",
+ "finished": "2026-12-14T10:55:15.904Z",
+ "seconds": 83,
+ "counts": {
+  "pass": 21,
+  "FAIL": 16
+ }
+}
