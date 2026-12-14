@@ -1,0 +1,10 @@
+{
+ "id": "STK-G04",
+ "loginName": "Trade Marketing Manager, India",
+ "finished": "2026-12-14T10:53:52.513Z",
+ "seconds": 76,
+ "counts": {
+  "FAIL": 12,
+  "pass": 20
+ }
+}
