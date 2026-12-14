@@ -4,6 +4,29 @@ Note: the auditor tables below still mark the bell rows UNSURE; a live probe aft
 
 24 people, 895 steps: 577 pass, 285 FAIL, 33 ERROR. Every FAIL/ERROR row was audited (7 auditors, read-only, code + CSV; no screenshots existed, see below).
 
+## Coverage: what each script tests
+All four sections ran for all 24 scripted people (steps passed / run, all people together):
+
+| Section | People | Passed |
+|---|---|---|
+| a. Dashboard | 24/24 | 49/89 (55%) |
+| b. Workflows | 24/24 | 274/456 (60%) |
+| c. Day in the life | 24/24 | 132/186 (71%) |
+| d. Permission probes | 24/24 | 150/175 (86%) |
+
+Specific checks (keyword search of each script, so a close guide, not exact). In every script: euros not dollars, no NaN/undefined, asking MarCom, refused pages. Missing from:
+
+| Check | Scripts without it |
+|---|---|
+| Side menu | STK-003, 004, 006, 008, G02, G04, G06, G09, O01, O02 |
+| "Waiting on me" | STK-001, 004, 007, 008, 010, 011, O03, O30, O32 |
+| Narrow scope to a brand | STK-005, G04 |
+| Search | STK-008 |
+| Export | STK-004, 010, G09, O19 |
+| Can't approve own work | STK-003, O03, O17, O30 |
+
+People in the app data with no person script (smoke sweep only): e.g. STK-009, STK-O04, STK-O28, STK-O33, STK-O34.
+
 ## Verdicts across all 319 audited rows
 | Verdict | Rows |
 |---|---|
