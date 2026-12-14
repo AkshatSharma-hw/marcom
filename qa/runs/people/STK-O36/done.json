@@ -1,0 +1,10 @@
+{
+ "id": "STK-O36",
+ "loginName": "AI Operations Lead, Meridian",
+ "finished": "2026-12-14T10:57:44.528Z",
+ "seconds": 132,
+ "counts": {
+  "pass": 24,
+  "FAIL": 7
+ }
+}
