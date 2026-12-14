@@ -1,0 +1,10 @@
+{
+ "id": "STK-002",
+ "loginName": "Content Lead, Enterprise Marketing",
+ "finished": "2026-12-14T09:41:21.676Z",
+ "seconds": 90,
+ "counts": {
+  "pass": 31,
+  "FAIL": 10
+ }
+}
